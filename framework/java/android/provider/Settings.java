@@ -79,6 +79,9 @@ public final class Settings {
 
     public static final class System extends NameValueTable {
         public static final Uri CONTENT_URI = Uri.parse("content://settings/system");
+        public static final Uri DEFAULT_RINGTONE_URI = Uri.parse("content://settings/system/ringtone");
+        public static final Uri DEFAULT_NOTIFICATION_URI = Uri.parse("content://settings/system/notification_sound");
+        public static final Uri DEFAULT_ALARM_ALERT_URI = Uri.parse("content://settings/system/alarm_alert");
         public static final String FONT_SCALE = "font_scale";
         public static final String SCREEN_BRIGHTNESS = "screen_brightness";
         public static final String TIME_12_24 = "time_12_24";

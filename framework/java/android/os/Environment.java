@@ -12,6 +12,10 @@ public class Environment {
     public static final String DIRECTORY_PICTURES = "Pictures";
 
     public static String getExternalStorageState() { return MEDIA_MOUNTED; }
+    public static boolean isExternalStorageManager() { return true; }
+    public static boolean isExternalStorageManager(File path) { return true; }
+    public static boolean isExternalStorageEmulated() { return true; }
+    public static boolean isExternalStorageRemovable() { return false; }
 
     public static File getExternalStorageDirectory() {
         try {

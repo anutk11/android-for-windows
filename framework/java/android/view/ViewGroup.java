@@ -227,6 +227,39 @@ public abstract class ViewGroup extends View implements ViewParent {
         return MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
     }
 
+    protected void measureChildren(int widthMeasureSpec, int heightMeasureSpec) {
+        for (int i = 0; i < mChildren.size(); i++) {
+            View child = mChildren.get(i);
+            if (child.getVisibility() != GONE) {
+                measureChild(child, widthMeasureSpec, heightMeasureSpec);
+            }
+        }
+    }
+
+    protected void measureChild(View child, int parentWidthMeasureSpec, int parentHeightMeasureSpec) {
+        LayoutParams lp = child.getLayoutParams();
+        int cw = getChildMeasureSpec(parentWidthMeasureSpec, mPadLeft + mPadRight,
+                lp != null ? lp.width : LayoutParams.WRAP_CONTENT);
+        int ch = getChildMeasureSpec(parentHeightMeasureSpec, mPadTop + mPadBottom,
+                lp != null ? lp.height : LayoutParams.WRAP_CONTENT);
+        child.measure(cw, ch);
+    }
+
+    protected void measureChildWithMargins(View child, int parentWidthMeasureSpec, int widthUsed,
+                                           int parentHeightMeasureSpec, int heightUsed) {
+        LayoutParams lp = child.getLayoutParams();
+        int lm = 0, tm = 0, rm = 0, bm = 0;
+        if (lp instanceof MarginLayoutParams) {
+            MarginLayoutParams mlp = (MarginLayoutParams) lp;
+            lm = mlp.leftMargin; tm = mlp.topMargin; rm = mlp.rightMargin; bm = mlp.bottomMargin;
+        }
+        int cw = getChildMeasureSpec(parentWidthMeasureSpec, mPadLeft + mPadRight + lm + rm + widthUsed,
+                lp != null ? lp.width : LayoutParams.WRAP_CONTENT);
+        int ch = getChildMeasureSpec(parentHeightMeasureSpec, mPadTop + mPadBottom + tm + bm + heightUsed,
+                lp != null ? lp.height : LayoutParams.WRAP_CONTENT);
+        child.measure(cw, ch);
+    }
+
     @Override
     public <T extends View> T findViewById(int id) {
         if (id == NO_ID) return null;

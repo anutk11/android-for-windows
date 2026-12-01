@@ -221,6 +221,9 @@ public class TextView extends View {
     public void setMaxHeight(int maxPixels) {}
     public void setMinHeight(int minPixels) { setMinimumHeight(minPixels); }
     public void setTextIsSelectable(boolean selectable) {}
+    private boolean mShowSoftInputOnFocus = true;
+    public void setShowSoftInputOnFocus(boolean show) { mShowSoftInputOnFocus = show; }
+    public boolean getShowSoftInputOnFocus() { return mShowSoftInputOnFocus; }
 
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {

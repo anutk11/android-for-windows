@@ -1,25 +1,26 @@
 package android.os;
 
-import java.util.HashMap;
-import java.util.Map;
+import android.util.ArrayMap;
 import java.util.Set;
 
 /**
- * Pure-Java android.os.BaseBundle matching Android's BaseBundle -> Bundle
- * inheritance hierarchy so invoke-virtual calls on BaseBundle dispatch cleanly.
+ * Pure-Java android.os.BaseBundle matching Android's BaseBundle -> Bundle / PersistableBundle
+ * inheritance hierarchy and field layout (ArrayMap mMap, int mFlags) so framework.jar subclasses
+ * like PersistableBundle and ShortcutInfo work cleanly.
  */
 public class BaseBundle {
-    protected final Map<String, Object> mMap = new HashMap<>();
+    protected ArrayMap<String, Object> mMap = new ArrayMap<>();
     protected ClassLoader mClassLoader;
     protected int mFlags;
 
     public BaseBundle() {}
-    public BaseBundle(int capacity) {}
+    public BaseBundle(int capacity) { mMap = new ArrayMap<>(Math.max(0, capacity)); }
     public BaseBundle(ClassLoader loader) { mClassLoader = loader; }
     public BaseBundle(BaseBundle b) {
         if (b != null) {
-            mMap.putAll(b.mMap);
+            if (b.mMap != null) mMap.putAll(b.mMap);
             mClassLoader = b.mClassLoader;
+            mFlags = b.mFlags;
         }
     }
 
