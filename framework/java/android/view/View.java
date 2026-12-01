@@ -240,6 +240,7 @@ public class View {
     public boolean willNotDraw() { return mWillNotDraw; }
     public boolean isNestedScrollingEnabled() { return mNestedScrollingEnabled; }
     public void setNestedScrollingEnabled(boolean enabled) { mNestedScrollingEnabled = enabled; }
+    public void stopNestedScroll() {}
     public boolean hasOverlappingRendering() { return true; }
     public void setFitsSystemWindows(boolean fitSystemWindows) {}
     public boolean getFitsSystemWindows() { return false; }
@@ -247,6 +248,45 @@ public class View {
     public void clearAnimation() {}
     public void setClipBounds(Rect clipBounds) {}
     public Rect getClipBounds() { return null; }
+
+    public interface OnApplyWindowInsetsListener {
+        WindowInsets onApplyWindowInsets(View v, WindowInsets insets);
+    }
+
+    private OnApplyWindowInsetsListener mOnApplyWindowInsetsListener;
+    private String mTransitionName;
+    private CharSequence mTooltipText;
+    private android.animation.StateListAnimator mStateListAnimator;
+
+    public void setOnApplyWindowInsetsListener(OnApplyWindowInsetsListener listener) {
+        mOnApplyWindowInsetsListener = listener;
+    }
+    public WindowInsets onApplyWindowInsets(WindowInsets insets) { return insets; }
+    public WindowInsets dispatchApplyWindowInsets(WindowInsets insets) {
+        if (mOnApplyWindowInsetsListener != null && insets != null) {
+            return mOnApplyWindowInsetsListener.onApplyWindowInsets(this, insets);
+        }
+        return onApplyWindowInsets(insets);
+    }
+    public WindowInsets getRootWindowInsets() { return null; }
+    public WindowInsets computeSystemWindowInsets(WindowInsets in, Rect outLocalInsets) {
+        if (outLocalInsets != null) outLocalInsets.setEmpty();
+        return in;
+    }
+    public int getWindowSystemUiVisibility() { return mSystemUiVisibility; }
+    public Display getDisplay() { return new Display(); }
+    public String getTransitionName() { return mTransitionName; }
+    public void setTransitionName(String transitionName) { mTransitionName = transitionName; }
+    public void setTooltipText(CharSequence tooltipText) { mTooltipText = tooltipText; }
+    public CharSequence getTooltipText() { return mTooltipText; }
+    public void setStateListAnimator(android.animation.StateListAnimator sla) { mStateListAnimator = sla; }
+    public android.animation.StateListAnimator getStateListAnimator() { return mStateListAnimator; }
+    public void setAutofillHints(String... autofillHints) {}
+    public void setImportantForAutofill(int mode) {}
+    public int getImportantForAutofill() { return 0; }
+    public void setAccessibilityDelegate(Object delegate) {}
+    public void setForeground(Drawable foreground) {}
+    public Drawable getForeground() { return null; }
 
     public int getMinimumWidth() { return mMinWidth; }
     public int getMinimumHeight() { return mMinHeight; }

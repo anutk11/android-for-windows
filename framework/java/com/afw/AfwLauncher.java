@@ -66,7 +66,13 @@ public final class AfwLauncher {
         return sAppClassLoader != null ? sAppClassLoader : ClassLoader.getSystemClassLoader();
     }
 
-    public static void requestFinish(Activity act) {
+    public static void requestFinish(final Activity act) {
+        if (Thread.currentThread() != Looper.getMainLooper().getThread()) {
+            new android.os.Handler(Looper.getMainLooper()).post(new Runnable() {
+                @Override public void run() { requestFinish(act); }
+            });
+            return;
+        }
         if (sActivityStack.size() <= 1) {
             sRunning = false;
         } else {
@@ -79,8 +85,14 @@ public final class AfwLauncher {
         }
     }
 
-    public static void startActivity(Activity from, Intent intent) {
+    public static void startActivity(final Activity from, final Intent intent) {
         if (intent == null || intent.getClassName() == null) return;
+        if (Thread.currentThread() != Looper.getMainLooper().getThread()) {
+            new android.os.Handler(Looper.getMainLooper()).post(new Runnable() {
+                @Override public void run() { startActivity(from, intent); }
+            });
+            return;
+        }
         try {
             Activity prev = sActivityStack.peek();
             if (prev != null) prev.dispatchPause();
@@ -89,8 +101,10 @@ public final class AfwLauncher {
             next.attachAfw(sApplication, intent);
             sActivityStack.push(next);
             next.dispatchCreate(null);
-            next.dispatchStart();
-            next.dispatchResume();
+            if (!next.isFinishing()) {
+                next.dispatchStart();
+                next.dispatchResume();
+            }
         } catch (Throwable t) {
             System.err.println("[afw] startActivity failed: " + t);
             t.printStackTrace();
