@@ -26,6 +26,7 @@ public class SQLiteDatabase {
 
     private final File mFile;
     private final Map<String, List<Map<String, Object>>> mTables = new LinkedHashMap<>();
+    private final Map<String, String[]> mSchemas = new LinkedHashMap<>();
     private int mVersion = 0;
     private int mTxDepth = 0;
     private boolean mWalEnabled = false;
@@ -73,16 +74,38 @@ public class SQLiteDatabase {
         if (sql == null) return;
         String up = sql.trim().toUpperCase();
         if (up.startsWith("CREATE TABLE")) {
-            String[] toks = sql.trim().split("[\\s(]+");
+            String trimmed = sql.trim();
+            String[] toks = trimmed.split("[\\s(]+");
+            String tableName = null;
             for (int i = 2; i < toks.length; i++) {
                 if (!toks[i].equalsIgnoreCase("IF") && !toks[i].equalsIgnoreCase("NOT") && !toks[i].equalsIgnoreCase("EXISTS")) {
-                    mTables.putIfAbsent(toks[i].replace("`", "").replace("\"", ""), new ArrayList<>());
+                    tableName = toks[i].replace("`", "").replace("\"", "");
+                    mTables.putIfAbsent(tableName, new ArrayList<>());
                     break;
                 }
             }
+            int lp = trimmed.indexOf('(');
+            int rp = trimmed.lastIndexOf(')');
+            if (tableName != null && lp > 0 && rp > lp) {
+                String body = trimmed.substring(lp + 1, rp);
+                List<String> cols = new ArrayList<>();
+                for (String part : body.split(",")) {
+                    String p = part.trim();
+                    if (p.isEmpty()) continue;
+                    String pUp = p.toUpperCase();
+                    if (pUp.startsWith("PRIMARY ") || pUp.startsWith("FOREIGN ") || pUp.startsWith("UNIQUE") || pUp.startsWith("CONSTRAINT ")) continue;
+                    String col = p.split("\\s+")[0].replace("`", "").replace("\"", "").replace("[", "").replace("]", "");
+                    if (!col.isEmpty()) cols.add(col);
+                }
+                if (!cols.isEmpty()) mSchemas.put(tableName.toLowerCase(), cols.toArray(new String[0]));
+            }
         } else if (up.startsWith("DROP TABLE")) {
             String[] toks = sql.trim().split("\\s+");
-            if (toks.length > 0) mTables.remove(toks[toks.length - 1].replace(";", ""));
+            if (toks.length > 0) {
+                String tn = toks[toks.length - 1].replace(";", "").replace("`", "").replace("\"", "");
+                mTables.remove(tn);
+                mSchemas.remove(tn.toLowerCase());
+            }
         }
     }
 
@@ -122,7 +145,11 @@ public class SQLiteDatabase {
     public Cursor query(String table, String[] columns, String selection, String[] selectionArgs,
                         String groupBy, String having, String orderBy) {
         List<Map<String, Object>> rows = mTables.get(table);
-        if (rows == null || rows.isEmpty()) return new MatrixCursor(columns != null ? columns : new String[0]);
+        if (rows == null || rows.isEmpty()) {
+            String[] cols = (columns != null && columns.length > 0) ? columns
+                : (table != null ? mSchemas.getOrDefault(table.toLowerCase(), new String[0]) : new String[0]);
+            return new MatrixCursor(cols);
+        }
         String[] cols = columns;
         if (cols == null || cols.length == 0) cols = rows.get(0).keySet().toArray(new String[0]);
         MatrixCursor c = new MatrixCursor(cols);
@@ -135,6 +162,16 @@ public class SQLiteDatabase {
     }
 
     public Cursor rawQuery(String sql, String[] selectionArgs) {
+        if (sql != null) {
+            String low = sql.toLowerCase();
+            int fi = low.indexOf(" from ");
+            if (fi >= 0) {
+                String rest = sql.substring(fi + 6).trim();
+                String tn = rest.split("[\\s;,(]+")[0].replace("`", "").replace("\"", "");
+                String[] schema = mSchemas.get(tn.toLowerCase());
+                if (schema != null && schema.length > 0) return new MatrixCursor(schema);
+            }
+        }
         return new MatrixCursor(new String[0]);
     }
 

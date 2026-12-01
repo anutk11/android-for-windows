@@ -63,6 +63,7 @@ public abstract class ViewGroup extends View implements ViewParent {
 
     protected final List<View> mChildren = new ArrayList<>();
     private View mTouchTarget;
+    private View mFocusedChild;
     private OnHierarchyChangeListener mOnHierarchyChangeListener;
     private boolean mClipToPadding = true;
     private boolean mClipChildren = true;
@@ -74,6 +75,18 @@ public abstract class ViewGroup extends View implements ViewParent {
     public ViewGroup(Context context, AttributeSet attrs, int defStyle) { super(context, attrs, defStyle); }
     public ViewGroup(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
         super(context, attrs, defStyleAttr, defStyleRes);
+    }
+
+    public View getFocusedChild() { return mFocusedChild; }
+    public boolean hasFocusable() {
+        if (mVisibility != VISIBLE) return false;
+        if (mFocusable) return true;
+        for (View c : mChildren) {
+            if (c.getVisibility() == VISIBLE && (c.isFocusable() || (c instanceof ViewGroup && ((ViewGroup) c).hasFocusable()))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void setOnHierarchyChangeListener(OnHierarchyChangeListener listener) {

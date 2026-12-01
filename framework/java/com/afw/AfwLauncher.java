@@ -419,6 +419,13 @@ public final class AfwLauncher {
                 AfwHost.sleepMs(16);
             }
 
+            Activity topEnd = sActivityStack.isEmpty() ? null : sActivityStack.peek();
+            if (topEnd != null && topEnd.getWindow() != null && topEnd.getWindow().getDecorView() != null) {
+                int[] stats = new int[3]; // [total, visibleNonZero, textViewsWithText]
+                countViews(topEnd.getWindow().getDecorView(), stats);
+                System.out.println("[afw] ui summary: top=" + topEnd.getClass().getSimpleName() +
+                    " views=" + stats[0] + " visibleSized=" + stats[1] + " texts=" + stats[2]);
+            }
             while (!sActivityStack.isEmpty()) {
                 Activity a = sActivityStack.pop();
                 a.dispatchPause();
@@ -438,6 +445,22 @@ public final class AfwLauncher {
                 try { sz.close(); } catch (Throwable ignored) {}
             }
             try { if (sApkZip != null) sApkZip.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void countViews(View v, int[] stats) {
+        if (v == null) return;
+        stats[0]++;
+        if (v.getVisibility() == View.VISIBLE && v.getWidth() > 0 && v.getHeight() > 0) {
+            stats[1]++;
+            if (v instanceof android.widget.TextView) {
+                CharSequence t = ((android.widget.TextView) v).getText();
+                if (t != null && t.length() > 0) stats[2]++;
+            }
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup vg = (android.view.ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) countViews(vg.getChildAt(i), stats);
         }
     }
 }
