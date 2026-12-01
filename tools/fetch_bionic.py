@@ -249,6 +249,33 @@ def extract_art_full(system, out):
         except (FileNotFoundError, IOError, ValueError):
             pass
 
+    # Extract Mainline APEX framework JARs (MediaStore, SdkExtensions, Media, Permissions, Connectivity)
+    mainline_apexes = [
+        ("com.android.mediaprovider.apex", "com.android.mediaprovider.capex"),
+        ("com.android.media.apex", "com.android.media.capex"),
+        ("com.android.permission.apex", "com.android.permission.capex"),
+        ("com.android.sdkext.apex", "com.android.sdkext.capex"),
+        ("com.android.tethering.apex", "com.android.tethering.capex"),
+    ]
+    for cand in mainline_apexes:
+        payload = open_apex(system, cand)
+        if payload is None:
+            continue
+        pimg = os.path.join(out, "tmp_mainline_apex.img")
+        with open(pimg, "wb") as f:
+            f.write(payload)
+        with Ext4(pimg) as fs:
+            try:
+                for n, ino in fs.listdir(fs.lookup("/javalib")):
+                    if n.endswith(".jar") and not n.startswith("service-"):
+                        d = fs.data(ino)
+                        with open(os.path.join(jar_dir, n), "wb") as jf:
+                            jf.write(d)
+                        print("== jar %-24s %9d bytes (mainline)" % (n, len(d)))
+            except FileNotFoundError:
+                pass
+        os.remove(pimg)
+
     # Write minimal headless public.libraries.txt for libnativeloader.so
     # (Android's full /system/etc/public.libraries.txt requires GUI/framework libs like libandroid.so/libvulkan.so)
     etc_dir = os.path.join(out, "art", "etc")

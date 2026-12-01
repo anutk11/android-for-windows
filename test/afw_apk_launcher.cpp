@@ -717,6 +717,13 @@ int main(int argc, char **argv) {
     const char *sys_jars[] = {
         "framework.jar",
         "framework-graphics.jar",
+        "framework-mediaprovider.jar",
+        "updatable-media.jar",
+        "framework-permission.jar",
+        "framework-permission-s.jar",
+        "framework-sdkextensions.jar",
+        "framework-connectivity.jar",
+        "framework-connectivity-t.jar",
         "ext.jar",
         "org.apache.http.legacy.jar"
     };
