@@ -181,14 +181,25 @@ public class TextView extends View {
     public void setCompoundDrawablesWithIntrinsicBounds(Drawable left, Drawable top, Drawable right, Drawable bottom) {
         setCompoundDrawables(left, top, right, bottom);
     }
-    public void setCompoundDrawablesWithIntrinsicBounds(int left, int top, int right, int bottom) {}
+    public void setCompoundDrawablesWithIntrinsicBounds(int left, int top, int right, int bottom) {
+        if (mContext == null || mContext.getResources() == null) return;
+        android.content.res.Resources r = mContext.getResources();
+        setCompoundDrawables(
+            left != 0 ? r.getDrawable(left) : null,
+            top != 0 ? r.getDrawable(top) : null,
+            right != 0 ? r.getDrawable(right) : null,
+            bottom != 0 ? r.getDrawable(bottom) : null
+        );
+    }
     public void setCompoundDrawablesRelative(Drawable start, Drawable top, Drawable end, Drawable bottom) {
         setCompoundDrawables(start, top, end, bottom);
     }
     public void setCompoundDrawablesRelativeWithIntrinsicBounds(Drawable start, Drawable top, Drawable end, Drawable bottom) {
         setCompoundDrawables(start, top, end, bottom);
     }
-    public void setCompoundDrawablesRelativeWithIntrinsicBounds(int start, int top, int end, int bottom) {}
+    public void setCompoundDrawablesRelativeWithIntrinsicBounds(int start, int top, int end, int bottom) {
+        setCompoundDrawablesWithIntrinsicBounds(start, top, end, bottom);
+    }
     public Drawable[] getCompoundDrawables() {
         return new Drawable[] { mCompoundDrawables[0], mCompoundDrawables[1], mCompoundDrawables[2], mCompoundDrawables[3] };
     }
@@ -228,6 +239,7 @@ public class TextView extends View {
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
         String s = mText.toString();
+        if (s.isEmpty() && mHint != null) s = mHint.toString();
         String[] lines = s.isEmpty() ? new String[]{""} : s.split("\n", -1);
         float maxW = 0f;
         for (String line : lines) maxW = Math.max(maxW, mPaint.measureText(line));
@@ -240,8 +252,15 @@ public class TextView extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         String s = mText.toString();
-        if (s.isEmpty()) return;
-        if (mAllCaps) s = s.toUpperCase();
+        boolean drawingHint = false;
+        if (s.isEmpty()) {
+            if (mHint == null || mHint.length() == 0) return;
+            s = mHint.toString();
+            drawingHint = true;
+        }
+        if (mAllCaps && !drawingHint) s = s.toUpperCase();
+        int savedColor = mPaint.getColor();
+        if (drawingHint) mPaint.setColor(getCurrentHintTextColor());
         String[] lines = s.split("\n", -1);
         float lineH = mPaint.getTextSize() * 1.35f;
         float totalH = lines.length * lineH;
@@ -261,5 +280,6 @@ public class TextView extends View {
                 x = getWidth() - mPadRight - tw;
             canvas.drawText(line, x, startY + i * lineH, mPaint);
         }
+        if (drawingHint) mPaint.setColor(savedColor);
     }
 }

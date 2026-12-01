@@ -15,6 +15,25 @@ public class Button extends TextView {
 
     public Button(Context ctx) {
         super(ctx);
+        initButton();
+    }
+
+    public Button(Context ctx, AttributeSet attrs) {
+        super(ctx, attrs);
+        initButton();
+    }
+
+    public Button(Context ctx, AttributeSet attrs, int defStyleAttr) {
+        super(ctx, attrs, defStyleAttr);
+        initButton();
+    }
+
+    public Button(Context ctx, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
+        super(ctx, attrs, defStyleAttr, defStyleRes);
+        initButton();
+    }
+
+    private void initButton() {
         mClickable = true;
         mGravity = Gravity.CENTER;
         mPaint.setColor(Color.WHITE);
@@ -22,8 +41,6 @@ public class Button extends TextView {
         setPadding(18, 12, 18, 12);
         setMinimumHeight(44);
     }
-
-    public Button(Context ctx, AttributeSet attrs) { this(ctx); }
 
     @Override
     public void setBackgroundColor(int color) {

@@ -257,10 +257,18 @@ public class LayoutInflater {
             } else if ("text".equals(n) && v instanceof TextView) {
                 if (a.stringValue != null) ((TextView) v).setText(a.stringValue);
                 else if (a.valueType == AfwAxml.TYPE_REFERENCE && a.valueData != 0) ((TextView) v).setText(mContext.getString(a.valueData));
+            } else if ("hint".equals(n) && v instanceof TextView) {
+                if (a.stringValue != null) ((TextView) v).setHint(a.stringValue);
+                else if (a.valueType == AfwAxml.TYPE_REFERENCE && a.valueData != 0) ((TextView) v).setHint(mContext.getString(a.valueData));
             } else if ("textColor".equals(n) && v instanceof TextView) {
                 if (a.valueType >= 0x1C && a.valueType <= 0x1F) ((TextView) v).setTextColor(a.valueData);
                 else if (a.valueType == AfwAxml.TYPE_REFERENCE && a.valueData != 0 && mContext != null && mContext.getResources() != null) {
                     ((TextView) v).setTextColor(mContext.getResources().getColor(a.valueData));
+                } else if (a.valueType == android.util.TypedValue.TYPE_ATTRIBUTE && a.valueData != 0 && mContext != null) {
+                    android.util.TypedValue tv = new android.util.TypedValue();
+                    if (mContext.getTheme().resolveAttribute(a.valueData, tv, true) && tv.type >= 0x1C && tv.type <= 0x1F) {
+                        ((TextView) v).setTextColor(tv.data);
+                    }
                 }
             } else if ("textSize".equals(n) && v instanceof TextView) {
                 int sz = decodeDim(a, 0);
@@ -274,6 +282,24 @@ public class LayoutInflater {
             } else if ("padding".equals(n)) {
                 int p = decodeDim(a, 0);
                 if (p > 0) v.setPadding(p, p, p, p);
+            } else if ("paddingLeft".equals(n) || "paddingStart".equals(n)) {
+                int p = decodeDim(a, 0);
+                if (p > 0) v.setPadding(p, v.getPaddingTop(), v.getPaddingRight(), v.getPaddingBottom());
+            } else if ("paddingTop".equals(n)) {
+                int p = decodeDim(a, 0);
+                if (p > 0) v.setPadding(v.getPaddingLeft(), p, v.getPaddingRight(), v.getPaddingBottom());
+            } else if ("paddingRight".equals(n) || "paddingEnd".equals(n)) {
+                int p = decodeDim(a, 0);
+                if (p > 0) v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), p, v.getPaddingBottom());
+            } else if ("paddingBottom".equals(n)) {
+                int p = decodeDim(a, 0);
+                if (p > 0) v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), p);
+            } else if ("paddingHorizontal".equals(n)) {
+                int p = decodeDim(a, 0);
+                if (p > 0) v.setPadding(p, v.getPaddingTop(), p, v.getPaddingBottom());
+            } else if ("paddingVertical".equals(n)) {
+                int p = decodeDim(a, 0);
+                if (p > 0) v.setPadding(v.getPaddingLeft(), p, v.getPaddingRight(), p);
             }
         }
 

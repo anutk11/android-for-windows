@@ -239,6 +239,9 @@ public class TypedArray implements AutoCloseable {
                 return TypedValue.complexToDimensionPixelSize(tv.data, metrics());
             }
         }
+        if (a.valueType == AfwAxml.TYPE_REFERENCE && mResources != null) {
+            return mResources.getDimensionPixelSize(a.valueData);
+        }
         if (a.valueType == AfwAxml.TYPE_INT_DEC || a.valueType == AfwAxml.TYPE_INT_HEX) return a.valueData;
         return defValue;
     }

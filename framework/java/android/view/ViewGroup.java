@@ -12,12 +12,25 @@ public abstract class ViewGroup extends View implements ViewParent {
         public static final int FILL_PARENT  = -1;
         public static final int WRAP_CONTENT = -2;
 
+        private static final int[] ATTRS_SIZE = new int[] {
+            0x010100f4, // android.R.attr.layout_width
+            0x010100f5  // android.R.attr.layout_height
+        };
+
         public int width;
         public int height;
 
         public LayoutParams(Context c, AttributeSet attrs) {
             width = WRAP_CONTENT;
             height = WRAP_CONTENT;
+            if (c != null && attrs != null) {
+                try {
+                    android.content.res.TypedArray a = c.obtainStyledAttributes(attrs, ATTRS_SIZE);
+                    width = a.getLayoutDimension(0, WRAP_CONTENT);
+                    height = a.getLayoutDimension(1, WRAP_CONTENT);
+                    a.recycle();
+                } catch (Throwable ignored) {}
+            }
         }
         public LayoutParams(int w, int h) { width = w; height = h; }
         public LayoutParams(LayoutParams src) {
@@ -27,10 +40,39 @@ public abstract class ViewGroup extends View implements ViewParent {
     }
 
     public static class MarginLayoutParams extends LayoutParams {
+        private static final int[] ATTRS_MARGIN = new int[] {
+            0x010100f6, // android.R.attr.layout_margin
+            0x010100f7, // android.R.attr.layout_marginLeft
+            0x010100f8, // android.R.attr.layout_marginTop
+            0x010100f9, // android.R.attr.layout_marginRight
+            0x010100fa, // android.R.attr.layout_marginBottom
+            0x010103b5, // android.R.attr.layout_marginStart
+            0x010103b6  // android.R.attr.layout_marginEnd
+        };
+
         public int leftMargin, topMargin, rightMargin, bottomMargin;
         private int mLayoutDirection = LAYOUT_DIRECTION_LTR;
 
-        public MarginLayoutParams(Context c, AttributeSet attrs) { super(c, attrs); }
+        public MarginLayoutParams(Context c, AttributeSet attrs) {
+            super(c, attrs);
+            if (c != null && attrs != null) {
+                try {
+                    android.content.res.TypedArray a = c.obtainStyledAttributes(attrs, ATTRS_MARGIN);
+                    int margin = a.getDimensionPixelSize(0, -1);
+                    if (margin >= 0) {
+                        leftMargin = topMargin = rightMargin = bottomMargin = margin;
+                    } else {
+                        leftMargin = a.getDimensionPixelSize(1, 0);
+                        topMargin = a.getDimensionPixelSize(2, 0);
+                        rightMargin = a.getDimensionPixelSize(3, 0);
+                        bottomMargin = a.getDimensionPixelSize(4, 0);
+                        if (a.hasValue(5)) leftMargin = a.getDimensionPixelSize(5, leftMargin);
+                        if (a.hasValue(6)) rightMargin = a.getDimensionPixelSize(6, rightMargin);
+                    }
+                    a.recycle();
+                } catch (Throwable ignored) {}
+            }
+        }
         public MarginLayoutParams(int w, int h) { super(w, h); }
         public MarginLayoutParams(MarginLayoutParams src) {
             super(src);
@@ -93,6 +135,9 @@ public abstract class ViewGroup extends View implements ViewParent {
         mOnHierarchyChangeListener = listener;
     }
 
+    public void onViewAdded(View child) {}
+    public void onViewRemoved(View child) {}
+
     public int getDescendantFocusability() { return mDescendantFocusability; }
     public void setDescendantFocusability(int focusability) { mDescendantFocusability = focusability; }
     public void requestDisallowInterceptTouchEvent(boolean disallowIntercept) {}
@@ -136,13 +181,16 @@ public abstract class ViewGroup extends View implements ViewParent {
         if (index < 0 || index >= mChildren.size()) mChildren.add(child);
         else mChildren.add(index, child);
         child.onAttachedToWindow();
+        onViewAdded(child);
         if (mOnHierarchyChangeListener != null) mOnHierarchyChangeListener.onChildViewAdded(this, child);
     }
 
     public void removeView(View child) {
         if (mChildren.remove(child)) {
+            if (mFocusedChild == child) mFocusedChild = null;
             child.mParent = null;
             child.onDetachedFromWindow();
+            onViewRemoved(child);
             if (mOnHierarchyChangeListener != null) mOnHierarchyChangeListener.onChildViewRemoved(this, child);
         }
     }
@@ -150,8 +198,10 @@ public abstract class ViewGroup extends View implements ViewParent {
     public void removeViewAt(int index) {
         if (index >= 0 && index < mChildren.size()) {
             View c = mChildren.remove(index);
+            if (mFocusedChild == c) mFocusedChild = null;
             c.mParent = null;
             c.onDetachedFromWindow();
+            onViewRemoved(c);
             if (mOnHierarchyChangeListener != null) mOnHierarchyChangeListener.onChildViewRemoved(this, c);
         }
     }
@@ -159,9 +209,11 @@ public abstract class ViewGroup extends View implements ViewParent {
     public void removeAllViews() {
         List<View> old = new ArrayList<>(mChildren);
         mChildren.clear();
+        mFocusedChild = null;
         for (View c : old) {
             c.mParent = null;
             c.onDetachedFromWindow();
+            onViewRemoved(c);
             if (mOnHierarchyChangeListener != null) mOnHierarchyChangeListener.onChildViewRemoved(this, c);
         }
     }
@@ -176,16 +228,21 @@ public abstract class ViewGroup extends View implements ViewParent {
         if (params != null) child.setLayoutParams(params);
         if (index < 0 || index >= mChildren.size()) mChildren.add(child);
         else mChildren.add(index, child);
+        onViewAdded(child);
     }
 
     protected void detachViewFromParent(View child) {
-        if (child != null && mChildren.remove(child)) child.mParent = null;
+        if (child != null && mChildren.remove(child)) {
+            child.mParent = null;
+            onViewRemoved(child);
+        }
     }
 
     protected void detachViewFromParent(int index) {
         if (index >= 0 && index < mChildren.size()) {
             View c = mChildren.remove(index);
             c.mParent = null;
+            onViewRemoved(c);
         }
     }
 
@@ -196,8 +253,12 @@ public abstract class ViewGroup extends View implements ViewParent {
     }
 
     protected void detachAllViewsFromParent() {
-        for (View c : mChildren) c.mParent = null;
+        List<View> old = new ArrayList<>(mChildren);
         mChildren.clear();
+        for (View c : old) {
+            c.mParent = null;
+            onViewRemoved(c);
+        }
     }
 
     protected void removeDetachedView(View child, boolean animate) {
@@ -362,9 +423,9 @@ public abstract class ViewGroup extends View implements ViewParent {
     @Override public void requestTransparentRegion(View child) {}
     @Override public void invalidateChild(View child, android.graphics.Rect r) { invalidate(); }
     @Override public ViewParent invalidateChildInParent(int[] location, android.graphics.Rect r) { return mParent; }
-    @Override public void requestChildFocus(View child, View focused) {}
+    @Override public void requestChildFocus(View child, View focused) { mFocusedChild = child; }
     @Override public void recomputeViewAttributes(View child) {}
-    @Override public void clearChildFocus(View child) {}
+    @Override public void clearChildFocus(View child) { if (mFocusedChild == child) mFocusedChild = null; }
     @Override public boolean getChildVisibleRect(View child, android.graphics.Rect r, android.graphics.Point offset) { return true; }
     @Override public View keyboardNavigationClusterSearch(View currentCluster, int direction) { return null; }
     @Override public void focusableViewAvailable(View v) {}
