@@ -6,10 +6,20 @@ import java.io.File;
 
 public class Environment {
     public static final String MEDIA_MOUNTED = "mounted";
+    public static final String MEDIA_MOUNTED_READ_ONLY = "mounted_ro";
     public static final String DIRECTORY_MUSIC = "Music";
-    public static final String DIRECTORY_DOWNLOADS = "Downloads";
-    public static final String DIRECTORY_DOCUMENTS = "Documents";
+    public static final String DIRECTORY_PODCASTS = "Podcasts";
+    public static final String DIRECTORY_RINGTONES = "Ringtones";
+    public static final String DIRECTORY_ALARMS = "Alarms";
+    public static final String DIRECTORY_NOTIFICATIONS = "Notifications";
     public static final String DIRECTORY_PICTURES = "Pictures";
+    public static final String DIRECTORY_MOVIES = "Movies";
+    public static final String DIRECTORY_DOWNLOADS = "Downloads";
+    public static final String DIRECTORY_DCIM = "DCIM";
+    public static final String DIRECTORY_DOCUMENTS = "Documents";
+    public static final String DIRECTORY_SCREENSHOTS = "Screenshots";
+    public static final String DIRECTORY_AUDIOBOOKS = "Audiobooks";
+    public static final String DIRECTORY_RECORDINGS = "Recordings";
 
     public static String getExternalStorageState() { return MEDIA_MOUNTED; }
     public static boolean isExternalStorageManager() { return true; }

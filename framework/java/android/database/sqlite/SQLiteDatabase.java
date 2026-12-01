@@ -187,4 +187,8 @@ public class SQLiteDatabase {
                                       android.os.CancellationSignal cancellationSignal) {
         return rawQuery(sql, selectionArgs);
     }
+
+    public SQLiteStatement compileStatement(String sql) {
+        return new SQLiteStatement(this, sql);
+    }
 }
