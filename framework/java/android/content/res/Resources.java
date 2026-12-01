@@ -297,6 +297,24 @@ public class Resources {
                         if ("vector".equals(root.tag) || "animated-vector".equals(root.tag)) {
                             return new android.graphics.drawable.VectorDrawable();
                         }
+                        if ("layer-list".equals(root.tag)) {
+                            android.graphics.drawable.LayerDrawable ld =
+                                new android.graphics.drawable.LayerDrawable(new Drawable[0]);
+                            for (com.afw.AfwAxml.Node ch : root.children) {
+                                if (!"item".equals(ch.tag)) continue;
+                                Drawable layerD = null;
+                                com.afw.AfwAxml.Attr da = ch.attr("drawable");
+                                if (da != null && da.valueType == com.afw.AfwAxml.TYPE_REFERENCE && da.valueData != 0) {
+                                    layerD = getDrawable(da.valueData);
+                                }
+                                if (layerD == null) layerD = new android.graphics.drawable.GradientDrawable();
+                                int idx = ld.addLayer(layerD);
+                                com.afw.AfwAxml.Attr ida = ch.attr("id");
+                                if (ida != null && ida.valueData != 0) ld.setId(idx, ida.valueData);
+                            }
+                            if (ld.getNumberOfLayers() == 0) ld.addLayer(new ColorDrawable(0));
+                            return ld;
+                        }
                         if ("shape".equals(root.tag)) {
                             android.graphics.drawable.GradientDrawable gd = new android.graphics.drawable.GradientDrawable();
                             for (com.afw.AfwAxml.Node ch : root.children) {

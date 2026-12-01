@@ -269,6 +269,20 @@ public class View implements Drawable.Callback {
     public void setScaleY(float sy) { mScaleY = sy; }
     public float getRotation() { return mRotation; }
     public void setRotation(float r) { mRotation = r; }
+    private float mRotationX, mRotationY, mPivotX, mPivotY;
+    public float getRotationX() { return mRotationX; }
+    public void setRotationX(float rx) { mRotationX = rx; }
+    public float getRotationY() { return mRotationY; }
+    public void setRotationY(float ry) { mRotationY = ry; }
+    public float getPivotX() { return mPivotX; }
+    public void setPivotX(float pivotX) { mPivotX = pivotX; }
+    public float getPivotY() { return mPivotY; }
+    public void setPivotY(float pivotY) { mPivotY = pivotY; }
+    public float getX() { return mLeft + mTranslationX; }
+    public void setX(float x) { setTranslationX(x - mLeft); }
+    public float getY() { return mTop + mTranslationY; }
+    public void setY(float y) { setTranslationY(y - mTop); }
+    public ViewPropertyAnimator animate() { return new ViewPropertyAnimator(this); }
     public float getElevation() { return mElevation; }
     public void setElevation(float e) { mElevation = e; }
     public void setZ(float z) { mElevation = z; }

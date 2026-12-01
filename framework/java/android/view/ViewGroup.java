@@ -157,6 +157,46 @@ public abstract class ViewGroup extends View implements ViewParent {
         if (mChildren.remove(child)) mChildren.add(child);
     }
 
+    protected void attachViewToParent(View child, int index, LayoutParams params) {
+        if (child == null || child == this) return;
+        child.mParent = this;
+        if (params != null) child.setLayoutParams(params);
+        if (index < 0 || index >= mChildren.size()) mChildren.add(child);
+        else mChildren.add(index, child);
+    }
+
+    protected void detachViewFromParent(View child) {
+        if (child != null && mChildren.remove(child)) child.mParent = null;
+    }
+
+    protected void detachViewFromParent(int index) {
+        if (index >= 0 && index < mChildren.size()) {
+            View c = mChildren.remove(index);
+            c.mParent = null;
+        }
+    }
+
+    protected void detachViewsFromParent(int start, int count) {
+        for (int i = 0; i < count && start < mChildren.size(); i++) {
+            detachViewFromParent(start);
+        }
+    }
+
+    protected void detachAllViewsFromParent() {
+        for (View c : mChildren) c.mParent = null;
+        mChildren.clear();
+    }
+
+    protected void removeDetachedView(View child, boolean animate) {
+        if (child != null) {
+            mChildren.remove(child);
+            child.mParent = null;
+            child.onDetachedFromWindow();
+        }
+    }
+
+    protected void cleanupLayoutState(View child) {}
+
     public boolean getClipToPadding() { return mClipToPadding; }
     public void setClipToPadding(boolean clipToPadding) { mClipToPadding = clipToPadding; }
     public boolean getClipChildren() { return mClipChildren; }
