@@ -305,6 +305,9 @@ static const shim_entry g_shims[] = {
     S("__afw_host_audio_open", afw_host_audio_open),
     S("__afw_host_audio_write", afw_host_audio_write),
     S("__afw_host_audio_close", afw_host_audio_close),
+    S("__afw_host_audio_rec_open", afw_host_audio_rec_open),
+    S("__afw_host_audio_rec_read", afw_host_audio_rec_read),
+    S("__afw_host_audio_rec_close", afw_host_audio_rec_close),
     S("__afw_host_sleep_ms", afw_host_sleep_ms),
     S("__afw_host_get_stats", afw_host_get_stats),
     S("__afw_host_decode_image_alloc", afw_host_decode_image_alloc),
@@ -315,6 +318,8 @@ static const shim_entry g_shims[] = {
     S("__afw_host_get_user_dir", afw_host_get_user_dir),
     S("__afw_host_clipboard_set", afw_host_clipboard_set),
     S("__afw_host_clipboard_get", afw_host_clipboard_get),
+    S("__afw_host_pick_file", afw_host_pick_file),
+    S("__afw_host_get_location", afw_host_get_location),
     /* OpenGL ES 2.0 / EGL host renderer */
     S("__afw_gles_create_surface", afw_gles_create_surface),
     S("__afw_gles_resize_surface", afw_gles_resize_surface),

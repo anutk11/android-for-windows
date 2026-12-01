@@ -108,6 +108,30 @@ int main(void) {
         remove(bmp);
     }
 
+    /* Microphone capture bridge test (headless silence sink) */
+    {
+        int32_t rh = afw_host_audio_rec_open(16000, 1, 16);
+        int16_t rec[128];
+        memset(rec, 0x55, sizeof rec);
+        check("audio_rec_open returns positive handle", rh > 0);
+        check("audio_rec_read returns full requested buffer",
+              afw_host_audio_rec_read(rh, rec, (int32_t)sizeof rec) == (int32_t)sizeof rec);
+        check("audio_rec_read zeroes headless silence buffer", rec[0] == 0 && rec[127] == 0);
+        check("audio_rec_read rejects invalid handle", afw_host_audio_rec_read(999, rec, 32) < 0);
+        check("audio_rec_close succeeds", afw_host_audio_rec_close(rh) == 0);
+    }
+
+    /* File picker (headless returns 0 safely) & GPS location provider */
+    {
+        char fbuf[256];
+        double loc[6] = { 0 };
+        check("pick_file returns 0 cleanly in headless mode",
+              afw_host_pick_file("application/pdf", fbuf, (int32_t)sizeof fbuf) == 0);
+        check("get_location returns valid fix", afw_host_get_location(loc) == 0);
+        check("get_location lat/lon in valid WGS84 range",
+              loc[0] >= -90.0 && loc[0] <= 90.0 && loc[1] >= -180.0 && loc[1] <= 180.0 && loc[2] > 0.0);
+    }
+
     printf("win_host_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

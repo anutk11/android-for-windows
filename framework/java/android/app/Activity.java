@@ -136,11 +136,33 @@ public class Activity extends ContextThemeWrapper
     }
 
     public void startActivityForResult(Intent intent, int requestCode) {
-        startActivity(intent);
+        startActivityForResult(intent, requestCode, null);
     }
 
     public void startActivityForResult(Intent intent, int requestCode, Bundle options) {
+        if (intent != null) {
+            String act = intent.getAction();
+            if ("android.intent.action.OPEN_DOCUMENT".equals(act)
+                    || "android.intent.action.GET_CONTENT".equals(act)) {
+                String mime = intent.getType() != null ? intent.getType() : "*/*";
+                String picked = com.afw.AfwHost.pickFile(mime);
+                if (picked != null && !picked.isEmpty()) {
+                    Intent res = new Intent();
+                    res.setData(android.net.Uri.fromFile(new java.io.File(picked)));
+                    onActivityResult(requestCode, RESULT_OK, res);
+                } else {
+                    onActivityResult(requestCode, RESULT_CANCELED, null);
+                }
+                return;
+            }
+        }
         startActivity(intent, options);
+    }
+
+    public void dispatchMouseWheel(int x, int y, int dy) {
+        if (mWindow != null && mWindow.getDecorView() != null) {
+            mWindow.getDecorView().dispatchMouseWheel(x, y, dy);
+        }
     }
 
     public void finish() {

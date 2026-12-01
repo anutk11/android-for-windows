@@ -397,6 +397,8 @@ public final class AfwLauncher {
                         }
                     } else if (type == AfwHost.EV_CHAR) {
                         cur.dispatchCharInput((char) ev[1]);
+                    } else if (type == AfwHost.EV_SCROLL) {
+                        cur.dispatchMouseWheel(ev[1], ev[2], ev[3]);
                     }
                 }
                 if (!sRunning) break;

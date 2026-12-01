@@ -61,6 +61,19 @@ public class ScrollView extends FrameLayout {
     }
 
     @Override
+    public boolean dispatchMouseWheel(int x, int y, int dy) {
+        if (super.dispatchMouseWheel(x, y + mScrollY, dy)) return true;
+        if (!mChildren.isEmpty()) {
+            int maxScroll = Math.max(0, mChildren.get(0).getMeasuredHeight() - getHeight());
+            if (maxScroll > 0) {
+                mScrollY = Math.max(0, Math.min(maxScroll, mScrollY + dy));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
         int act = ev.getActionMasked();
         if (act == MotionEvent.ACTION_DOWN) {

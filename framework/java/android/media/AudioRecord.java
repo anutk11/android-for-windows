@@ -1,0 +1,115 @@
+package android.media;
+
+import com.afw.AfwHost;
+import java.nio.ByteBuffer;
+
+/**
+ * Pure-Java android.media.AudioRecord backed by Windows WinMM waveIn microphone capture
+ * via AfwHost.audioRecOpen/Read/Close (graceful silence fallback in headless mode).
+ */
+public class AudioRecord {
+    public static final int STATE_UNINITIALIZED = 0;
+    public static final int STATE_INITIALIZED   = 1;
+    public static final int RECORDSTATE_STOPPED   = 1;
+    public static final int RECORDSTATE_RECORDING = 3;
+    public static final int SUCCESS = 0;
+    public static final int ERROR = -1;
+    public static final int ERROR_BAD_VALUE = -2;
+    public static final int ERROR_INVALID_OPERATION = -3;
+
+    private final int mSampleRate;
+    private final int mChannels;
+    private final int mBits;
+    private final int mBufferSize;
+    private int mState = STATE_INITIALIZED;
+    private int mRecordState = RECORDSTATE_STOPPED;
+    private int mHandle = -1;
+
+    public AudioRecord(int audioSource, int sampleRateInHz, int channelConfig,
+                       int audioFormat, int bufferSizeInBytes) {
+        mSampleRate = sampleRateInHz > 0 ? sampleRateInHz : 16000;
+        mChannels = (channelConfig == 12 /* CHANNEL_IN_STEREO */) ? 2 : 1;
+        mBits = (audioFormat == 3 /* ENCODING_PCM_8BIT */) ? 8 : 16;
+        mBufferSize = Math.max(bufferSizeInBytes, getMinBufferSize(mSampleRate, channelConfig, audioFormat));
+    }
+
+    public static int getMinBufferSize(int sampleRateInHz, int channelConfig, int audioFormat) {
+        int ch = (channelConfig == 12) ? 2 : 1;
+        int bps = (audioFormat == 3) ? 1 : 2;
+        return Math.max(2048, (sampleRateInHz / 10) * ch * bps);
+    }
+
+    public int getState() { return mState; }
+    public int getRecordingState() { return mRecordState; }
+    public int getSampleRate() { return mSampleRate; }
+    public int getChannelCount() { return mChannels; }
+    public int getBufferSizeInFrames() { return mBufferSize / Math.max(1, mChannels * (mBits / 8)); }
+    public int getAudioSessionId() { return 1; }
+
+    public void startRecording() {
+        if (mState != STATE_INITIALIZED) return;
+        if (mHandle < 0) mHandle = AfwHost.audioRecOpen(mSampleRate, mChannels, mBits);
+        if (mHandle > 0) mRecordState = RECORDSTATE_RECORDING;
+    }
+
+    public void stop() {
+        if (mHandle > 0) {
+            AfwHost.audioRecClose(mHandle);
+            mHandle = -1;
+        }
+        mRecordState = RECORDSTATE_STOPPED;
+    }
+
+    public void release() {
+        stop();
+        mState = STATE_UNINITIALIZED;
+    }
+
+    public int read(byte[] audioData, int offsetInBytes, int sizeInBytes) {
+        if (audioData == null || offsetInBytes < 0 || sizeInBytes <= 0) return ERROR_BAD_VALUE;
+        if (mRecordState != RECORDSTATE_RECORDING || mHandle <= 0) return ERROR_INVALID_OPERATION;
+        return AfwHost.audioRecRead(mHandle, audioData, offsetInBytes, sizeInBytes);
+    }
+
+    public int read(byte[] audioData, int offsetInBytes, int sizeInBytes, int readMode) {
+        return read(audioData, offsetInBytes, sizeInBytes);
+    }
+
+    public int read(short[] audioData, int offsetInShorts, int sizeInShorts) {
+        if (audioData == null || offsetInShorts < 0 || sizeInShorts <= 0) return ERROR_BAD_VALUE;
+        byte[] tmp = new byte[sizeInShorts * 2];
+        int n = read(tmp, 0, tmp.length);
+        if (n <= 0) return n;
+        int ns = n / 2;
+        for (int i = 0; i < ns && offsetInShorts + i < audioData.length; i++) {
+            int lo = tmp[i * 2] & 0xFF;
+            int hi = tmp[i * 2 + 1];
+            audioData[offsetInShorts + i] = (short) ((hi << 8) | lo);
+        }
+        return ns;
+    }
+
+    public int read(short[] audioData, int offsetInShorts, int sizeInShorts, int readMode) {
+        return read(audioData, offsetInShorts, sizeInShorts);
+    }
+
+    public int read(ByteBuffer audioBuffer, int sizeInBytes) {
+        if (audioBuffer == null || sizeInBytes <= 0) return ERROR_BAD_VALUE;
+        byte[] tmp = new byte[sizeInBytes];
+        int n = read(tmp, 0, sizeInBytes);
+        if (n > 0) audioBuffer.put(tmp, 0, n);
+        return n;
+    }
+
+    public static class Builder {
+        private int mSource = 1;
+        private int mRate = 16000;
+        private int mChan = 16;
+        private int mFmt = 2;
+        private int mBuf = 4096;
+
+        public Builder setAudioSource(int source) { mSource = source; return this; }
+        public Builder setBufferSizeInBytes(int bufferSizeInBytes) { mBuf = bufferSizeInBytes; return this; }
+        public AudioRecord build() { return new AudioRecord(mSource, mRate, mChan, mFmt, mBuf); }
+    }
+}

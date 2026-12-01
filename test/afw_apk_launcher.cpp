@@ -35,6 +35,9 @@ typedef void    (*fn_get_size)(int32_t *, int32_t *);
 typedef int32_t (*fn_audio_open)(int32_t, int32_t, int32_t);
 typedef int32_t (*fn_audio_write)(int32_t, const void *, int32_t);
 typedef int32_t (*fn_audio_close)(int32_t);
+typedef int32_t (*fn_audio_rec_open)(int32_t, int32_t, int32_t);
+typedef int32_t (*fn_audio_rec_read)(int32_t, void *, int32_t);
+typedef int32_t (*fn_audio_rec_close)(int32_t);
 typedef void    (*fn_sleep_ms)(int32_t);
 typedef void    (*fn_get_stats)(int32_t *, int64_t *);
 typedef uint32_t *(*fn_decode_image)(const uint8_t *, int32_t, int32_t *, int32_t *);
@@ -46,6 +49,8 @@ typedef float     (*fn_measure_text_ttf)(const char *, float, int32_t);
 typedef int32_t   (*fn_get_user_dir)(const char *, char *, int32_t);
 typedef int32_t   (*fn_clipboard_set)(const char *);
 typedef int32_t   (*fn_clipboard_get)(char *, int32_t);
+typedef int32_t   (*fn_pick_file)(const char *, char *, int32_t);
+typedef int32_t   (*fn_get_location)(double *);
 
 /* OpenGL ES 2.0 host renderer shims */
 typedef int32_t  (*fn_gles_create_surface)(int32_t, int32_t);
@@ -96,6 +101,9 @@ static fn_get_size      g_get_size   = nullptr;
 static fn_audio_open    g_audio_open = nullptr;
 static fn_audio_write   g_audio_write = nullptr;
 static fn_audio_close   g_audio_close = nullptr;
+static fn_audio_rec_open  g_audio_rec_open = nullptr;
+static fn_audio_rec_read  g_audio_rec_read = nullptr;
+static fn_audio_rec_close g_audio_rec_close = nullptr;
 static fn_sleep_ms      g_sleep_ms   = nullptr;
 static fn_get_stats     g_get_stats  = nullptr;
 static fn_decode_image  g_decode_image = nullptr;
@@ -106,6 +114,8 @@ static fn_measure_text_ttf g_measure_text_ttf = nullptr;
 static fn_get_user_dir  g_get_user_dir = nullptr;
 static fn_clipboard_set g_clipboard_set = nullptr;
 static fn_clipboard_get g_clipboard_get = nullptr;
+static fn_pick_file     g_pick_file     = nullptr;
+static fn_get_location  g_get_location  = nullptr;
 
 static fn_gles_create_surface  g_gles_create_surface = nullptr;
 static fn_gles_resize_surface  g_gles_resize_surface = nullptr;
@@ -153,6 +163,9 @@ static bool resolve_host_shims() {
     g_audio_open  = reinterpret_cast<fn_audio_open>(dlsym(RTLD_DEFAULT, "__afw_host_audio_open"));
     g_audio_write = reinterpret_cast<fn_audio_write>(dlsym(RTLD_DEFAULT, "__afw_host_audio_write"));
     g_audio_close = reinterpret_cast<fn_audio_close>(dlsym(RTLD_DEFAULT, "__afw_host_audio_close"));
+    g_audio_rec_open  = reinterpret_cast<fn_audio_rec_open>(dlsym(RTLD_DEFAULT, "__afw_host_audio_rec_open"));
+    g_audio_rec_read  = reinterpret_cast<fn_audio_rec_read>(dlsym(RTLD_DEFAULT, "__afw_host_audio_rec_read"));
+    g_audio_rec_close = reinterpret_cast<fn_audio_rec_close>(dlsym(RTLD_DEFAULT, "__afw_host_audio_rec_close"));
     g_sleep_ms    = reinterpret_cast<fn_sleep_ms>(dlsym(RTLD_DEFAULT, "__afw_host_sleep_ms"));
     g_get_stats   = reinterpret_cast<fn_get_stats>(dlsym(RTLD_DEFAULT, "__afw_host_get_stats"));
     g_decode_image = reinterpret_cast<fn_decode_image>(dlsym(RTLD_DEFAULT, "__afw_host_decode_image_alloc"));
@@ -163,6 +176,8 @@ static bool resolve_host_shims() {
     g_get_user_dir = reinterpret_cast<fn_get_user_dir>(dlsym(RTLD_DEFAULT, "__afw_host_get_user_dir"));
     g_clipboard_set = reinterpret_cast<fn_clipboard_set>(dlsym(RTLD_DEFAULT, "__afw_host_clipboard_set"));
     g_clipboard_get = reinterpret_cast<fn_clipboard_get>(dlsym(RTLD_DEFAULT, "__afw_host_clipboard_get"));
+    g_pick_file     = reinterpret_cast<fn_pick_file>(dlsym(RTLD_DEFAULT, "__afw_host_pick_file"));
+    g_get_location  = reinterpret_cast<fn_get_location>(dlsym(RTLD_DEFAULT, "__afw_host_get_location"));
 
     g_gles_create_surface  = reinterpret_cast<fn_gles_create_surface>(dlsym(RTLD_DEFAULT, "__afw_gles_create_surface"));
     g_gles_resize_surface  = reinterpret_cast<fn_gles_resize_surface>(dlsym(RTLD_DEFAULT, "__afw_gles_resize_surface"));
@@ -369,6 +384,43 @@ static jstring JNICALL jni_clipboard_get(JNIEnv *env, jclass) {
     char buf[4096] = {0};
     int32_t n = g_clipboard_get(buf, static_cast<int32_t>(sizeof buf));
     return env->NewStringUTF(n > 0 ? buf : "");
+}
+
+static jint JNICALL jni_audio_rec_open(JNIEnv *, jclass, jint rate, jint ch, jint bits) {
+    return g_audio_rec_open ? g_audio_rec_open(rate, ch, bits) : -1;
+}
+
+static jint JNICALL jni_audio_rec_read(JNIEnv *env, jclass, jint handle, jbyteArray jbuf, jint off, jint len) {
+    if (!g_audio_rec_read || !jbuf || off < 0 || len <= 0) return -1;
+    jsize alen = env->GetArrayLength(jbuf);
+    if (off + len > alen) len = alen - off;
+    if (len <= 0) return 0;
+    jbyte *ptr = env->GetByteArrayElements(jbuf, nullptr);
+    if (!ptr) return -1;
+    int32_t n = g_audio_rec_read(handle, ptr + off, len);
+    env->ReleaseByteArrayElements(jbuf, ptr, 0);
+    return n;
+}
+
+static jint JNICALL jni_audio_rec_close(JNIEnv *, jclass, jint handle) {
+    return g_audio_rec_close ? g_audio_rec_close(handle) : 0;
+}
+
+static jstring JNICALL jni_pick_file(JNIEnv *env, jclass, jstring jmime) {
+    if (!g_pick_file) return nullptr;
+    const char *mime = jmime ? env->GetStringUTFChars(jmime, nullptr) : "*/*";
+    char buf[1024] = {0};
+    int32_t n = g_pick_file(mime ? mime : "*/*", buf, static_cast<int32_t>(sizeof buf));
+    if (jmime && mime) env->ReleaseStringUTFChars(jmime, mime);
+    return n > 0 ? env->NewStringUTF(buf) : nullptr;
+}
+
+static jint JNICALL jni_get_location(JNIEnv *env, jclass, jdoubleArray jout) {
+    if (!g_get_location || !jout || env->GetArrayLength(jout) < 6) return -1;
+    double vals[6] = { 0 };
+    int32_t rc = g_get_location(vals);
+    if (rc == 0) env->SetDoubleArrayRegion(jout, 0, 6, vals);
+    return rc;
 }
 
 /* ---------- OpenGL ES 2.0 JNI bindings (com.afw.AfwGles) ---------- */
@@ -794,6 +846,9 @@ int main(int argc, char **argv) {
         { const_cast<char *>("audioOpen"),     const_cast<char *>("(III)I"),                  reinterpret_cast<void *>(jni_audio_open) },
         { const_cast<char *>("audioWrite"),    const_cast<char *>("(I[BII)I"),                reinterpret_cast<void *>(jni_audio_write) },
         { const_cast<char *>("audioClose"),    const_cast<char *>("(I)I"),                    reinterpret_cast<void *>(jni_audio_close) },
+        { const_cast<char *>("audioRecOpen"),  const_cast<char *>("(III)I"),                  reinterpret_cast<void *>(jni_audio_rec_open) },
+        { const_cast<char *>("audioRecRead"),  const_cast<char *>("(I[BII)I"),                reinterpret_cast<void *>(jni_audio_rec_read) },
+        { const_cast<char *>("audioRecClose"), const_cast<char *>("(I)I"),                    reinterpret_cast<void *>(jni_audio_rec_close) },
         { const_cast<char *>("sleepMs"),        const_cast<char *>("(I)V"),                                      reinterpret_cast<void *>(jni_sleep_ms) },
         { const_cast<char *>("getFrames"),      const_cast<char *>("()I"),                                       reinterpret_cast<void *>(jni_get_frames) },
         { const_cast<char *>("getAudioBytes"),  const_cast<char *>("()J"),                                       reinterpret_cast<void *>(jni_get_audio_bytes) },
@@ -804,6 +859,8 @@ int main(int argc, char **argv) {
         { const_cast<char *>("getUserDir"),     const_cast<char *>("(Ljava/lang/String;)Ljava/lang/String;"),    reinterpret_cast<void *>(jni_get_user_dir) },
         { const_cast<char *>("clipboardSet"),   const_cast<char *>("(Ljava/lang/String;)I"),                     reinterpret_cast<void *>(jni_clipboard_set) },
         { const_cast<char *>("clipboardGet"),   const_cast<char *>("()Ljava/lang/String;"),                      reinterpret_cast<void *>(jni_clipboard_get) },
+        { const_cast<char *>("pickFile"),       const_cast<char *>("(Ljava/lang/String;)Ljava/lang/String;"),    reinterpret_cast<void *>(jni_pick_file) },
+        { const_cast<char *>("getLocation"),    const_cast<char *>("([D)I"),                                     reinterpret_cast<void *>(jni_get_location) },
     };
     if (env->RegisterNatives(host_cls, host_methods,
                              static_cast<jint>(sizeof(host_methods) / sizeof(host_methods[0]))) != 0) {

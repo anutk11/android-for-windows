@@ -20,6 +20,7 @@
 #define AFW_EV_CHAR       6
 #define AFW_EV_RESIZE     7
 #define AFW_EV_QUIT       8
+#define AFW_EV_SCROLL     9
 
 typedef struct {
     int32_t type;
@@ -43,11 +44,15 @@ SYSV void    afw_host_get_size(int32_t *width_out, int32_t *height_out);
 SYSV int32_t afw_host_audio_open(int32_t sample_rate, int32_t channels, int32_t bits);
 SYSV int32_t afw_host_audio_write(int32_t handle, const void *pcm, int32_t bytes);
 SYSV int32_t afw_host_audio_close(int32_t handle);
+SYSV int32_t afw_host_audio_rec_open(int32_t sample_rate, int32_t channels, int32_t bits);
+SYSV int32_t afw_host_audio_rec_read(int32_t handle, void *pcm_out, int32_t bytes);
+SYSV int32_t afw_host_audio_rec_close(int32_t handle);
 SYSV void    afw_host_sleep_ms(int32_t ms);
 SYSV void    afw_host_get_stats(int32_t *frames_out, int64_t *audio_bytes_out);
 
 /* Pillars 2 & 3: Windows Imaging Component (PNG/JPEG/GIF/WebP), Media Foundation
- * (MP3/AAC/FLAC/OGG/WAV/MP4), Win32 TrueType Unicode/Hebrew text, and user folders. */
+ * (MP3/AAC/FLAC/OGG/WAV/MP4), Win32 TrueType Unicode/Hebrew text, user folders,
+ * native Win32 File Picker (GetOpenFileNameW), and Location/GPS provider. */
 SYSV uint32_t *afw_host_decode_image_alloc(const uint8_t *data, int32_t len,
                                            int32_t *out_w, int32_t *out_h);
 SYSV int16_t  *afw_host_media_decode_alloc(const char *path, int32_t *out_samples,
@@ -61,5 +66,7 @@ SYSV float     afw_host_measure_text_ttf(const char *utf8_text, float px_size, i
 SYSV int32_t   afw_host_get_user_dir(const char *kind, char *buf, int32_t bufsz);
 SYSV int32_t   afw_host_clipboard_set(const char *utf8_text);
 SYSV int32_t   afw_host_clipboard_get(char *buf, int32_t bufsz);
+SYSV int32_t   afw_host_pick_file(const char *mime_filter, char *out_path, int32_t out_cap);
+SYSV int32_t   afw_host_get_location(double out6[6]);
 
 #endif

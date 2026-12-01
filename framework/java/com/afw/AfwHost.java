@@ -14,6 +14,7 @@ public final class AfwHost {
     public static final int EV_CHAR       = 6;
     public static final int EV_RESIZE     = 7;
     public static final int EV_QUIT       = 8;
+    public static final int EV_SCROLL     = 9;
 
     private AfwHost() {}
 
@@ -25,6 +26,9 @@ public final class AfwHost {
     public static native int audioOpen(int sampleRate, int channels, int bits);
     public static native int audioWrite(int handle, byte[] pcm, int offset, int length);
     public static native int audioClose(int handle);
+    public static native int audioRecOpen(int sampleRate, int channels, int bits);
+    public static native int audioRecRead(int handle, byte[] pcmOut, int offset, int length);
+    public static native int audioRecClose(int handle);
     public static native void sleepMs(int ms);
     public static native int getFrames();
     public static native long getAudioBytes();
@@ -38,4 +42,6 @@ public final class AfwHost {
     public static native String getUserDir(String kind);
     public static native int clipboardSet(String text);
     public static native String clipboardGet();
+    public static native String pickFile(String mimeFilter);
+    public static native int getLocation(double[] out6);
 }

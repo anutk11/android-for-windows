@@ -25,6 +25,7 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <commdlg.h>
 #include <mmsystem.h>
 #include <objbase.h>
 #include <wincodec.h>
@@ -33,6 +34,7 @@
 #include <mfreadwrite.h>
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "windowscodecs.lib")
@@ -150,19 +152,61 @@ static HWND g_hwnd = NULL;
 static int  g_mouse_down = 0;
 
 static int map_vk_to_android_key(WPARAM vk) {
-    if (vk >= 'A' && vk <= 'Z') return 29 + (int)(vk - 'A'); /* KEYCODE_A = 29 */
-    if (vk >= '0' && vk <= '9') return 7 + (int)(vk - '0');  /* KEYCODE_0 = 7 */
+    if (vk >= 'A' && vk <= 'Z') return 29 + (int)(vk - 'A');       /* KEYCODE_A = 29 */
+    if (vk >= '0' && vk <= '9') return 7 + (int)(vk - '0');        /* KEYCODE_0 = 7 */
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return 144 + (int)(vk - VK_NUMPAD0);
+    if (vk >= VK_F1 && vk <= VK_F12) return 131 + (int)(vk - VK_F1); /* KEYCODE_F1 = 131 */
     switch (vk) {
-    case VK_ESCAPE: return 4;  /* KEYCODE_BACK */
-    case VK_RETURN: return 66; /* KEYCODE_ENTER */
-    case VK_BACK:   return 67; /* KEYCODE_DEL */
-    case VK_SPACE:  return 62; /* KEYCODE_SPACE */
-    case VK_UP:     return 19; /* KEYCODE_DPAD_UP */
-    case VK_DOWN:   return 20; /* KEYCODE_DPAD_DOWN */
-    case VK_LEFT:   return 21; /* KEYCODE_DPAD_LEFT */
-    case VK_RIGHT:  return 22; /* KEYCODE_DPAD_RIGHT */
-    default:        return (int)vk;
+    case VK_ESCAPE:     return 4;   /* KEYCODE_BACK */
+    case VK_RETURN:     return 66;  /* KEYCODE_ENTER */
+    case VK_BACK:       return 67;  /* KEYCODE_DEL */
+    case VK_DELETE:     return 112; /* KEYCODE_FORWARD_DEL */
+    case VK_TAB:        return 61;  /* KEYCODE_TAB */
+    case VK_SPACE:      return 62;  /* KEYCODE_SPACE */
+    case VK_UP:         return 19;  /* KEYCODE_DPAD_UP */
+    case VK_DOWN:       return 20;  /* KEYCODE_DPAD_DOWN */
+    case VK_LEFT:       return 21;  /* KEYCODE_DPAD_LEFT */
+    case VK_RIGHT:      return 22;  /* KEYCODE_DPAD_RIGHT */
+    case VK_HOME:       return 122; /* KEYCODE_MOVE_HOME */
+    case VK_END:        return 123; /* KEYCODE_MOVE_END */
+    case VK_PRIOR:      return 92;  /* KEYCODE_PAGE_UP */
+    case VK_NEXT:       return 93;  /* KEYCODE_PAGE_DOWN */
+    case VK_LSHIFT:     return 59;  /* KEYCODE_SHIFT_LEFT */
+    case VK_RSHIFT:     return 60;  /* KEYCODE_SHIFT_RIGHT */
+    case VK_SHIFT:      return 59;
+    case VK_LCONTROL:   return 113; /* KEYCODE_CTRL_LEFT */
+    case VK_RCONTROL:   return 114; /* KEYCODE_CTRL_RIGHT */
+    case VK_CONTROL:    return 113;
+    case VK_LMENU:      return 57;  /* KEYCODE_ALT_LEFT */
+    case VK_RMENU:      return 58;  /* KEYCODE_ALT_RIGHT */
+    case VK_MENU:       return 57;
+    case VK_CAPITAL:    return 115; /* KEYCODE_CAPS_LOCK */
+    case VK_VOLUME_UP:  return 24;  /* KEYCODE_VOLUME_UP */
+    case VK_VOLUME_DOWN:return 25;  /* KEYCODE_VOLUME_DOWN */
+    case VK_VOLUME_MUTE:return 164; /* KEYCODE_VOLUME_MUTE */
+    case VK_MEDIA_PLAY_PAUSE: return 85;
+    case VK_MEDIA_NEXT_TRACK: return 87;
+    case VK_MEDIA_PREV_TRACK: return 88;
+    case VK_OEM_MINUS:  return 69;  /* KEYCODE_MINUS */
+    case VK_OEM_PLUS:   return 70;  /* KEYCODE_EQUALS */
+    case VK_OEM_4:      return 71;  /* KEYCODE_LEFT_BRACKET */
+    case VK_OEM_6:      return 72;  /* KEYCODE_RIGHT_BRACKET */
+    case VK_OEM_5:      return 73;  /* KEYCODE_BACKSLASH */
+    case VK_OEM_1:      return 74;  /* KEYCODE_SEMICOLON */
+    case VK_OEM_7:      return 75;  /* KEYCODE_APOSTROPHE */
+    case VK_OEM_COMMA:  return 55;  /* KEYCODE_COMMA */
+    case VK_OEM_PERIOD: return 56;  /* KEYCODE_PERIOD */
+    case VK_OEM_2:      return 76;  /* KEYCODE_SLASH */
+    default:            return (int)vk;
     }
+}
+
+static int32_t current_key_mods(void) {
+    int32_t m = 0;
+    if (GetKeyState(VK_SHIFT) & 0x8000)   m |= 0x01; /* META_SHIFT_ON */
+    if (GetKeyState(VK_MENU) & 0x8000)    m |= 0x02; /* META_ALT_ON */
+    if (GetKeyState(VK_CONTROL) & 0x8000) m |= 0x1000; /* META_CTRL_ON */
+    return m;
 }
 
 static void blit_to_hdc(HDC hdc, HWND hwnd) {
@@ -193,6 +237,27 @@ static LRESULT CALLBACK afw_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_ERASEBKGND:
         return 1;
+#ifdef WM_POINTERDOWN
+    case WM_POINTERDOWN: {
+        POINT pt = { (int)(short)LOWORD(lp), (int)(short)HIWORD(lp) };
+        ScreenToClient(hwnd, &pt);
+        ev_push(AFW_EV_TOUCH_DOWN, pt.x, pt.y, (int32_t)(LOWORD(wp)));
+        return 0;
+    }
+    case WM_POINTERUPDATE: {
+        POINT pt = { (int)(short)LOWORD(lp), (int)(short)HIWORD(lp) };
+        ScreenToClient(hwnd, &pt);
+        if (IS_POINTER_INCONTACT_WPARAM(wp))
+            ev_push(AFW_EV_TOUCH_MOVE, pt.x, pt.y, (int32_t)(LOWORD(wp)));
+        return 0;
+    }
+    case WM_POINTERUP: {
+        POINT pt = { (int)(short)LOWORD(lp), (int)(short)HIWORD(lp) };
+        ScreenToClient(hwnd, &pt);
+        ev_push(AFW_EV_TOUCH_UP, pt.x, pt.y, (int32_t)(LOWORD(wp)));
+        return 0;
+    }
+#endif
     case WM_LBUTTONDOWN: {
         int x = (int)(short)LOWORD(lp);
         int y = (int)(short)HIWORD(lp);
@@ -217,15 +282,30 @@ static LRESULT CALLBACK afw_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ev_push(AFW_EV_TOUCH_UP, x, y, 0);
         }
         return 0;
+    case WM_RBUTTONUP:
+        /* Right-click maps conveniently to Android Back button on desktop */
+        ev_push(AFW_EV_KEY_DOWN, 4, 0, 0);
+        ev_push(AFW_EV_KEY_UP, 4, 0, 0);
+        return 0;
+    case WM_MOUSEWHEEL: {
+        POINT pt = { (int)(short)LOWORD(lp), (int)(short)HIWORD(lp) };
+        int delta = (int)(short)HIWORD(wp); /* +120 = up, -120 = down */
+        int px = -(delta * 48) / 120;        /* positive dy scrolls down */
+        ScreenToClient(hwnd, &pt);
+        ev_push(AFW_EV_SCROLL, pt.x, pt.y, px);
+        return 0;
+    }
     case WM_KEYDOWN:
-        ev_push(AFW_EV_KEY_DOWN, map_vk_to_android_key(wp), 0, 0);
+    case WM_SYSKEYDOWN:
+        ev_push(AFW_EV_KEY_DOWN, map_vk_to_android_key(wp), 0, current_key_mods());
         return 0;
     case WM_KEYUP:
-        ev_push(AFW_EV_KEY_UP, map_vk_to_android_key(wp), 0, 0);
+    case WM_SYSKEYUP:
+        ev_push(AFW_EV_KEY_UP, map_vk_to_android_key(wp), 0, current_key_mods());
         return 0;
     case WM_CHAR:
         if (wp >= 32 && wp < 0x10000)
-            ev_push(AFW_EV_CHAR, 0, (int32_t)wp, 0);
+            ev_push(AFW_EV_CHAR, 0, (int32_t)wp, current_key_mods());
         return 0;
     case WM_SIZE: {
         int nw = (int)LOWORD(lp), nh = (int)HIWORD(lp);
@@ -246,19 +326,19 @@ static LRESULT CALLBACK afw_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         PostQuitMessage(0);
         return 0;
     default:
-        return DefWindowProcA(hwnd, msg, wp, lp);
+        return DefWindowProcW(hwnd, msg, wp, lp);
     }
 }
 
 static void pump_win32_messages(void) {
     MSG msg;
     if (g_headless || !g_hwnd) return;
-    while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+    while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT) {
             ev_push(AFW_EV_QUIT, 0, 0, 0);
         } else {
             TranslateMessage(&msg);
-            DispatchMessageA(&msg);
+            DispatchMessageW(&msg);
         }
     }
 }
@@ -292,28 +372,33 @@ SYSV int32_t afw_host_window_create(const char *title, int32_t width, int32_t he
     g_inject_stage = 0;
 #if defined(_WIN32)
     if (g_headless) return 0;
-    if (!g_hwnd) {
-        WNDCLASSA wc;
-        RECT r = { 0, 0, g_cfg_w, g_cfg_h };
-        DWORD style = WS_OVERLAPPEDWINDOW;
-        memset(&wc, 0, sizeof wc);
-        wc.style         = CS_HREDRAW | CS_VREDRAW;
-        wc.lpfnWndProc   = afw_wndproc;
-        wc.hInstance     = GetModuleHandleA(NULL);
-        wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
-        wc.lpszClassName = "AfwAndroidWindowClass";
-        RegisterClassA(&wc);
-        AdjustWindowRect(&r, style, FALSE);
-        g_hwnd = CreateWindowExA(0, wc.lpszClassName,
-                                 (title && title[0]) ? title : "Android for Windows",
-                                 style, CW_USEDEFAULT, CW_USEDEFAULT,
-                                 r.right - r.left, r.bottom - r.top,
-                                 NULL, NULL, wc.hInstance, NULL);
-        if (!g_hwnd) return -1;
-        ShowWindow(g_hwnd, SW_SHOW);
-        UpdateWindow(g_hwnd);
-    } else if (title && title[0]) {
-        SetWindowTextA(g_hwnd, title);
+    {
+        wchar_t wtitle[256];
+        const char *t = (title && title[0]) ? title : "Android for Windows";
+        int wn = MultiByteToWideChar(CP_UTF8, 0, t, -1, wtitle, 256);
+        if (wn <= 0) wcscpy(wtitle, L"Android for Windows");
+        if (!g_hwnd) {
+            WNDCLASSW wc;
+            RECT r = { 0, 0, g_cfg_w, g_cfg_h };
+            DWORD style = WS_OVERLAPPEDWINDOW;
+            memset(&wc, 0, sizeof wc);
+            wc.style         = CS_HREDRAW | CS_VREDRAW;
+            wc.lpfnWndProc   = afw_wndproc;
+            wc.hInstance     = GetModuleHandleW(NULL);
+            wc.hCursor       = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)); /* IDC_ARROW */
+            wc.lpszClassName = L"AfwAndroidWindowClassW";
+            RegisterClassW(&wc);
+            AdjustWindowRect(&r, style, FALSE);
+            g_hwnd = CreateWindowExW(0, wc.lpszClassName, wtitle,
+                                     style, CW_USEDEFAULT, CW_USEDEFAULT,
+                                     r.right - r.left, r.bottom - r.top,
+                                     NULL, NULL, wc.hInstance, NULL);
+            if (!g_hwnd) return -1;
+            ShowWindow(g_hwnd, SW_SHOW);
+            UpdateWindow(g_hwnd);
+        } else {
+            SetWindowTextW(g_hwnd, wtitle);
+        }
     }
 #else
     (void)title;
@@ -891,4 +976,249 @@ SYSV int32_t afw_host_clipboard_get(char *buf, int32_t bufsz) {
 #endif
     snprintf(buf, (size_t)bufsz, "%s", g_clip_fallback);
     return (int32_t)strlen(buf);
+}
+
+/* ---- WinMM waveIn Microphone Capture Bridge ---------------------------- */
+#define AFW_REC_BUFS     4
+#define AFW_REC_CHUNK    4096
+#define AFW_REC_RING_CAP (65536)
+
+#if defined(_WIN32)
+typedef struct {
+    int              active;
+    int              headless_sink;
+    HWAVEIN          hwi;
+    WAVEHDR          hdr[AFW_REC_BUFS];
+    uint8_t          buf[AFW_REC_BUFS][AFW_REC_CHUNK];
+    CRITICAL_SECTION cs;
+    int              cs_init;
+    uint8_t          ring[AFW_REC_RING_CAP];
+    int32_t          rhead;
+    int32_t          rtail;
+    int32_t          rcount;
+} afw_rec_stream;
+
+static afw_rec_stream g_rec;
+
+static void CALLBACK afw_wavein_cb(HWAVEIN hwi, UINT msg, DWORD_PTR inst,
+                                   DWORD_PTR p1, DWORD_PTR p2) {
+    (void)inst; (void)p2;
+    if (msg != WIM_DATA || !g_rec.active || g_rec.headless_sink) return;
+    {
+        WAVEHDR *wh = (WAVEHDR *)p1;
+        if (wh && wh->dwBytesRecorded > 0 && wh->lpData) {
+            uint32_t n = wh->dwBytesRecorded;
+            const uint8_t *src = (const uint8_t *)wh->lpData;
+            EnterCriticalSection(&g_rec.cs);
+            for (uint32_t i = 0; i < n; i++) {
+                if (g_rec.rcount == AFW_REC_RING_CAP) {
+                    g_rec.rhead = (g_rec.rhead + 1) % AFW_REC_RING_CAP;
+                    g_rec.rcount--;
+                }
+                g_rec.ring[g_rec.rtail] = src[i];
+                g_rec.rtail = (g_rec.rtail + 1) % AFW_REC_RING_CAP;
+                g_rec.rcount++;
+            }
+            LeaveCriticalSection(&g_rec.cs);
+        }
+        if (g_rec.active && wh) {
+            wh->dwBytesRecorded = 0;
+            waveInAddBuffer(hwi, wh, sizeof(WAVEHDR));
+        }
+    }
+}
+#else
+static int g_rec_active = 0;
+#endif
+
+SYSV int32_t afw_host_audio_rec_open(int32_t sample_rate, int32_t channels, int32_t bits) {
+    if (sample_rate < 8000 || sample_rate > 96000) return -1;
+    if (channels < 1 || channels > 2) return -1;
+    if (bits != 8 && bits != 16) return -1;
+#if defined(_WIN32)
+    if (g_rec.active) afw_host_audio_rec_close(1);
+    memset(&g_rec, 0, sizeof g_rec);
+    InitializeCriticalSection(&g_rec.cs);
+    g_rec.cs_init = 1;
+    g_rec.active = 1;
+    if (g_headless) {
+        g_rec.headless_sink = 1;
+        return 1;
+    }
+    {
+        WAVEFORMATEX wf;
+        MMRESULT mr;
+        int i;
+        memset(&wf, 0, sizeof wf);
+        wf.wFormatTag      = WAVE_FORMAT_PCM;
+        wf.nChannels       = (WORD)channels;
+        wf.nSamplesPerSec  = (DWORD)sample_rate;
+        wf.wBitsPerSample  = (WORD)bits;
+        wf.nBlockAlign     = (WORD)((channels * bits) / 8);
+        wf.nAvgBytesPerSec = wf.nSamplesPerSec * wf.nBlockAlign;
+        mr = waveInOpen(&g_rec.hwi, WAVE_MAPPER, &wf,
+                        (DWORD_PTR)afw_wavein_cb, 0, CALLBACK_FUNCTION);
+        if (mr != MMSYSERR_NOERROR) {
+            /* Graceful fallback to silence sink if PC has no microphone connected */
+            g_rec.headless_sink = 1;
+            return 1;
+        }
+        for (i = 0; i < AFW_REC_BUFS; i++) {
+            memset(&g_rec.hdr[i], 0, sizeof(WAVEHDR));
+            g_rec.hdr[i].lpData         = (LPSTR)g_rec.buf[i];
+            g_rec.hdr[i].dwBufferLength = AFW_REC_CHUNK;
+            waveInPrepareHeader(g_rec.hwi, &g_rec.hdr[i], sizeof(WAVEHDR));
+            waveInAddBuffer(g_rec.hwi, &g_rec.hdr[i], sizeof(WAVEHDR));
+        }
+        waveInStart(g_rec.hwi);
+    }
+    return 1;
+#else
+    g_rec_active = 1;
+    return 1;
+#endif
+}
+
+SYSV int32_t afw_host_audio_rec_read(int32_t handle, void *pcm_out, int32_t bytes) {
+    if (handle != 1 || !pcm_out || bytes <= 0) return -1;
+#if defined(_WIN32)
+    if (!g_rec.active) return -1;
+    if (g_rec.headless_sink) {
+        memset(pcm_out, 0, (size_t)bytes);
+        return bytes;
+    }
+    {
+        uint8_t *dst = (uint8_t *)pcm_out;
+        int32_t got = 0;
+        EnterCriticalSection(&g_rec.cs);
+        while (got < bytes && g_rec.rcount > 0) {
+            dst[got++] = g_rec.ring[g_rec.rhead];
+            g_rec.rhead = (g_rec.rhead + 1) % AFW_REC_RING_CAP;
+            g_rec.rcount--;
+        }
+        LeaveCriticalSection(&g_rec.cs);
+        if (got < bytes) memset(dst + got, 0, (size_t)(bytes - got));
+        return bytes;
+    }
+#else
+    if (!g_rec_active) return -1;
+    memset(pcm_out, 0, (size_t)bytes);
+    return bytes;
+#endif
+}
+
+SYSV int32_t afw_host_audio_rec_close(int32_t handle) {
+    if (handle != 1) return -1;
+#if defined(_WIN32)
+    if (!g_rec.active) return 0;
+    g_rec.active = 0;
+    if (!g_rec.headless_sink && g_rec.hwi) {
+        int i;
+        waveInStop(g_rec.hwi);
+        waveInReset(g_rec.hwi);
+        for (i = 0; i < AFW_REC_BUFS; i++)
+            waveInUnprepareHeader(g_rec.hwi, &g_rec.hdr[i], sizeof(WAVEHDR));
+        waveInClose(g_rec.hwi);
+        g_rec.hwi = NULL;
+    }
+    if (g_rec.cs_init) {
+        DeleteCriticalSection(&g_rec.cs);
+        g_rec.cs_init = 0;
+    }
+    return 0;
+#else
+    g_rec_active = 0;
+    return 0;
+#endif
+}
+
+/* ---- Native Win32 File Picker (ACTION_OPEN_DOCUMENT / ACTION_GET_CONTENT) ---- */
+SYSV int32_t afw_host_pick_file(const char *mime_filter, char *out_path, int32_t out_cap) {
+    if (!out_path || out_cap <= 1) return -1;
+    out_path[0] = '\0';
+#if defined(_WIN32)
+    if (g_headless) return 0;
+    {
+        OPENFILENAMEW ofn;
+        wchar_t wpath[1024];
+        const wchar_t *flt = L"All Files (*.*)\0*.*\0";
+        if (mime_filter) {
+            if (strstr(mime_filter, "pdf"))
+                flt = L"PDF Documents (*.pdf)\0*.pdf\0All Files (*.*)\0*.*\0";
+            else if (strstr(mime_filter, "image"))
+                flt = L"Images (*.png;*.jpg;*.jpeg;*.webp;*.gif)\0*.png;*.jpg;*.jpeg;*.webp;*.gif\0All Files (*.*)\0*.*\0";
+            else if (strstr(mime_filter, "audio"))
+                flt = L"Audio (*.mp3;*.wav;*.ogg;*.flac;*.m4a)\0*.mp3;*.wav;*.ogg;*.flac;*.m4a\0All Files (*.*)\0*.*\0";
+            else if (strstr(mime_filter, "android.package"))
+                flt = L"Android Packages (*.apk;*.apks;*.xapk)\0*.apk;*.apks;*.xapk\0All Files (*.*)\0*.*\0";
+        }
+        wpath[0] = L'\0';
+        memset(&ofn, 0, sizeof ofn);
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner   = g_hwnd;
+        ofn.lpstrFilter = flt;
+        ofn.lpstrFile   = wpath;
+        ofn.nMaxFile    = (DWORD)(sizeof(wpath) / sizeof(wpath[0]));
+        ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if (!GetOpenFileNameW(&ofn)) return 0;
+        {
+            int n = WideCharToMultiByte(CP_UTF8, 0, wpath, -1, out_path, out_cap, NULL, NULL);
+            int i;
+            if (n <= 1) { out_path[0] = '\0'; return 0; }
+            for (i = 0; out_path[i]; i++) if (out_path[i] == '\\') out_path[i] = '/';
+            return n - 1;
+        }
+    }
+#else
+    (void)mime_filter;
+    return 0;
+#endif
+}
+
+/* ---- Location / GPS Provider (env AFW_GPS -> user gps.txt -> default fix) ---- */
+static int parse_gps_line(const char *s, double out6[6]) {
+    double lat = 0.0, lon = 0.0, alt = 15.0, bearing = 0.0, speed = 0.0;
+    int got;
+    if (!s || !s[0]) return 0;
+    got = sscanf(s, "%lf,%lf,%lf,%lf,%lf", &lat, &lon, &alt, &bearing, &speed);
+    if (got < 2) return 0;
+    if (lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0) return 0;
+    out6[0] = lat;
+    out6[1] = lon;
+    out6[2] = 10.0; /* accuracy in meters */
+    out6[3] = alt;
+    out6[4] = bearing;
+    out6[5] = speed;
+    return 1;
+}
+
+SYSV int32_t afw_host_get_location(double out6[6]) {
+    const char *env;
+    if (!out6) return -1;
+    /* Default WGS84 fix (Tel Aviv) if no override or file is configured */
+    out6[0] = 32.0853;
+    out6[1] = 34.7818;
+    out6[2] = 10.0;
+    out6[3] = 15.0;
+    out6[4] = 0.0;
+    out6[5] = 0.0;
+    env = getenv("AFW_GPS");
+    if (env && parse_gps_line(env, out6)) return 0;
+#if defined(_WIN32)
+    {
+        const char *lad = getenv("LOCALAPPDATA");
+        if (lad && lad[0]) {
+            char path[512];
+            FILE *f;
+            snprintf(path, sizeof path, "%s\\AndroidForWindows\\gps.txt", lad);
+            f = fopen(path, "r");
+            if (f) {
+                char line[128];
+                if (fgets(line, sizeof line, f)) (void)parse_gps_line(line, out6);
+                fclose(f);
+            }
+        }
+    }
+#endif
+    return 0;
 }

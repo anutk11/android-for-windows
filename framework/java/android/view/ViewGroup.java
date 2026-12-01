@@ -403,6 +403,19 @@ public abstract class ViewGroup extends View implements ViewParent {
     }
 
     @Override
+    public boolean dispatchMouseWheel(int x, int y, int dy) {
+        if (mVisibility != VISIBLE) return false;
+        for (int i = mChildren.size() - 1; i >= 0; i--) {
+            View c = mChildren.get(i);
+            if (c.getVisibility() != VISIBLE) continue;
+            if (x >= c.getLeft() && x < c.getRight() && y >= c.getTop() && y < c.getBottom()) {
+                if (c.dispatchMouseWheel(x - c.getLeft(), y - c.getTop(), dy)) return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
     public boolean onCharInput(char ch) {
         for (int i = mChildren.size() - 1; i >= 0; i--) {
             if (mChildren.get(i).onCharInput(ch)) return true;

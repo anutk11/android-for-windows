@@ -608,7 +608,7 @@ jobs:
               /Fe:out\afw-loader-test.exe /Foout\testobj\ ^
               src\main.c src\elf_loader.c src\bionic_shim.c src\platform.c src\tls_patch.c src\crash.c ^
               src\patch.c src\attest.c src\sha256.c src\syscall.c src\thread.c src\fd.c src\filemap.c src\funcs.c src\vma.c src\tls_layout.c src\tls_static.c src\loader_api.c src\callback_bridge.c src\exec.c src\win_host.c src\net.c src\gles_host.c src\arm64_emu.c out\Zydis.obj ^
-              /link dbghelp.lib user32.lib gdi32.lib winmm.lib ws2_32.lib ole32.lib windowscodecs.lib mfplat.lib mfreadwrite.lib mfuuid.lib /STACK:8388608,8388608
+              /link dbghelp.lib user32.lib gdi32.lib comdlg32.lib winmm.lib ws2_32.lib ole32.lib windowscodecs.lib mfplat.lib mfreadwrite.lib mfuuid.lib /STACK:8388608,8388608
           if errorlevel 1 exit /b 1
           out\afw-loader-test.exe out\libhello.so --finish-fail-late=tls:out\libtls_test.so
           if errorlevel 1 exit /b 1
@@ -824,11 +824,11 @@ jobs:
           if not "%rc%"=="0" exit /b 1
           findstr /c:"G3 ART GATE PASSED" out\g3-art-gate.txt >nul || exit /b 1
           exit /b 0
-      - name: "G4/G6 Host Unit Tests: Win32 host, Winsock2 networking, OpenGL ES 2.0 rasterizer & ARM64 CPU interpreter"
+      - name: "G4/G6 Host Unit Tests: Win32 host (audio/mic/GPS/picker), Winsock2 networking, OpenGL ES 2.0 rasterizer, ARM64 CPU interpreter & AFW Manager"
         shell: cmd
         run: |
           if not exist out\whobj mkdir out\whobj
-          clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Fe:out\win_host_test.exe /Foout\whobj\ tools\win_host_test.c src\win_host.c /link user32.lib gdi32.lib winmm.lib ole32.lib windowscodecs.lib mfplat.lib mfreadwrite.lib mfuuid.lib
+          clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Fe:out\win_host_test.exe /Foout\whobj\ tools\win_host_test.c src\win_host.c /link user32.lib gdi32.lib comdlg32.lib winmm.lib ole32.lib windowscodecs.lib mfplat.lib mfreadwrite.lib mfuuid.lib
           if errorlevel 1 exit /b 1
           out\win_host_test.exe
           if errorlevel 1 exit /b 1
@@ -846,6 +846,8 @@ jobs:
           clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Fe:out\arm64_emu_test.exe /Foout\a64obj\ tools\arm64_emu_test.c src\arm64_emu.c
           if errorlevel 1 exit /b 1
           out\arm64_emu_test.exe
+          if errorlevel 1 exit /b 1
+          python tools\afw_manager.py --self-test
       - name: "G4/G5/G6 Gate: turnkey --apk sample_music_app.apk (AXML, Multi-DEX, AppCompat, x86_64+ARM64 JNI, GLES2, Winsock2 HTTP, WIC PNG, MediaFoundation, Hebrew TTF, Clipboard, Binder, LiveData, GMS, SQLite, AudioTrack, BMP) (required)"
         timeout-minutes: 3
         shell: cmd
@@ -910,8 +912,11 @@ jobs:
           copy out\sample_music_app.apk pkg\
           copy tools\setup_runtime.bat pkg\
           copy tools\run_apk.bat pkg\
+          copy tools\install_afw.bat pkg\
+          copy tools\uninstall_afw.bat pkg\
           copy tools\fetch_bionic.py pkg\tools\
           copy tools\ext4_get.py pkg\tools\
+          copy tools\afw_manager.py pkg\tools\
           copy README.md pkg\
           copy out\libhello.so pkg\
           copy tools\run-test.bat pkg\

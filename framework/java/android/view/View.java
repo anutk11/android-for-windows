@@ -691,6 +691,7 @@ public class View implements Drawable.Callback {
         return onTouchEvent(ev);
     }
 
+    public boolean dispatchMouseWheel(int x, int y, int dy) { return false; }
     public boolean dispatchHoverEvent(MotionEvent event) { return false; }
 
     public boolean onTouchEvent(MotionEvent ev) {

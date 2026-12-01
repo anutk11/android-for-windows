@@ -52,6 +52,7 @@ public abstract class Context {
     public static final String USER_SERVICE = "user";
     public static final String LOCALE_SERVICE = "locale";
     public static final String APP_OPS_SERVICE = "appops";
+    public static final String LOCATION_SERVICE = "location";
 
     public abstract Context getApplicationContext();
     public abstract String getPackageName();
@@ -137,6 +138,7 @@ public abstract class Context {
         if ("AccessibilityManager".equals(n)) return ACCESSIBILITY_SERVICE;
         if ("DisplayManager".equals(n)) return DISPLAY_SERVICE;
         if ("ShortcutManager".equals(n)) return SHORTCUT_SERVICE;
+        if ("LocationManager".equals(n)) return LOCATION_SERVICE;
         return null;
     }
 
