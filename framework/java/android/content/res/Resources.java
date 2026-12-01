@@ -11,11 +11,17 @@ public class Resources {
     private final DisplayMetrics mMetrics;
     private final Configuration mConfig = new Configuration();
     private final Map<Integer, String> mStrings;
+    private final Map<Integer, Integer> mInts;
 
     public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings) {
+        this(assets, metrics, strings, null);
+    }
+
+    public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings, Map<Integer, Integer> ints) {
         mAssets = assets;
         mMetrics = (metrics != null) ? metrics : new DisplayMetrics();
         mStrings = (strings != null) ? strings : new HashMap<>();
+        mInts = (ints != null) ? ints : new HashMap<>();
     }
 
     public DisplayMetrics getDisplayMetrics() { return mMetrics; }
@@ -42,7 +48,18 @@ public class Resources {
         return mAssets.openRawPath(p);
     }
 
-    public int getColor(int id) { return 0xFFFFFFFF; }
+    public int getColor(int id) {
+        Integer v = mInts.get(id);
+        return v != null ? v : 0xFFFFFFFF;
+    }
+    public int getInteger(int id) {
+        Integer v = mInts.get(id);
+        return v != null ? v : 0;
+    }
+    public boolean getBoolean(int id) {
+        Integer v = mInts.get(id);
+        return v != null && v != 0;
+    }
     public float getDimension(int id) { return 0f; }
     public int getDimensionPixelSize(int id) { return 0; }
 }

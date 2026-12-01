@@ -36,4 +36,6 @@ public final class AfwHost {
                                          float pxSize, int argb, boolean bold);
     public static native float measureTextTtf(String text, float pxSize, boolean bold);
     public static native String getUserDir(String kind);
+    public static native int clipboardSet(String text);
+    public static native String clipboardGet();
 }

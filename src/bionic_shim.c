@@ -10,6 +10,8 @@
 #include "loader_api.h"
 #include "callback_bridge.h"
 #include "win_host.h"
+#include "gles_host.h"
+#include "arm64_emu.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -311,6 +313,45 @@ static const shim_entry g_shims[] = {
     S("__afw_host_draw_text_ttf", afw_host_draw_text_ttf),
     S("__afw_host_measure_text_ttf", afw_host_measure_text_ttf),
     S("__afw_host_get_user_dir", afw_host_get_user_dir),
+    S("__afw_host_clipboard_set", afw_host_clipboard_set),
+    S("__afw_host_clipboard_get", afw_host_clipboard_get),
+    /* OpenGL ES 2.0 / EGL host renderer */
+    S("__afw_gles_create_surface", afw_gles_create_surface),
+    S("__afw_gles_resize_surface", afw_gles_resize_surface),
+    S("__afw_gles_destroy_surface", afw_gles_destroy_surface),
+    S("__afw_gles_make_current", afw_gles_make_current),
+    S("__afw_gles_read_argb", afw_gles_read_argb),
+    S("__afw_gles_viewport", afw_gles_viewport),
+    S("__afw_gles_clear_color", afw_gles_clear_color),
+    S("__afw_gles_clear", afw_gles_clear),
+    S("__afw_gles_enable", afw_gles_enable),
+    S("__afw_gles_disable", afw_gles_disable),
+    S("__afw_gles_create_shader", afw_gles_create_shader),
+    S("__afw_gles_shader_source", afw_gles_shader_source),
+    S("__afw_gles_compile_shader", afw_gles_compile_shader),
+    S("__afw_gles_create_program", afw_gles_create_program),
+    S("__afw_gles_attach_shader", afw_gles_attach_shader),
+    S("__afw_gles_link_program", afw_gles_link_program),
+    S("__afw_gles_use_program", afw_gles_use_program),
+    S("__afw_gles_get_attrib_location", afw_gles_get_attrib_location),
+    S("__afw_gles_get_uniform_location", afw_gles_get_uniform_location),
+    S("__afw_gles_uniform4f", afw_gles_uniform4f),
+    S("__afw_gles_uniform_matrix4fv", afw_gles_uniform_matrix4fv),
+    S("__afw_gles_gen_buffer", afw_gles_gen_buffer),
+    S("__afw_gles_bind_buffer", afw_gles_bind_buffer),
+    S("__afw_gles_buffer_data", afw_gles_buffer_data),
+    S("__afw_gles_vertex_attrib_pointer", afw_gles_vertex_attrib_pointer),
+    S("__afw_gles_enable_vertex_attrib", afw_gles_enable_vertex_attrib),
+    S("__afw_gles_disable_vertex_attrib", afw_gles_disable_vertex_attrib),
+    S("__afw_gles_draw_arrays", afw_gles_draw_arrays),
+    S("__afw_gles_draw_elements", afw_gles_draw_elements),
+    S("__afw_gles_get_error", afw_gles_get_error),
+    /* In-process ARM64 (arm64-v8a) ELF64 loader & CPU interpreter */
+    S("__afw_arm64_load", afw_arm64_load),
+    S("__afw_arm64_unload", afw_arm64_unload),
+    S("__afw_arm64_sym", afw_arm64_sym),
+    S("__afw_arm64_list_exports", afw_arm64_list_exports),
+    S("__afw_arm64_exec", afw_arm64_exec),
 };
 #undef S
 

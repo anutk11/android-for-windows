@@ -24,6 +24,8 @@ public class Application extends ContextWrapper {
     private final PackageManager mPm = new PackageManager();
     private final android.content.ContentResolver mContentResolver = new android.content.ContentResolver();
     private final AudioManager mAudioManager = new AudioManager();
+    private final android.content.ClipboardManager mClipboardManager = new android.content.ClipboardManager();
+    private final NotificationManager mNotificationManager = new NotificationManager();
     private final WindowManager mWindowManager = new WindowManager() {
         private final Display mDisplay = new Display();
         @Override public Display getDefaultDisplay() { return mDisplay; }
@@ -87,6 +89,8 @@ public class Application extends ContextWrapper {
         if (AUDIO_SERVICE.equals(name)) return mAudioManager;
         if (WINDOW_SERVICE.equals(name)) return mWindowManager;
         if (LAYOUT_INFLATER_SERVICE.equals(name)) return new LayoutInflater(this);
+        if (CLIPBOARD_SERVICE.equals(name)) return mClipboardManager;
+        if (NOTIFICATION_SERVICE.equals(name)) return mNotificationManager;
         return null;
     }
 }

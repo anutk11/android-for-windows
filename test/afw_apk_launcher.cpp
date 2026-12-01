@@ -10,12 +10,14 @@
 #include <dlfcn.h>
 #include <jni.h>
 #include <sys/stat.h>
+#include <cstddef>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 struct AfwHostEvent {
@@ -41,6 +43,47 @@ typedef int32_t   (*fn_draw_text_ttf)(uint32_t *, int32_t, int32_t, const int32_
                                       float, float, float, uint32_t, int32_t);
 typedef float     (*fn_measure_text_ttf)(const char *, float, int32_t);
 typedef int32_t   (*fn_get_user_dir)(const char *, char *, int32_t);
+typedef int32_t   (*fn_clipboard_set)(const char *);
+typedef int32_t   (*fn_clipboard_get)(char *, int32_t);
+
+/* OpenGL ES 2.0 host renderer shims */
+typedef int32_t  (*fn_gles_create_surface)(int32_t, int32_t);
+typedef int32_t  (*fn_gles_resize_surface)(int32_t, int32_t, int32_t);
+typedef int32_t  (*fn_gles_destroy_surface)(int32_t);
+typedef int32_t  (*fn_gles_make_current)(int32_t);
+typedef int32_t  (*fn_gles_read_argb)(int32_t, uint32_t *, int32_t);
+typedef void     (*fn_gles_viewport)(int32_t, int32_t, int32_t, int32_t);
+typedef void     (*fn_gles_clear_color)(float, float, float, float);
+typedef void     (*fn_gles_clear)(uint32_t);
+typedef void     (*fn_gles_enable)(uint32_t);
+typedef void     (*fn_gles_disable)(uint32_t);
+typedef uint32_t (*fn_gles_create_shader)(uint32_t);
+typedef void     (*fn_gles_shader_source)(uint32_t, const char *);
+typedef void     (*fn_gles_compile_shader)(uint32_t);
+typedef uint32_t (*fn_gles_create_program)(void);
+typedef void     (*fn_gles_attach_shader)(uint32_t, uint32_t);
+typedef void     (*fn_gles_link_program)(uint32_t);
+typedef void     (*fn_gles_use_program)(uint32_t);
+typedef int32_t  (*fn_gles_get_attrib_loc)(uint32_t, const char *);
+typedef int32_t  (*fn_gles_get_uniform_loc)(uint32_t, const char *);
+typedef void     (*fn_gles_uniform4f)(int32_t, float, float, float, float);
+typedef void     (*fn_gles_uniform_mat4fv)(int32_t, int32_t, int32_t, const float *);
+typedef uint32_t (*fn_gles_gen_buffer)(void);
+typedef void     (*fn_gles_bind_buffer)(uint32_t, uint32_t);
+typedef void     (*fn_gles_buffer_data)(uint32_t, int32_t, const void *);
+typedef void     (*fn_gles_vertex_attrib_ptr)(uint32_t, int32_t, uint32_t, int32_t, const void *);
+typedef void     (*fn_gles_enable_va)(uint32_t);
+typedef void     (*fn_gles_disable_va)(uint32_t);
+typedef void     (*fn_gles_draw_arrays)(uint32_t, int32_t, int32_t);
+typedef uint32_t (*fn_gles_get_error)(void);
+
+/* In-process ARM64 (arm64-v8a) ELF64 loader + interpreter shims */
+typedef uint64_t (*fn_arm64_jni_cb)(int32_t, const uint64_t *, const double *, void *);
+typedef int32_t  (*fn_arm64_load)(const char *);
+typedef int32_t  (*fn_arm64_unload)(int32_t);
+typedef uint64_t (*fn_arm64_sym)(int32_t, const char *);
+typedef int32_t  (*fn_arm64_exec)(uint64_t, const uint64_t *, const double *,
+                                  fn_arm64_jni_cb, void *, uint64_t *, double *);
 
 static fn_window_create g_win_create = nullptr;
 static fn_present       g_present    = nullptr;
@@ -57,6 +100,43 @@ static fn_free_buf      g_free_buf     = nullptr;
 static fn_draw_text_ttf g_draw_text_ttf = nullptr;
 static fn_measure_text_ttf g_measure_text_ttf = nullptr;
 static fn_get_user_dir  g_get_user_dir = nullptr;
+static fn_clipboard_set g_clipboard_set = nullptr;
+static fn_clipboard_get g_clipboard_get = nullptr;
+
+static fn_gles_create_surface  g_gles_create_surface = nullptr;
+static fn_gles_resize_surface  g_gles_resize_surface = nullptr;
+static fn_gles_destroy_surface g_gles_destroy_surface = nullptr;
+static fn_gles_make_current    g_gles_make_current = nullptr;
+static fn_gles_read_argb       g_gles_read_argb = nullptr;
+static fn_gles_viewport        g_gles_viewport = nullptr;
+static fn_gles_clear_color     g_gles_clear_color = nullptr;
+static fn_gles_clear           g_gles_clear = nullptr;
+static fn_gles_enable          g_gles_enable = nullptr;
+static fn_gles_disable         g_gles_disable = nullptr;
+static fn_gles_create_shader   g_gles_create_shader = nullptr;
+static fn_gles_shader_source   g_gles_shader_source = nullptr;
+static fn_gles_compile_shader  g_gles_compile_shader = nullptr;
+static fn_gles_create_program  g_gles_create_program = nullptr;
+static fn_gles_attach_shader   g_gles_attach_shader = nullptr;
+static fn_gles_link_program    g_gles_link_program = nullptr;
+static fn_gles_use_program     g_gles_use_program = nullptr;
+static fn_gles_get_attrib_loc  g_gles_get_attrib_loc = nullptr;
+static fn_gles_get_uniform_loc g_gles_get_uniform_loc = nullptr;
+static fn_gles_uniform4f       g_gles_uniform4f = nullptr;
+static fn_gles_uniform_mat4fv  g_gles_uniform_mat4fv = nullptr;
+static fn_gles_gen_buffer      g_gles_gen_buffer = nullptr;
+static fn_gles_bind_buffer     g_gles_bind_buffer = nullptr;
+static fn_gles_buffer_data     g_gles_buffer_data = nullptr;
+static fn_gles_vertex_attrib_ptr g_gles_vertex_attrib_ptr = nullptr;
+static fn_gles_enable_va       g_gles_enable_va = nullptr;
+static fn_gles_disable_va      g_gles_disable_va = nullptr;
+static fn_gles_draw_arrays     g_gles_draw_arrays = nullptr;
+static fn_gles_get_error       g_gles_get_error = nullptr;
+
+static fn_arm64_load           g_arm64_load = nullptr;
+static fn_arm64_unload         g_arm64_unload = nullptr;
+static fn_arm64_sym            g_arm64_sym = nullptr;
+static fn_arm64_exec           g_arm64_exec = nullptr;
 
 static bool resolve_host_shims() {
     g_win_create  = reinterpret_cast<fn_window_create>(dlsym(RTLD_DEFAULT, "__afw_host_window_create"));
@@ -74,6 +154,44 @@ static bool resolve_host_shims() {
     g_draw_text_ttf = reinterpret_cast<fn_draw_text_ttf>(dlsym(RTLD_DEFAULT, "__afw_host_draw_text_ttf"));
     g_measure_text_ttf = reinterpret_cast<fn_measure_text_ttf>(dlsym(RTLD_DEFAULT, "__afw_host_measure_text_ttf"));
     g_get_user_dir = reinterpret_cast<fn_get_user_dir>(dlsym(RTLD_DEFAULT, "__afw_host_get_user_dir"));
+    g_clipboard_set = reinterpret_cast<fn_clipboard_set>(dlsym(RTLD_DEFAULT, "__afw_host_clipboard_set"));
+    g_clipboard_get = reinterpret_cast<fn_clipboard_get>(dlsym(RTLD_DEFAULT, "__afw_host_clipboard_get"));
+
+    g_gles_create_surface  = reinterpret_cast<fn_gles_create_surface>(dlsym(RTLD_DEFAULT, "__afw_gles_create_surface"));
+    g_gles_resize_surface  = reinterpret_cast<fn_gles_resize_surface>(dlsym(RTLD_DEFAULT, "__afw_gles_resize_surface"));
+    g_gles_destroy_surface = reinterpret_cast<fn_gles_destroy_surface>(dlsym(RTLD_DEFAULT, "__afw_gles_destroy_surface"));
+    g_gles_make_current    = reinterpret_cast<fn_gles_make_current>(dlsym(RTLD_DEFAULT, "__afw_gles_make_current"));
+    g_gles_read_argb       = reinterpret_cast<fn_gles_read_argb>(dlsym(RTLD_DEFAULT, "__afw_gles_read_argb"));
+    g_gles_viewport        = reinterpret_cast<fn_gles_viewport>(dlsym(RTLD_DEFAULT, "__afw_gles_viewport"));
+    g_gles_clear_color     = reinterpret_cast<fn_gles_clear_color>(dlsym(RTLD_DEFAULT, "__afw_gles_clear_color"));
+    g_gles_clear           = reinterpret_cast<fn_gles_clear>(dlsym(RTLD_DEFAULT, "__afw_gles_clear"));
+    g_gles_enable          = reinterpret_cast<fn_gles_enable>(dlsym(RTLD_DEFAULT, "__afw_gles_enable"));
+    g_gles_disable         = reinterpret_cast<fn_gles_disable>(dlsym(RTLD_DEFAULT, "__afw_gles_disable"));
+    g_gles_create_shader   = reinterpret_cast<fn_gles_create_shader>(dlsym(RTLD_DEFAULT, "__afw_gles_create_shader"));
+    g_gles_shader_source   = reinterpret_cast<fn_gles_shader_source>(dlsym(RTLD_DEFAULT, "__afw_gles_shader_source"));
+    g_gles_compile_shader  = reinterpret_cast<fn_gles_compile_shader>(dlsym(RTLD_DEFAULT, "__afw_gles_compile_shader"));
+    g_gles_create_program  = reinterpret_cast<fn_gles_create_program>(dlsym(RTLD_DEFAULT, "__afw_gles_create_program"));
+    g_gles_attach_shader   = reinterpret_cast<fn_gles_attach_shader>(dlsym(RTLD_DEFAULT, "__afw_gles_attach_shader"));
+    g_gles_link_program    = reinterpret_cast<fn_gles_link_program>(dlsym(RTLD_DEFAULT, "__afw_gles_link_program"));
+    g_gles_use_program     = reinterpret_cast<fn_gles_use_program>(dlsym(RTLD_DEFAULT, "__afw_gles_use_program"));
+    g_gles_get_attrib_loc  = reinterpret_cast<fn_gles_get_attrib_loc>(dlsym(RTLD_DEFAULT, "__afw_gles_get_attrib_location"));
+    g_gles_get_uniform_loc = reinterpret_cast<fn_gles_get_uniform_loc>(dlsym(RTLD_DEFAULT, "__afw_gles_get_uniform_location"));
+    g_gles_uniform4f       = reinterpret_cast<fn_gles_uniform4f>(dlsym(RTLD_DEFAULT, "__afw_gles_uniform4f"));
+    g_gles_uniform_mat4fv  = reinterpret_cast<fn_gles_uniform_mat4fv>(dlsym(RTLD_DEFAULT, "__afw_gles_uniform_matrix4fv"));
+    g_gles_gen_buffer      = reinterpret_cast<fn_gles_gen_buffer>(dlsym(RTLD_DEFAULT, "__afw_gles_gen_buffer"));
+    g_gles_bind_buffer     = reinterpret_cast<fn_gles_bind_buffer>(dlsym(RTLD_DEFAULT, "__afw_gles_bind_buffer"));
+    g_gles_buffer_data     = reinterpret_cast<fn_gles_buffer_data>(dlsym(RTLD_DEFAULT, "__afw_gles_buffer_data"));
+    g_gles_vertex_attrib_ptr = reinterpret_cast<fn_gles_vertex_attrib_ptr>(dlsym(RTLD_DEFAULT, "__afw_gles_vertex_attrib_pointer"));
+    g_gles_enable_va       = reinterpret_cast<fn_gles_enable_va>(dlsym(RTLD_DEFAULT, "__afw_gles_enable_vertex_attrib"));
+    g_gles_disable_va      = reinterpret_cast<fn_gles_disable_va>(dlsym(RTLD_DEFAULT, "__afw_gles_disable_vertex_attrib"));
+    g_gles_draw_arrays     = reinterpret_cast<fn_gles_draw_arrays>(dlsym(RTLD_DEFAULT, "__afw_gles_draw_arrays"));
+    g_gles_get_error       = reinterpret_cast<fn_gles_get_error>(dlsym(RTLD_DEFAULT, "__afw_gles_get_error"));
+
+    g_arm64_load           = reinterpret_cast<fn_arm64_load>(dlsym(RTLD_DEFAULT, "__afw_arm64_load"));
+    g_arm64_unload         = reinterpret_cast<fn_arm64_unload>(dlsym(RTLD_DEFAULT, "__afw_arm64_unload"));
+    g_arm64_sym            = reinterpret_cast<fn_arm64_sym>(dlsym(RTLD_DEFAULT, "__afw_arm64_sym"));
+    g_arm64_exec           = reinterpret_cast<fn_arm64_exec>(dlsym(RTLD_DEFAULT, "__afw_arm64_exec"));
+
     return g_win_create && g_present && g_poll_event && g_get_size &&
            g_audio_open && g_audio_write && g_audio_close && g_sleep_ms && g_get_stats;
 }
@@ -226,6 +344,251 @@ static jstring JNICALL jni_get_user_dir(JNIEnv *env, jclass, jstring jkind) {
     int32_t n = g_get_user_dir(kind ? kind : "", buf, static_cast<int32_t>(sizeof buf));
     if (jkind && kind) env->ReleaseStringUTFChars(jkind, kind);
     return n > 0 ? env->NewStringUTF(buf) : nullptr;
+}
+
+static jint JNICALL jni_clipboard_set(JNIEnv *env, jclass, jstring jtext) {
+    if (!g_clipboard_set) return -1;
+    const char *txt = jtext ? env->GetStringUTFChars(jtext, nullptr) : "";
+    int32_t rc = g_clipboard_set(txt ? txt : "");
+    if (jtext && txt) env->ReleaseStringUTFChars(jtext, txt);
+    return rc;
+}
+
+static jstring JNICALL jni_clipboard_get(JNIEnv *env, jclass) {
+    if (!g_clipboard_get) return env->NewStringUTF("");
+    char buf[4096] = {0};
+    int32_t n = g_clipboard_get(buf, static_cast<int32_t>(sizeof buf));
+    return env->NewStringUTF(n > 0 ? buf : "");
+}
+
+/* ---------- OpenGL ES 2.0 JNI bindings (com.afw.AfwGles) ---------- */
+static jint JNICALL jni_gles_create_surface(JNIEnv *, jclass, jint w, jint h) {
+    return g_gles_create_surface ? g_gles_create_surface(w, h) : -1;
+}
+static jint JNICALL jni_gles_resize_surface(JNIEnv *, jclass, jint ctx, jint w, jint h) {
+    return g_gles_resize_surface ? g_gles_resize_surface(ctx, w, h) : -1;
+}
+static jint JNICALL jni_gles_destroy_surface(JNIEnv *, jclass, jint ctx) {
+    return g_gles_destroy_surface ? g_gles_destroy_surface(ctx) : -1;
+}
+static jint JNICALL jni_gles_make_current(JNIEnv *, jclass, jint ctx) {
+    return g_gles_make_current ? g_gles_make_current(ctx) : -1;
+}
+static jint JNICALL jni_gles_read_argb(JNIEnv *env, jclass, jint ctx, jintArray jout) {
+    if (!g_gles_read_argb || !jout) return -1;
+    jsize len = env->GetArrayLength(jout);
+    jint *ptr = env->GetIntArrayElements(jout, nullptr);
+    if (!ptr) return -1;
+    int32_t n = g_gles_read_argb(ctx, reinterpret_cast<uint32_t *>(ptr), len);
+    env->ReleaseIntArrayElements(jout, ptr, 0);
+    return n;
+}
+static void JNICALL jni_gles_viewport(JNIEnv *, jclass, jint x, jint y, jint w, jint h) {
+    if (g_gles_viewport) g_gles_viewport(x, y, w, h);
+}
+static void JNICALL jni_gles_clear_color(JNIEnv *, jclass, jfloat r, jfloat g, jfloat b, jfloat a) {
+    if (g_gles_clear_color) g_gles_clear_color(r, g, b, a);
+}
+static void JNICALL jni_gles_clear(JNIEnv *, jclass, jint mask) {
+    if (g_gles_clear) g_gles_clear(static_cast<uint32_t>(mask));
+}
+static void JNICALL jni_gles_enable(JNIEnv *, jclass, jint cap) {
+    if (g_gles_enable) g_gles_enable(static_cast<uint32_t>(cap));
+}
+static void JNICALL jni_gles_disable(JNIEnv *, jclass, jint cap) {
+    if (g_gles_disable) g_gles_disable(static_cast<uint32_t>(cap));
+}
+static jint JNICALL jni_gles_create_shader(JNIEnv *, jclass, jint type) {
+    return g_gles_create_shader ? static_cast<jint>(g_gles_create_shader(static_cast<uint32_t>(type))) : 0;
+}
+static void JNICALL jni_gles_shader_source(JNIEnv *env, jclass, jint sh, jstring jsrc) {
+    if (!g_gles_shader_source || !jsrc) return;
+    const char *s = env->GetStringUTFChars(jsrc, nullptr);
+    if (s) { g_gles_shader_source(static_cast<uint32_t>(sh), s); env->ReleaseStringUTFChars(jsrc, s); }
+}
+static void JNICALL jni_gles_compile_shader(JNIEnv *, jclass, jint sh) {
+    if (g_gles_compile_shader) g_gles_compile_shader(static_cast<uint32_t>(sh));
+}
+static jint JNICALL jni_gles_create_program(JNIEnv *, jclass) {
+    return g_gles_create_program ? static_cast<jint>(g_gles_create_program()) : 0;
+}
+static void JNICALL jni_gles_attach_shader(JNIEnv *, jclass, jint prog, jint sh) {
+    if (g_gles_attach_shader) g_gles_attach_shader(static_cast<uint32_t>(prog), static_cast<uint32_t>(sh));
+}
+static void JNICALL jni_gles_link_program(JNIEnv *, jclass, jint prog) {
+    if (g_gles_link_program) g_gles_link_program(static_cast<uint32_t>(prog));
+}
+static void JNICALL jni_gles_use_program(JNIEnv *, jclass, jint prog) {
+    if (g_gles_use_program) g_gles_use_program(static_cast<uint32_t>(prog));
+}
+static jint JNICALL jni_gles_get_attrib_loc(JNIEnv *env, jclass, jint prog, jstring jname) {
+    if (!g_gles_get_attrib_loc || !jname) return -1;
+    const char *s = env->GetStringUTFChars(jname, nullptr);
+    int32_t r = s ? g_gles_get_attrib_loc(static_cast<uint32_t>(prog), s) : -1;
+    if (s) env->ReleaseStringUTFChars(jname, s);
+    return r;
+}
+static jint JNICALL jni_gles_get_uniform_loc(JNIEnv *env, jclass, jint prog, jstring jname) {
+    if (!g_gles_get_uniform_loc || !jname) return -1;
+    const char *s = env->GetStringUTFChars(jname, nullptr);
+    int32_t r = s ? g_gles_get_uniform_loc(static_cast<uint32_t>(prog), s) : -1;
+    if (s) env->ReleaseStringUTFChars(jname, s);
+    return r;
+}
+static void JNICALL jni_gles_uniform4f(JNIEnv *, jclass, jint loc, jfloat x, jfloat y, jfloat z, jfloat w) {
+    if (g_gles_uniform4f) g_gles_uniform4f(loc, x, y, z, w);
+}
+static void JNICALL jni_gles_uniform_mat4fv(JNIEnv *env, jclass, jint loc, jint count, jboolean transp, jfloatArray jm, jint off) {
+    if (!g_gles_uniform_mat4fv || !jm) return;
+    jsize len = env->GetArrayLength(jm);
+    if (off < 0 || off + 16 > len) return;
+    jfloat *ptr = env->GetFloatArrayElements(jm, nullptr);
+    if (!ptr) return;
+    g_gles_uniform_mat4fv(loc, count, transp ? 1 : 0, ptr + off);
+    env->ReleaseFloatArrayElements(jm, ptr, JNI_ABORT);
+}
+static jint JNICALL jni_gles_gen_buffer(JNIEnv *, jclass) {
+    return g_gles_gen_buffer ? static_cast<jint>(g_gles_gen_buffer()) : 0;
+}
+static void JNICALL jni_gles_bind_buffer(JNIEnv *, jclass, jint target, jint buf) {
+    if (g_gles_bind_buffer) g_gles_bind_buffer(static_cast<uint32_t>(target), static_cast<uint32_t>(buf));
+}
+static void JNICALL jni_gles_buffer_data_floats(JNIEnv *env, jclass, jint target, jfloatArray jdata, jint count) {
+    if (!g_gles_buffer_data || !jdata || count <= 0) return;
+    jsize len = env->GetArrayLength(jdata);
+    if (count > len) count = len;
+    jfloat *ptr = env->GetFloatArrayElements(jdata, nullptr);
+    if (!ptr) return;
+    g_gles_buffer_data(static_cast<uint32_t>(target), count * static_cast<int32_t>(sizeof(float)), ptr);
+    env->ReleaseFloatArrayElements(jdata, ptr, JNI_ABORT);
+}
+static void JNICALL jni_gles_vertex_attrib_ptr(JNIEnv *, jclass, jint idx, jint size, jint type, jint stride, jint offBytes) {
+    if (g_gles_vertex_attrib_ptr) {
+        g_gles_vertex_attrib_ptr(static_cast<uint32_t>(idx), size, static_cast<uint32_t>(type),
+                                 stride, reinterpret_cast<const void *>(static_cast<uintptr_t>(offBytes)));
+    }
+}
+static void JNICALL jni_gles_enable_va(JNIEnv *, jclass, jint idx) {
+    if (g_gles_enable_va) g_gles_enable_va(static_cast<uint32_t>(idx));
+}
+static void JNICALL jni_gles_disable_va(JNIEnv *, jclass, jint idx) {
+    if (g_gles_disable_va) g_gles_disable_va(static_cast<uint32_t>(idx));
+}
+static void JNICALL jni_gles_draw_arrays(JNIEnv *, jclass, jint mode, jint first, jint count) {
+    if (g_gles_draw_arrays) g_gles_draw_arrays(static_cast<uint32_t>(mode), first, count);
+}
+static jint JNICALL jni_gles_get_error(JNIEnv *, jclass) {
+    return g_gles_get_error ? static_cast<jint>(g_gles_get_error()) : 0;
+}
+
+/* ---------- In-Process ARM64 (arm64-v8a) JNI Bridge (com.afw.AfwArm64) ---------- */
+static uint64_t arm64_jni_dispatch(int32_t slot, const uint64_t *xargs, const double *, void *ud) {
+    JNIEnv *env = static_cast<JNIEnv *>(ud);
+    if (!env || !xargs) return 0;
+    using JniTable = std::remove_const_t<std::remove_pointer_t<decltype(env->functions)>>;
+    constexpr int32_t kGetVersion              = static_cast<int32_t>(offsetof(JniTable, GetVersion) / sizeof(void *));
+    constexpr int32_t kNewStringUTF            = static_cast<int32_t>(offsetof(JniTable, NewStringUTF) / sizeof(void *));
+    constexpr int32_t kGetStringUTFLength      = static_cast<int32_t>(offsetof(JniTable, GetStringUTFLength) / sizeof(void *));
+    constexpr int32_t kGetStringUTFChars       = static_cast<int32_t>(offsetof(JniTable, GetStringUTFChars) / sizeof(void *));
+    constexpr int32_t kReleaseStringUTFChars   = static_cast<int32_t>(offsetof(JniTable, ReleaseStringUTFChars) / sizeof(void *));
+    constexpr int32_t kGetArrayLength          = static_cast<int32_t>(offsetof(JniTable, GetArrayLength) / sizeof(void *));
+    constexpr int32_t kNewIntArray             = static_cast<int32_t>(offsetof(JniTable, NewIntArray) / sizeof(void *));
+    constexpr int32_t kGetShortArrayElements   = static_cast<int32_t>(offsetof(JniTable, GetShortArrayElements) / sizeof(void *));
+    constexpr int32_t kGetIntArrayElements     = static_cast<int32_t>(offsetof(JniTable, GetIntArrayElements) / sizeof(void *));
+    constexpr int32_t kReleaseShortArrayElems  = static_cast<int32_t>(offsetof(JniTable, ReleaseShortArrayElements) / sizeof(void *));
+    constexpr int32_t kReleaseIntArrayElems    = static_cast<int32_t>(offsetof(JniTable, ReleaseIntArrayElements) / sizeof(void *));
+    constexpr int32_t kSetIntArrayRegion       = static_cast<int32_t>(offsetof(JniTable, SetIntArrayRegion) / sizeof(void *));
+
+    if (slot == kGetVersion) {
+        return static_cast<uint64_t>(env->GetVersion());
+    } else if (slot == kNewStringUTF) {
+        const char *utf = reinterpret_cast<const char *>(static_cast<uintptr_t>(xargs[1]));
+        jstring s = env->NewStringUTF(utf ? utf : "");
+        return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(s));
+    } else if (slot == kGetStringUTFLength) {
+        jstring s = reinterpret_cast<jstring>(static_cast<uintptr_t>(xargs[1]));
+        return static_cast<uint64_t>(env->GetStringUTFLength(s));
+    } else if (slot == kGetStringUTFChars) {
+        jstring s = reinterpret_cast<jstring>(static_cast<uintptr_t>(xargs[1]));
+        jboolean *isCopy = reinterpret_cast<jboolean *>(static_cast<uintptr_t>(xargs[2]));
+        const char *p = env->GetStringUTFChars(s, isCopy);
+        return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p));
+    } else if (slot == kReleaseStringUTFChars) {
+        jstring s = reinterpret_cast<jstring>(static_cast<uintptr_t>(xargs[1]));
+        const char *p = reinterpret_cast<const char *>(static_cast<uintptr_t>(xargs[2]));
+        env->ReleaseStringUTFChars(s, p);
+        return 0;
+    } else if (slot == kGetArrayLength) {
+        jarray a = reinterpret_cast<jarray>(static_cast<uintptr_t>(xargs[1]));
+        return static_cast<uint64_t>(env->GetArrayLength(a));
+    } else if (slot == kNewIntArray) {
+        jintArray a = env->NewIntArray(static_cast<jsize>(xargs[1]));
+        return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(a));
+    } else if (slot == kGetShortArrayElements) {
+        jshortArray a = reinterpret_cast<jshortArray>(static_cast<uintptr_t>(xargs[1]));
+        jboolean *isCopy = reinterpret_cast<jboolean *>(static_cast<uintptr_t>(xargs[2]));
+        return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(env->GetShortArrayElements(a, isCopy)));
+    } else if (slot == kGetIntArrayElements) {
+        jintArray a = reinterpret_cast<jintArray>(static_cast<uintptr_t>(xargs[1]));
+        jboolean *isCopy = reinterpret_cast<jboolean *>(static_cast<uintptr_t>(xargs[2]));
+        return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(env->GetIntArrayElements(a, isCopy)));
+    } else if (slot == kReleaseShortArrayElems) {
+        jshortArray a = reinterpret_cast<jshortArray>(static_cast<uintptr_t>(xargs[1]));
+        jshort *elems = reinterpret_cast<jshort *>(static_cast<uintptr_t>(xargs[2]));
+        env->ReleaseShortArrayElements(a, elems, static_cast<jint>(xargs[3]));
+        return 0;
+    } else if (slot == kReleaseIntArrayElems) {
+        jintArray a = reinterpret_cast<jintArray>(static_cast<uintptr_t>(xargs[1]));
+        jint *elems = reinterpret_cast<jint *>(static_cast<uintptr_t>(xargs[2]));
+        env->ReleaseIntArrayElements(a, elems, static_cast<jint>(xargs[3]));
+        return 0;
+    } else if (slot == kSetIntArrayRegion) {
+        jintArray a = reinterpret_cast<jintArray>(static_cast<uintptr_t>(xargs[1]));
+        const jint *buf = reinterpret_cast<const jint *>(static_cast<uintptr_t>(xargs[4]));
+        env->SetIntArrayRegion(a, static_cast<jsize>(xargs[2]), static_cast<jsize>(xargs[3]), buf);
+        return 0;
+    }
+    return 0;
+}
+
+static jint JNICALL jni_arm64_load(JNIEnv *env, jclass, jstring jpath) {
+    if (!g_arm64_load || !jpath) return -1;
+    const char *p = env->GetStringUTFChars(jpath, nullptr);
+    int32_t h = p ? g_arm64_load(p) : -1;
+    if (p) env->ReleaseStringUTFChars(jpath, p);
+    return h;
+}
+
+static jint JNICALL jni_arm64_unload(JNIEnv *, jclass, jint handle) {
+    return g_arm64_unload ? g_arm64_unload(handle) : -1;
+}
+
+static jint JNICALL jni_arm64_call_int2(JNIEnv *env, jclass cls, jint handle, jstring jsym, jint a, jint b) {
+    if (!g_arm64_sym || !g_arm64_exec || !jsym) return -999999;
+    const char *sym = env->GetStringUTFChars(jsym, nullptr);
+    if (!sym) return -999999;
+    uint64_t addr = g_arm64_sym(handle, sym);
+    env->ReleaseStringUTFChars(jsym, sym);
+    if (!addr) return -999998;
+    uint64_t xargs[8] = { 0, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(cls)),
+                          static_cast<uint64_t>(static_cast<uint32_t>(a)),
+                          static_cast<uint64_t>(static_cast<uint32_t>(b)), 0, 0, 0, 0 };
+    uint64_t out = 0;
+    int32_t rc = g_arm64_exec(addr, xargs, nullptr, arm64_jni_dispatch, env, &out, nullptr);
+    return (rc == 0) ? static_cast<jint>(static_cast<int32_t>(out)) : rc;
+}
+
+static jstring JNICALL jni_arm64_call_string0(JNIEnv *env, jclass cls, jint handle, jstring jsym) {
+    if (!g_arm64_sym || !g_arm64_exec || !jsym) return nullptr;
+    const char *sym = env->GetStringUTFChars(jsym, nullptr);
+    if (!sym) return nullptr;
+    uint64_t addr = g_arm64_sym(handle, sym);
+    env->ReleaseStringUTFChars(jsym, sym);
+    if (!addr) return nullptr;
+    uint64_t xargs[8] = { 0, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(cls)), 0, 0, 0, 0, 0, 0 };
+    uint64_t out = 0;
+    int32_t rc = g_arm64_exec(addr, xargs, nullptr, arm64_jni_dispatch, env, &out, nullptr);
+    return (rc == 0 && out != 0) ? reinterpret_cast<jstring>(static_cast<uintptr_t>(out)) : nullptr;
 }
 
 /* Convert backslashes and escape Windows drive letters ("C:/..." -> "/__afw_drv__/C/...")
@@ -391,6 +754,8 @@ int main(int argc, char **argv) {
         { const_cast<char *>("drawTextTtf"),    const_cast<char *>("([IIIIIIILjava/lang/String;FFFIZ)I"),        reinterpret_cast<void *>(jni_draw_text_ttf) },
         { const_cast<char *>("measureTextTtf"), const_cast<char *>("(Ljava/lang/String;FZ)F"),                   reinterpret_cast<void *>(jni_measure_text_ttf) },
         { const_cast<char *>("getUserDir"),     const_cast<char *>("(Ljava/lang/String;)Ljava/lang/String;"),    reinterpret_cast<void *>(jni_get_user_dir) },
+        { const_cast<char *>("clipboardSet"),   const_cast<char *>("(Ljava/lang/String;)I"),                     reinterpret_cast<void *>(jni_clipboard_set) },
+        { const_cast<char *>("clipboardGet"),   const_cast<char *>("()Ljava/lang/String;"),                      reinterpret_cast<void *>(jni_clipboard_get) },
     };
     if (env->RegisterNatives(host_cls, host_methods,
                              static_cast<jint>(sizeof(host_methods) / sizeof(host_methods[0]))) != 0) {
@@ -398,6 +763,67 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "[afw] FAIL: RegisterNatives(com/afw/AfwHost) failed\n");
         vm->DestroyJavaVM();
         return 1;
+    }
+
+    /* Register OpenGL ES 2.0 host renderer natives on com.afw.AfwGles */
+    jclass gles_cls = env->FindClass("com/afw/AfwGles");
+    if (gles_cls) {
+        static const JNINativeMethod gles_methods[] = {
+            { const_cast<char *>("createSurface"),      const_cast<char *>("(II)I"),                   reinterpret_cast<void *>(jni_gles_create_surface) },
+            { const_cast<char *>("resizeSurface"),      const_cast<char *>("(III)I"),                  reinterpret_cast<void *>(jni_gles_resize_surface) },
+            { const_cast<char *>("destroySurface"),     const_cast<char *>("(I)I"),                    reinterpret_cast<void *>(jni_gles_destroy_surface) },
+            { const_cast<char *>("makeCurrent"),        const_cast<char *>("(I)I"),                    reinterpret_cast<void *>(jni_gles_make_current) },
+            { const_cast<char *>("readArgb"),           const_cast<char *>("(I[I)I"),                  reinterpret_cast<void *>(jni_gles_read_argb) },
+            { const_cast<char *>("viewport"),           const_cast<char *>("(IIII)V"),                 reinterpret_cast<void *>(jni_gles_viewport) },
+            { const_cast<char *>("clearColor"),         const_cast<char *>("(FFFF)V"),                 reinterpret_cast<void *>(jni_gles_clear_color) },
+            { const_cast<char *>("clear"),              const_cast<char *>("(I)V"),                    reinterpret_cast<void *>(jni_gles_clear) },
+            { const_cast<char *>("enable"),             const_cast<char *>("(I)V"),                    reinterpret_cast<void *>(jni_gles_enable) },
+            { const_cast<char *>("disable"),            const_cast<char *>("(I)V"),                    reinterpret_cast<void *>(jni_gles_disable) },
+            { const_cast<char *>("createShader"),       const_cast<char *>("(I)I"),                    reinterpret_cast<void *>(jni_gles_create_shader) },
+            { const_cast<char *>("shaderSource"),       const_cast<char *>("(ILjava/lang/String;)V"),  reinterpret_cast<void *>(jni_gles_shader_source) },
+            { const_cast<char *>("compileShader"),      const_cast<char *>("(I)V"),                    reinterpret_cast<void *>(jni_gles_compile_shader) },
+            { const_cast<char *>("createProgram"),      const_cast<char *>("()I"),                     reinterpret_cast<void *>(jni_gles_create_program) },
+            { const_cast<char *>("attachShader"),       const_cast<char *>("(II)V"),                   reinterpret_cast<void *>(jni_gles_attach_shader) },
+            { const_cast<char *>("linkProgram"),        const_cast<char *>("(I)V"),                    reinterpret_cast<void *>(jni_gles_link_program) },
+            { const_cast<char *>("useProgram"),         const_cast<char *>("(I)V"),                    reinterpret_cast<void *>(jni_gles_use_program) },
+            { const_cast<char *>("getAttribLocation"),  const_cast<char *>("(ILjava/lang/String;)I"),  reinterpret_cast<void *>(jni_gles_get_attrib_loc) },
+            { const_cast<char *>("getUniformLocation"), const_cast<char *>("(ILjava/lang/String;)I"),  reinterpret_cast<void *>(jni_gles_get_uniform_loc) },
+            { const_cast<char *>("uniform4f"),          const_cast<char *>("(IFFFF)V"),                reinterpret_cast<void *>(jni_gles_uniform4f) },
+            { const_cast<char *>("uniformMatrix4fv"),   const_cast<char *>("(IIZ[FI)V"),               reinterpret_cast<void *>(jni_gles_uniform_mat4fv) },
+            { const_cast<char *>("genBuffer"),          const_cast<char *>("()I"),                     reinterpret_cast<void *>(jni_gles_gen_buffer) },
+            { const_cast<char *>("bindBuffer"),         const_cast<char *>("(II)V"),                   reinterpret_cast<void *>(jni_gles_bind_buffer) },
+            { const_cast<char *>("bufferDataFloats"),   const_cast<char *>("(I[FI)V"),                 reinterpret_cast<void *>(jni_gles_buffer_data_floats) },
+            { const_cast<char *>("vertexAttribPointer"),const_cast<char *>("(IIIII)V"),                reinterpret_cast<void *>(jni_gles_vertex_attrib_ptr) },
+            { const_cast<char *>("enableVertexAttrib"), const_cast<char *>("(I)V"),                    reinterpret_cast<void *>(jni_gles_enable_va) },
+            { const_cast<char *>("disableVertexAttrib"),const_cast<char *>("(I)V"),                    reinterpret_cast<void *>(jni_gles_disable_va) },
+            { const_cast<char *>("drawArrays"),         const_cast<char *>("(III)V"),                  reinterpret_cast<void *>(jni_gles_draw_arrays) },
+            { const_cast<char *>("getError"),           const_cast<char *>("()I"),                     reinterpret_cast<void *>(jni_gles_get_error) },
+        };
+        if (env->RegisterNatives(gles_cls, gles_methods,
+                                 static_cast<jint>(sizeof(gles_methods) / sizeof(gles_methods[0]))) != 0) {
+            if (env->ExceptionCheck()) env->ExceptionDescribe();
+            env->ExceptionClear();
+        }
+    } else {
+        env->ExceptionClear();
+    }
+
+    /* Register ARM64 (arm64-v8a) in-process interpreter natives on com.afw.AfwArm64 */
+    jclass arm64_cls = env->FindClass("com/afw/AfwArm64");
+    if (arm64_cls) {
+        static const JNINativeMethod arm64_methods[] = {
+            { const_cast<char *>("load"),        const_cast<char *>("(Ljava/lang/String;)I"),                    reinterpret_cast<void *>(jni_arm64_load) },
+            { const_cast<char *>("unload"),      const_cast<char *>("(I)I"),                                     reinterpret_cast<void *>(jni_arm64_unload) },
+            { const_cast<char *>("callInt2"),    const_cast<char *>("(ILjava/lang/String;II)I"),                 reinterpret_cast<void *>(jni_arm64_call_int2) },
+            { const_cast<char *>("callString0"), const_cast<char *>("(ILjava/lang/String;)Ljava/lang/String;"),  reinterpret_cast<void *>(jni_arm64_call_string0) },
+        };
+        if (env->RegisterNatives(arm64_cls, arm64_methods,
+                                 static_cast<jint>(sizeof(arm64_methods) / sizeof(arm64_methods[0]))) != 0) {
+            if (env->ExceptionCheck()) env->ExceptionDescribe();
+            env->ExceptionClear();
+        }
+    } else {
+        env->ExceptionClear();
     }
 
     jclass launcher_cls = env->FindClass("com/afw/AfwLauncher");

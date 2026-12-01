@@ -1,5 +1,7 @@
 package com.afw.sample;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -15,9 +17,15 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
 import android.media.MediaPlayer;
+import android.opengl.GLES20;
+import android.opengl.GLSurfaceView;
+import android.opengl.Matrix;
+import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
+import android.os.Parcel;
 import android.provider.MediaStore;
 import android.util.Log;
 import android.view.Gravity;
@@ -28,6 +36,12 @@ import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.lifecycle.MutableLiveData;
+import androidx.lifecycle.Observer;
+import com.afw.AfwArm64;
+import com.google.android.gms.common.GoogleApiAvailability;
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -38,17 +52,21 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 
 /**
- * Interactive Music Synthesizer & Visualizer APK (AppCompatActivity).
- * Exercises the full native Android-for-Windows stack inside real Android 14 libart.so:
- *   - Binary AXML AndroidManifest.xml launch & AndroidX AppCompatActivity
- *   - Native JNI library (lib/x86_64/libsample_jni.so) via System.loadLibrary()
+ * Interactive Music Synthesizer, 3D GLES2 & ARM64 Demo APK (AppCompatActivity).
+ * Exercises the complete native Android-for-Windows stack inside real Android 14 libart.so:
+ *   - Binary AXML AndroidManifest.xml launch & AndroidX AppCompatActivity + LiveData
+ *   - Native x86_64 JNI library (lib/x86_64/libsample_jni.so) via System.loadLibrary()
+ *   - Native ARM64 JNI library (lib/arm64-v8a/libarm64_jni.so) via in-process ARM64 interpreter + JNIEnv bridge
+ *   - OpenGL ES 2.0 GLSurfaceView 3D shaded triangle rendering
  *   - Real Winsock2 TCP/HTTP networking inside Java (ServerSocket + Socket)
- *   - Windows Imaging Component (WIC) PNG decoding via BitmapFactory.decodeStream()
- *   - Windows Media Foundation audio decoding via MediaPlayer
- *   - Win32 TrueType Unicode & Hebrew font rendering on Canvas
- *   - SQLiteDatabase + ContentResolver/MediaStore + AssetManager + SharedPreferences
+ *   - Windows Imaging Component (WIC) PNG decoding & Media Foundation audio decoding
+ *   - Win32 TrueType Unicode & Hebrew font rendering + Win32 ClipboardManager
+ *   - Binder/Parcel IPC, SQLiteDatabase, ContentResolver/MediaStore, microG/GMS shims
  *   - Real-time AudioTrack PCM audio streaming to Windows WinMM waveOut
  */
 public class PlayerActivity extends AppCompatActivity {
@@ -78,6 +96,12 @@ public class PlayerActivity extends AppCompatActivity {
     private int mMfDurationMs = 0;
     private int mDbRows = 0;
     private int mMediaStoreCount = 0;
+    private String mArm64Status = "none";
+    private String mClipStatus = "none";
+    private String mParcelStatus = "none";
+    private String mLiveStatus = "none";
+    private int mGmsStatus = -1;
+    private volatile int mGlFrames = 0;
 
     private TextView mStatusText;
     private Button mNextNoteBtn;
@@ -94,6 +118,59 @@ public class PlayerActivity extends AppCompatActivity {
         @Override public void onUpgrade(SQLiteDatabase db, int o, int n) {}
     }
 
+    private final class TriangleRenderer implements GLSurfaceView.Renderer {
+        private int mProgram;
+        private int mPosLoc, mColLoc, mMvpLoc;
+        private FloatBuffer mPosBuf, mColBuf;
+        private final float[] mMvp = new float[16];
+        private float mAngle = 0f;
+
+        @Override
+        public void onSurfaceCreated(GL10 gl, EGLConfig config) {
+            int vs = GLES20.glCreateShader(GLES20.GL_VERTEX_SHADER);
+            GLES20.glShaderSource(vs, "attribute vec3 aPos; attribute vec4 aColor; uniform mat4 uMVP; void main(){ gl_Position = uMVP * vec4(aPos,1.0); }");
+            GLES20.glCompileShader(vs);
+            int fs = GLES20.glCreateShader(GLES20.GL_FRAGMENT_SHADER);
+            GLES20.glShaderSource(fs, "precision mediump float; void main(){ gl_FragColor = vec4(1.0); }");
+            GLES20.glCompileShader(fs);
+            mProgram = GLES20.glCreateProgram();
+            GLES20.glAttachShader(mProgram, vs);
+            GLES20.glAttachShader(mProgram, fs);
+            GLES20.glLinkProgram(mProgram);
+            mPosLoc = GLES20.glGetAttribLocation(mProgram, "aPos");
+            mColLoc = GLES20.glGetAttribLocation(mProgram, "aColor");
+            mMvpLoc = GLES20.glGetUniformLocation(mProgram, "uMVP");
+
+            float[] verts = { 0.0f, 0.78f, 0.0f,  -0.78f, -0.68f, 0.0f,  0.78f, -0.68f, 0.0f };
+            float[] cols  = { 1f, 0.25f, 0.45f, 1f,  0.2f, 0.85f, 1f, 1f,  0.35f, 1f, 0.55f, 1f };
+            mPosBuf = ByteBuffer.allocateDirect(verts.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            mPosBuf.put(verts).position(0);
+            mColBuf = ByteBuffer.allocateDirect(cols.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            mColBuf.put(cols).position(0);
+        }
+
+        @Override
+        public void onSurfaceChanged(GL10 gl, int width, int height) {
+            GLES20.glViewport(0, 0, width, height);
+        }
+
+        @Override
+        public void onDrawFrame(GL10 gl) {
+            GLES20.glClearColor(0.08f, 0.11f, 0.19f, 1.0f);
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            GLES20.glUseProgram(mProgram);
+            Matrix.setRotateM(mMvp, 0, mAngle, 0f, 0f, 1f);
+            mAngle = (mAngle + 3f) % 360f;
+            GLES20.glUniformMatrix4fv(mMvpLoc, 1, false, mMvp, 0);
+            GLES20.glEnableVertexAttribArray(mPosLoc);
+            GLES20.glEnableVertexAttribArray(mColLoc);
+            GLES20.glVertexAttribPointer(mPosLoc, 3, GLES20.GL_FLOAT, false, 0, mPosBuf);
+            GLES20.glVertexAttribPointer(mColLoc, 4, GLES20.GL_FLOAT, false, 0, mColBuf);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3);
+            mGlFrames++;
+        }
+    }
+
     private static final class WaveformView extends View {
         private final PlayerActivity mHost;
         private final Paint mBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -105,7 +182,7 @@ public class PlayerActivity extends AppCompatActivity {
         WaveformView(Context ctx, PlayerActivity host) {
             super(ctx);
             mHost = host;
-            setMinimumHeight(210);
+            setMinimumHeight(140);
         }
 
         @Override
@@ -215,6 +292,43 @@ public class PlayerActivity extends AppCompatActivity {
         }
     }
 
+    private String testArm64NativeLib() {
+        try {
+            int h = AfwArm64.loadLibrary("arm64_jni");
+            if (h <= 0) return "LOAD_ERR:" + h;
+            int sum = AfwArm64.callInt2(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Checksum", 10, 32);
+            String tag = AfwArm64.callString0(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Tag");
+            AfwArm64.unload(h);
+            return (tag != null ? tag : "NULL") + ":" + sum;
+        } catch (Throwable t) {
+            Log.e(TAG, "ARM64 test failed", t);
+            return "ERR:" + t.getClass().getSimpleName();
+        }
+    }
+
+    private String testBinderParcel() {
+        Binder echo = new Binder("com.afw.IEcho") {
+            @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+                if (code == IBinder.FIRST_CALL_TRANSACTION) {
+                    String s = data.readString();
+                    int n = data.readInt();
+                    reply.writeString(s + ":" + (n * 2));
+                    return true;
+                }
+                return false;
+            }
+        };
+        Parcel req = Parcel.obtain();
+        Parcel rep = Parcel.obtain();
+        req.writeString("IPC");
+        req.writeInt(21);
+        boolean ok = echo.transact(IBinder.FIRST_CALL_TRANSACTION, req, rep, 0);
+        String out = rep.readString();
+        req.recycle();
+        rep.recycle();
+        return (ok && "IPC:42".equals(out)) ? "OK" : ("FAIL:" + out);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -241,7 +355,25 @@ public class PlayerActivity extends AppCompatActivity {
         // 3. Real Media Foundation audio decode via MediaPlayer
         mMfDurationMs = testMediaFoundationDecode();
 
-        // 4. SQLiteDatabase + ContentResolver/MediaStore
+        // 4. Genuine ARM64 (arm64-v8a) JNI library executed in-process
+        mArm64Status = testArm64NativeLib();
+
+        // 5. Win32 ClipboardManager, Binder/Parcel, LiveData, microG/GMS
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("test", "AFW-CLIP-OK"));
+            ClipData cd = cm.getPrimaryClip();
+            mClipStatus = (cd != null && cd.getItemCount() > 0) ? String.valueOf(cd.getItemAt(0).getText()) : "EMPTY";
+        }
+        mParcelStatus = testBinderParcel();
+        mGmsStatus = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(this);
+        MutableLiveData<String> live = new MutableLiveData<>();
+        live.observe(this, new Observer<String>() {
+            @Override public void onChanged(String v) { mLiveStatus = v; }
+        });
+        live.setValue("OK");
+
+        // 6. SQLiteDatabase + ContentResolver/MediaStore
         SynthDb helper = new SynthDb(this);
         SQLiteDatabase db = helper.getWritableDatabase();
         ContentValues cv = new ContentValues();
@@ -266,15 +398,20 @@ public class PlayerActivity extends AppCompatActivity {
                    " png=" + pngW + "x" + pngH +
                    " http=" + mNetStatus +
                    " mf_ms=" + mMfDurationMs +
+                   " arm64=" + mArm64Status +
+                   " clip=" + mClipStatus +
+                   " parcel=" + mParcelStatus +
+                   " live=" + mLiveStatus +
+                   " gms=" + mGmsStatus +
                    " db_rows=" + mDbRows +
                    " music_files=" + mMediaStoreCount +
                    " launches=" + (prevLaunches + 1));
 
-        // Build modern dark-themed Android View hierarchy (with Hebrew + English TrueType title)
+        // Build modern dark-themed Android View hierarchy (TrueType Hebrew+English + Waveform + GLES2 3D)
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(0xFF0F172A);
-        root.setPadding(20, 20, 20, 20);
+        root.setPadding(20, 18, 20, 18);
 
         TextView title = new TextView(this);
         title.setText("AFW Music Synth | \u05E0\u05D2\u05DF \u05DE\u05D5\u05D6\u05D9\u05E7\u05D4");
@@ -286,20 +423,28 @@ public class PlayerActivity extends AppCompatActivity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView sub = new TextView(this);
-        sub.setText(mDspVersion + " | HTTP:" + mNetStatus + " | PNG:" + pngW + "x" + pngH);
+        sub.setText("ARM64:" + mArm64Status + " | HTTP:" + mNetStatus + " | PNG:" + pngW + "x" + pngH);
         sub.setTextSize(12f);
         sub.setTextColor(0xFF94A3B8);
         sub.setGravity(Gravity.CENTER_HORIZONTAL);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        subLp.setMargins(0, 4, 0, 16);
+        subLp.setMargins(0, 4, 0, 12);
         root.addView(sub, subLp);
 
         WaveformView wave = new WaveformView(this, this);
         LinearLayout.LayoutParams waveLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 210);
-        waveLp.setMargins(0, 0, 0, 16);
+            ViewGroup.LayoutParams.MATCH_PARENT, 145);
+        waveLp.setMargins(0, 0, 0, 10);
         root.addView(wave, waveLp);
+
+        GLSurfaceView glView = new GLSurfaceView(this);
+        glView.setEGLContextClientVersion(2);
+        glView.setRenderer(new TriangleRenderer());
+        LinearLayout.LayoutParams glLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 110);
+        glLp.setMargins(0, 0, 0, 12);
+        root.addView(glView, glLp);
 
         mStatusText = new TextView(this);
         mStatusText.setTextSize(16f);
@@ -308,7 +453,7 @@ public class PlayerActivity extends AppCompatActivity {
         mStatusText.setGravity(Gravity.CENTER_HORIZONTAL);
         LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        stLp.setMargins(0, 0, 0, 16);
+        stLp.setMargins(0, 0, 0, 12);
         root.addView(mStatusText, stLp);
 
         mNextNoteBtn = new Button(this);
@@ -328,8 +473,8 @@ public class PlayerActivity extends AppCompatActivity {
             }
         });
         LinearLayout.LayoutParams btn1Lp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 58);
-        btn1Lp.setMargins(0, 0, 0, 12);
+            ViewGroup.LayoutParams.MATCH_PARENT, 54);
+        btn1Lp.setMargins(0, 0, 0, 10);
         root.addView(mNextNoteBtn, btn1Lp);
 
         mPlayPauseBtn = new Button(this);
@@ -344,8 +489,8 @@ public class PlayerActivity extends AppCompatActivity {
             }
         });
         LinearLayout.LayoutParams btn2Lp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 52);
-        btn2Lp.setMargins(0, 0, 0, 18);
+            ViewGroup.LayoutParams.MATCH_PARENT, 50);
+        btn2Lp.setMargins(0, 0, 0, 14);
         root.addView(mPlayPauseBtn, btn2Lp);
 
         TextView volLbl = new TextView(this);
@@ -367,12 +512,12 @@ public class PlayerActivity extends AppCompatActivity {
             @Override public void onStopTrackingTouch(SeekBar sb) {}
         });
         LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 42);
-        sbLp.setMargins(0, 6, 0, 16);
+            ViewGroup.LayoutParams.MATCH_PARENT, 38);
+        sbLp.setMargins(0, 4, 0, 10);
         root.addView(volBar, sbLp);
 
         TextView footer = new TextView(this);
-        footer.setText("Android 14 ART | Winsock2 | MediaFoundation | WIC | Zero VM");
+        footer.setText("Android 14 ART | GLES2 | ARM64 | Winsock2 | Zero VM");
         footer.setTextSize(12f);
         footer.setTextColor(0xFF64748B);
         footer.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -440,6 +585,13 @@ public class PlayerActivity extends AppCompatActivity {
                    " saved_taps=" + savedTaps +
                    " http=" + mNetStatus +
                    " mf_ms=" + mMfDurationMs +
+                   " arm64=" + mArm64Status +
+                   " gles=" + (mGlFrames > 0 ? "OK" : "NONE") +
+                   " gl_frames=" + mGlFrames +
+                   " clip=" + mClipStatus +
+                   " parcel=" + mParcelStatus +
+                   " live=" + mLiveStatus +
+                   " gms=" + mGmsStatus +
                    " db_rows=" + mDbRows +
                    " pcm_samples=" + mPcmSamplesWritten);
         super.onDestroy();

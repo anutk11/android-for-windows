@@ -59,5 +59,7 @@ SYSV int32_t   afw_host_draw_text_ttf(uint32_t *fb, int32_t fb_w, int32_t fb_h,
                                       uint32_t argb, int32_t bold);
 SYSV float     afw_host_measure_text_ttf(const char *utf8_text, float px_size, int32_t bold);
 SYSV int32_t   afw_host_get_user_dir(const char *kind, char *buf, int32_t bufsz);
+SYSV int32_t   afw_host_clipboard_set(const char *utf8_text);
+SYSV int32_t   afw_host_clipboard_get(char *buf, int32_t bufsz);
 
 #endif

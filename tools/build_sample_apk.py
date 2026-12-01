@@ -178,6 +178,8 @@ def cmd_build(args):
         zf.writestr("assets/chime.wav", make_test_wav(44100, 4410))
         if args.lib and os.path.exists(args.lib):
             zf.write(args.lib, "lib/x86_64/libsample_jni.so")
+        if args.arm64_lib and os.path.exists(args.arm64_lib):
+            zf.write(args.arm64_lib, "lib/arm64-v8a/libarm64_jni.so")
     print(f"Built {args.out} ({os.path.getsize(args.out)} bytes)")
 
 
@@ -211,6 +213,7 @@ def main():
     b = sub.add_parser("build")
     b.add_argument("--dex", required=True)
     b.add_argument("--lib", default="")
+    b.add_argument("--arm64-lib", default="")
     b.add_argument("--out", required=True)
     b.set_defaults(func=cmd_build)
 

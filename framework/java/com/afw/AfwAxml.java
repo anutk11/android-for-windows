@@ -184,8 +184,14 @@ public final class AfwAxml {
     /** Parse resources.arsc into a map of resourceId -> string value (for @string/*, layouts, etc.). */
     public static Map<Integer, String> parseResourcesArsc(byte[] data) {
         Map<Integer, String> map = new HashMap<>();
-        if (data == null || data.length < 12) return map;
-        if (u16(data, 0) != 0x0002) return map; // RES_TABLE_TYPE
+        parseResourcesArscAll(data, map, null);
+        return map;
+    }
+
+    /** Parse resources.arsc into both string values and raw int/color/boolean/dimen values. */
+    public static void parseResourcesArscAll(byte[] data, Map<Integer, String> stringsOut, Map<Integer, Integer> intsOut) {
+        if (data == null || data.length < 12) return;
+        if (u16(data, 0) != 0x0002) return; // RES_TABLE_TYPE
         int pos = u16(data, 2);
         String[] globalStrings = new String[0];
 
@@ -225,7 +231,9 @@ public final class AfwAxml {
                                 int valData = u32(data, ep + eSize + 4);
                                 int resId = (pkgId << 24) | (typeId << 16) | (i & 0xFFFF);
                                 if (valType == TYPE_STRING && valData >= 0 && valData < globalStrings.length) {
-                                    map.putIfAbsent(resId, globalStrings[valData]);
+                                    if (stringsOut != null) stringsOut.putIfAbsent(resId, globalStrings[valData]);
+                                } else if (intsOut != null && valType >= 0x10 && valType <= 0x1f) {
+                                    intsOut.putIfAbsent(resId, valData);
                                 }
                             }
                         }
@@ -235,7 +243,6 @@ public final class AfwAxml {
             }
             pos += chunkSize;
         }
-        return map;
     }
 
     private static String resolveClassName(String pkg, String cls) {

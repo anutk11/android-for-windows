@@ -842,3 +842,53 @@ SYSV int32_t afw_host_get_user_dir(const char *kind, char *buf, int32_t bufsz) {
     }
 #endif
 }
+
+static char g_clip_fallback[4096];
+
+SYSV int32_t afw_host_clipboard_set(const char *utf8_text) {
+    if (!utf8_text) return -1;
+    snprintf(g_clip_fallback, sizeof g_clip_fallback, "%s", utf8_text);
+#if defined(_WIN32)
+    if (!g_headless && OpenClipboard(NULL)) {
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8_text, -1, NULL, 0);
+        if (wlen > 0) {
+            HGLOBAL hmem = GlobalAlloc(GMEM_MOVEABLE, (size_t)wlen * sizeof(wchar_t));
+            if (hmem) {
+                wchar_t *dst = (wchar_t *)GlobalLock(hmem);
+                if (dst) {
+                    MultiByteToWideChar(CP_UTF8, 0, utf8_text, -1, dst, wlen);
+                    GlobalUnlock(hmem);
+                    EmptyClipboard();
+                    if (!SetClipboardData(CF_UNICODETEXT, hmem)) GlobalFree(hmem);
+                } else {
+                    GlobalFree(hmem);
+                }
+            }
+        }
+        CloseClipboard();
+    }
+#endif
+    return 0;
+}
+
+SYSV int32_t afw_host_clipboard_get(char *buf, int32_t bufsz) {
+    if (!buf || bufsz <= 1) return -1;
+    buf[0] = '\0';
+#if defined(_WIN32)
+    if (!g_headless && OpenClipboard(NULL)) {
+        HANDLE h = GetClipboardData(CF_UNICODETEXT);
+        if (h) {
+            const wchar_t *ws = (const wchar_t *)GlobalLock(h);
+            if (ws) {
+                int n = WideCharToMultiByte(CP_UTF8, 0, ws, -1, buf, bufsz, NULL, NULL);
+                GlobalUnlock(h);
+                CloseClipboard();
+                return n > 0 ? n - 1 : 0;
+            }
+        }
+        CloseClipboard();
+    }
+#endif
+    snprintf(buf, (size_t)bufsz, "%s", g_clip_fallback);
+    return (int32_t)strlen(buf);
+}

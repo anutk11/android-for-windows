@@ -39,6 +39,8 @@ public final class AfwLauncher {
     private static File sDataDir;
     private static AfwAxml.ManifestInfo sManifest;
     private static Map<Integer, String> sResStrings = new HashMap<>();
+    private static Map<Integer, Integer> sResInts = new HashMap<>();
+    private static final Map<String, String> sArm64Libs = new HashMap<>();
     private static Application sApplication;
     private static final Deque<Activity> sActivityStack = new ArrayDeque<>();
     private static boolean sRunning = true;
@@ -54,6 +56,11 @@ public final class AfwLauncher {
     public static AfwAxml.ManifestInfo getManifest() { return sManifest; }
     public static Application getApplication() { return sApplication; }
     public static Map<Integer, String> getResourceStrings() { return sResStrings; }
+    public static String getArm64LibPath(String libName) {
+        if (libName == null) return null;
+        String key = libName.endsWith(".so") ? libName : ("lib" + libName + ".so");
+        return sArm64Libs.get(key);
+    }
     public static ClassLoader getAppClassLoader() {
         return sAppClassLoader != null ? sAppClassLoader : ClassLoader.getSystemClassLoader();
     }
@@ -105,37 +112,40 @@ public final class AfwLauncher {
         }
     }
 
-    private static int extractNativeLibs(ZipFile zip, File libDir) {
+    private static int extractNativeLibs(ZipFile zip, File libDir, File arm64Dir) {
         int count = 0;
         int arm64Count = 0;
         if (!libDir.exists()) libDir.mkdirs();
+        if (!arm64Dir.exists()) arm64Dir.mkdirs();
         Enumeration<? extends ZipEntry> en = zip.entries();
         while (en.hasMoreElements()) {
             ZipEntry e = en.nextElement();
             String name = e.getName();
             if (e.isDirectory() || !name.endsWith(".so")) continue;
-            if (name.startsWith("lib/arm64-v8a/")) { arm64Count++; continue; }
-            if (!name.startsWith("lib/x86_64/")) continue;
-            String base = name.substring("lib/x86_64/".length());
+            boolean isArm64 = name.startsWith("lib/arm64-v8a/");
+            boolean isX64   = name.startsWith("lib/x86_64/");
+            if (!isArm64 && !isX64) continue;
+            String base = name.substring(isArm64 ? "lib/arm64-v8a/".length() : "lib/x86_64/".length());
             if (base.indexOf('/') >= 0) continue;
-            File out = new File(libDir, base);
+            File out = new File(isArm64 ? arm64Dir : libDir, base);
             try (InputStream in = zip.getInputStream(e);
                  FileOutputStream fos = new FileOutputStream(out)) {
                 byte[] buf = new byte[16384];
                 int n;
                 while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
-                count++;
-                System.out.println("[afw] extracted native lib: " + out.getPath());
+                if (isArm64) {
+                    arm64Count++;
+                    sArm64Libs.put(base, out.getPath());
+                    System.out.println("[afw] extracted arm64-v8a lib: " + out.getPath());
+                } else {
+                    count++;
+                    System.out.println("[afw] extracted x86_64 lib: " + out.getPath());
+                }
             } catch (Throwable t) {
                 System.err.println("[afw] warning: failed extracting " + name + ": " + t);
             }
         }
-        if (count == 0 && arm64Count > 0) {
-            System.err.println("[afw] WARNING: APK contains " + arm64Count +
-                               " ARM64 (arm64-v8a) native libraries and 0 x86_64 libraries. " +
-                               "Use a universal/x86_64 APK for native code.");
-        }
-        return count;
+        return count + arm64Count;
     }
 
     public static int launch(String apkPath, String dataDirPath) {
@@ -147,20 +157,21 @@ public final class AfwLauncher {
             File cacheDir = new File(sDataDir, "cache");
             File prefsDir = new File(sDataDir, "shared_prefs");
             File libDir   = new File(sDataDir, "lib64");
-            filesDir.mkdirs(); cacheDir.mkdirs(); prefsDir.mkdirs(); libDir.mkdirs();
+            File arm64Dir = new File(sDataDir, "lib_arm64");
+            filesDir.mkdirs(); cacheDir.mkdirs(); prefsDir.mkdirs(); libDir.mkdirs(); arm64Dir.mkdirs();
 
             sApkZip = new ZipFile(apkPath);
-            int nLibs = extractNativeLibs(sApkZip, libDir);
+            int nLibs = extractNativeLibs(sApkZip, libDir, arm64Dir);
 
             byte[] arsc = readZipEntry(sApkZip, "resources.arsc");
-            if (arsc != null) sResStrings = AfwAxml.parseResourcesArsc(arsc);
+            if (arsc != null) AfwAxml.parseResourcesArscAll(arsc, sResStrings, sResInts);
 
             byte[] manifestBytes = readZipEntry(sApkZip, "AndroidManifest.xml");
             sManifest = AfwAxml.parseManifest(manifestBytes, sResStrings);
             System.out.println("[afw] APK package:  " + sManifest.packageName);
             System.out.println("[afw] APK label:    " + sManifest.appLabel);
             System.out.println("[afw] APK activity: " + sManifest.mainActivity);
-            System.out.println("[afw] Native libs:  " + nLibs);
+            System.out.println("[afw] Native libs:  " + nLibs + " (arm64=" + sArm64Libs.size() + ")");
 
             if (sManifest.mainActivity == null) {
                 System.err.println("[afw] FAIL: no launchable Activity found in AndroidManifest.xml");
@@ -187,7 +198,7 @@ public final class AfwLauncher {
             dm.ydpi = 160f;
 
             AssetManager am = new AssetManager(sApkZip);
-            Resources res = new Resources(am, dm, sResStrings);
+            Resources res = new Resources(am, dm, sResStrings, sResInts);
 
             sAppClassLoader = ClassLoader.getSystemClassLoader();
             Thread.currentThread().setContextClassLoader(sAppClassLoader);
