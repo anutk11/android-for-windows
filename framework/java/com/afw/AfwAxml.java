@@ -197,6 +197,12 @@ public final class AfwAxml {
 
     /** Parse resources.arsc into both string values and raw int/color/boolean/dimen values. */
     public static void parseResourcesArscAll(byte[] data, Map<Integer, String> stringsOut, Map<Integer, Integer> intsOut) {
+        parseResourcesArscAll(data, stringsOut, intsOut, null);
+    }
+
+    /** Parse resources.arsc into string values, raw ints, and resource entry names (keyStrings). */
+    public static void parseResourcesArscAll(byte[] data, Map<Integer, String> stringsOut,
+                                             Map<Integer, Integer> intsOut, Map<Integer, String> namesOut) {
         if (data == null || data.length < 12) return;
         if (u16(data, 0) != 0x0002) return; // RES_TABLE_TYPE
         int pos = u16(data, 2);
@@ -212,6 +218,11 @@ public final class AfwAxml {
                 globalStrings = parseStringPool(data, pos);
             } else if (type == 0x0200) { // RES_TABLE_PACKAGE_TYPE
                 int pkgId = u32(data, pos + 8);
+                int keyStringsOff = (hdrSize >= 280) ? u32(data, pos + 276) : 0;
+                String[] keyStrings = new String[0];
+                if (keyStringsOff > 0 && pos + keyStringsOff + 8 <= pos + chunkSize) {
+                    keyStrings = parseStringPool(data, pos + keyStringsOff);
+                }
                 int sub = pos + hdrSize;
                 int pkgEnd = pos + chunkSize;
                 while (sub + 8 <= pkgEnd) {
@@ -221,22 +232,42 @@ public final class AfwAxml {
                     if (ss < 8 || sub + ss > pkgEnd) break;
                     if (st == 0x0201) { // RES_TABLE_TYPE_TYPE
                         int typeId = data[sub + 8] & 0xFF;
+                        int typeFlags = data[sub + 9] & 0xFF;
+                        boolean isSparse = (typeFlags & 1) != 0;
+                        boolean isOffset16 = (typeFlags & 2) != 0;
                         int entryCount = u32(data, sub + 12);
                         int entriesStart = u32(data, sub + 16);
                         int offsetsBase = sub + sh;
                         int entriesBase = sub + entriesStart;
                         for (int i = 0; i < entryCount; i++) {
-                            if (offsetsBase + i * 4 + 4 > sub + ss) break;
-                            int off = u32(data, offsetsBase + i * 4);
-                            if (off == -1) continue;
+                            int entryIdx = i;
+                            int off;
+                            if (isSparse) {
+                                if (offsetsBase + i * 4 + 4 > sub + ss) break;
+                                entryIdx = u16(data, offsetsBase + i * 4);
+                                off = u16(data, offsetsBase + i * 4 + 2) * 4;
+                            } else if (isOffset16) {
+                                if (offsetsBase + i * 2 + 2 > sub + ss) break;
+                                int raw16 = u16(data, offsetsBase + i * 2);
+                                if (raw16 == 0xFFFF) continue;
+                                off = raw16 * 4;
+                            } else {
+                                if (offsetsBase + i * 4 + 4 > sub + ss) break;
+                                off = u32(data, offsetsBase + i * 4);
+                                if (off == -1) continue;
+                            }
                             int ep = entriesBase + off;
-                            if (ep + 16 > sub + ss) continue;
+                            if (ep + 8 > sub + ss) continue;
                             int eSize = u16(data, ep);
                             int eFlags = u16(data, ep + 2);
+                            int keyIdx = u32(data, ep + 4);
+                            int resId = (pkgId << 24) | (typeId << 16) | (entryIdx & 0xFFFF);
+                            if (namesOut != null && keyIdx >= 0 && keyIdx < keyStrings.length) {
+                                namesOut.putIfAbsent(resId, keyStrings[keyIdx]);
+                            }
                             if ((eFlags & 1) == 0 && ep + eSize + 8 <= sub + ss) { // non-complex
                                 int valType = data[ep + eSize + 3] & 0xFF;
                                 int valData = u32(data, ep + eSize + 4);
-                                int resId = (pkgId << 24) | (typeId << 16) | (i & 0xFFFF);
                                 if (valType == TYPE_STRING && valData >= 0 && valData < globalStrings.length) {
                                     if (stringsOut != null) stringsOut.putIfAbsent(resId, globalStrings[valData]);
                                 } else if (intsOut != null && valType >= 0x10 && valType <= 0x1f) {

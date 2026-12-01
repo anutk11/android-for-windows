@@ -18,6 +18,7 @@ public class Resources {
     private final Configuration mConfig = new Configuration();
     private final Map<Integer, String> mStrings;
     private final Map<Integer, Integer> mInts;
+    private final Map<Integer, String> mNames;
 
     public static class NotFoundException extends RuntimeException {
         public NotFoundException() {}
@@ -74,14 +75,20 @@ public class Resources {
     }
 
     public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings) {
-        this(assets, metrics, strings, null);
+        this(assets, metrics, strings, null, null);
     }
 
     public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings, Map<Integer, Integer> ints) {
+        this(assets, metrics, strings, ints, null);
+    }
+
+    public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings,
+                     Map<Integer, Integer> ints, Map<Integer, String> names) {
         mAssets = assets;
         mMetrics = (metrics != null) ? metrics : new DisplayMetrics();
         mStrings = (strings != null) ? strings : new HashMap<>();
         mInts = (ints != null) ? ints : new HashMap<>();
+        mNames = (names != null) ? names : new HashMap<>();
         mConfig.setToDefaults();
         mConfig.orientation = Configuration.ORIENTATION_PORTRAIT;
         mConfig.densityDpi = 160;
@@ -94,13 +101,13 @@ public class Resources {
     }
 
     public Resources(AssetManager assets, DisplayMetrics metrics, Configuration config) {
-        this(assets, metrics, null, null);
+        this(assets, metrics, null, null, null);
         if (config != null) mConfig.setTo(config);
     }
 
     public static Resources getSystem() {
         if (sSystem == null) {
-            sSystem = new Resources(new AssetManager(null), new DisplayMetrics(), null, null);
+            sSystem = new Resources(new AssetManager(null), new DisplayMetrics(), null, null, null);
         }
         return sSystem;
     }
@@ -146,11 +153,23 @@ public class Resources {
         return mStrings.get(id);
     }
 
-    public String getResourceName(int resid) { return "res/0x" + Integer.toHexString(resid); }
+    public String getResourceName(int resid) {
+        String n = mNames.get(resid);
+        return n != null ? ("app:res/" + n) : ("res/0x" + Integer.toHexString(resid));
+    }
     public String getResourcePackageName(int resid) { return "android"; }
     public String getResourceTypeName(int resid) { return "id"; }
-    public String getResourceEntryName(int resid) { return "id_" + Integer.toHexString(resid); }
-    public int getIdentifier(String name, String defType, String defPackage) { return 0; }
+    public String getResourceEntryName(int resid) {
+        String n = mNames.get(resid);
+        return n != null ? n : ("id_" + Integer.toHexString(resid));
+    }
+    public int getIdentifier(String name, String defType, String defPackage) {
+        if (name == null) return 0;
+        for (Map.Entry<Integer, String> e : mNames.entrySet()) {
+            if (name.equals(e.getValue())) return e.getKey();
+        }
+        return 0;
+    }
 
     public InputStream openRawResource(int id) throws IOException {
         String p = mStrings.get(id);

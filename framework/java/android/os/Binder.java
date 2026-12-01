@@ -13,6 +13,12 @@ public class Binder implements IBinder {
     public static int getCallingUid() { return Process.myUid(); }
     public static long clearCallingIdentity() { return 0L; }
     public static void restoreCallingIdentity(long token) {}
+    public static IBinder allowBlocking(IBinder binder) { return binder; }
+    public static IBinder defaultBlocking(IBinder binder) { return binder; }
+    public static void setWarnOnBlocking(boolean warnOnBlocking) {}
+    public static boolean isProxy(IInterface iface) { return false; }
+    public static void flushPendingCommands() {}
+    public static void joinThreadPool() {}
 
     public void attachInterface(IInterface owner, String descriptor) {
         mOwner = owner;

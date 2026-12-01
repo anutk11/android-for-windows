@@ -25,7 +25,18 @@ public class TypedArray implements AutoCloseable {
     public CharSequence getText(int index) { return null; }
     public String getString(int index) { return null; }
     public String getNonResourceString(int index) { return null; }
-    public boolean getBoolean(int index, boolean defValue) { return defValue; }
+    public boolean getBoolean(int index, boolean defValue) {
+        if (index >= 0 && index < mAttrs.length) {
+            int attrId = mAttrs[index];
+            if (attrId == 0x01010056) return true; // android.R.attr.windowNoTitle
+            if (mResources != null && attrId != 0) {
+                String name = mResources.getResourceEntryName(attrId);
+                if ("windowNoTitle".equals(name)) return true;
+                if ("windowActionBar".equals(name)) return false;
+            }
+        }
+        return defValue;
+    }
     public int getInt(int index, int defValue) { return defValue; }
     public int getInteger(int index, int defValue) { return defValue; }
     public float getFloat(int index, float defValue) { return defValue; }
