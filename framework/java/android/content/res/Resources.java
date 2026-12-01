@@ -253,9 +253,113 @@ public class Resources {
         return mAssets.openRawPath(p);
     }
 
+    private static int resolveAndroidSystemColor(int id) {
+        switch (id) {
+            case 0x01060000: return 0xFFAAAAAA; // darker_gray
+            case 0x01060001: case 0x01060002: return 0xFFFFFFFF; // primary_text_dark*
+            case 0x01060003: case 0x01060004: return 0xFF1B1B1F; // primary_text_light*
+            case 0x01060005: case 0x01060006: return 0xFFBEBEBE; // secondary_text_dark*
+            case 0x01060007: case 0x01060008: return 0xFF5F6368; // secondary_text_light*
+            case 0x0106000b: return 0xFFFFFFFF; // white
+            case 0x0106000c: return 0xFF000000; // black
+            case 0x0106000d: return 0x00000000; // transparent
+            case 0x0106000e: return 0xFF121212; // background_dark
+            case 0x0106000f: return 0xFFFFFFFF; // background_light
+            case 0x01060012: return 0xFF33B5E5; // holo_blue_light
+            case 0x01060013: return 0xFF0099CC; // holo_blue_dark
+            case 0x01060014: return 0xFF99CC00; // holo_green_light
+            case 0x01060015: return 0xFF669900; // holo_green_dark
+            case 0x01060016: return 0xFFFF4444; // holo_red_light
+            case 0x01060017: return 0xFFCC0000; // holo_red_dark
+            case 0x01060018: return 0xFFFFBB33; // holo_orange_light
+            case 0x01060019: return 0xFFFF8800; // holo_orange_dark
+            case 0x0106001a: return 0xFFAA66CC; // holo_purple
+            case 0x0106001b: return 0xFF00DDFF; // holo_blue_bright
+            // Android 12-14 Material You system_neutral1_0..1000
+            case 0x0106001d: return 0xFFFFFFFF; // neutral1_0
+            case 0x0106001e: return 0xFFFCFCFF; // neutral1_10
+            case 0x0106001f: return 0xFFF1F0F4; // neutral1_50
+            case 0x01060020: return 0xFFE3E2E6; // neutral1_100
+            case 0x01060021: return 0xFFC7C6CA; // neutral1_200
+            case 0x01060022: return 0xFFABABAE; // neutral1_300
+            case 0x01060023: return 0xFF909094; // neutral1_400
+            case 0x01060024: return 0xFF75777A; // neutral1_500
+            case 0x01060025: return 0xFF5D5E61; // neutral1_600
+            case 0x01060026: return 0xFF45464A; // neutral1_700
+            case 0x01060027: return 0xFF2F3033; // neutral1_800
+            case 0x01060028: return 0xFF1B1B1F; // neutral1_900
+            case 0x01060029: return 0xFF000000; // neutral1_1000
+            // system_neutral2_0..1000
+            case 0x0106002a: return 0xFFFFFFFF; // neutral2_0
+            case 0x0106002b: return 0xFFFAF9FD; // neutral2_10
+            case 0x0106002c: return 0xFFEEEDF4; // neutral2_50
+            case 0x0106002d: return 0xFFE0E2EC; // neutral2_100
+            case 0x0106002e: return 0xFFC4C6D0; // neutral2_200
+            case 0x0106002f: return 0xFFA8ABB4; // neutral2_300
+            case 0x01060030: return 0xFF8E9099; // neutral2_400
+            case 0x01060031: return 0xFF74777F; // neutral2_500
+            case 0x01060032: return 0xFF5B5E66; // neutral2_600
+            case 0x01060033: return 0xFF44474E; // neutral2_700
+            case 0x01060034: return 0xFF2D3038; // neutral2_800
+            case 0x01060035: return 0xFF181C23; // neutral2_900
+            case 0x01060036: return 0xFF000000; // neutral2_1000
+            // system_accent1_0..1000 (Google Blue Material You palette)
+            case 0x01060037: return 0xFFFFFFFF; // accent1_0
+            case 0x01060038: return 0xFFFAF9FF; // accent1_10
+            case 0x01060039: return 0xFFEEF2FF; // accent1_50
+            case 0x0106003a: return 0xFFD8E2FF; // accent1_100
+            case 0x0106003b: return 0xFFADC6FF; // accent1_200
+            case 0x0106003c: return 0xFF7CA7FF; // accent1_300
+            case 0x0106003d: return 0xFF4B89FF; // accent1_400
+            case 0x0106003e: return 0xFF256CEB; // accent1_500
+            case 0x0106003f: return 0xFF1A56C4; // accent1_600
+            case 0x01060040: return 0xFF00419E; // accent1_700
+            case 0x01060041: return 0xFF002D72; // accent1_800
+            case 0x01060042: return 0xFF001A43; // accent1_900
+            case 0x01060043: return 0xFF000000; // accent1_1000
+            // system_accent2_0..1000
+            case 0x01060044: return 0xFFFFFFFF;
+            case 0x01060045: return 0xFFFAF9FF;
+            case 0x01060046: return 0xFFEEF0FA;
+            case 0x01060047: return 0xFFDBE2F9;
+            case 0x01060048: return 0xFFBFC6DC;
+            case 0x01060049: return 0xFFA4ABC0;
+            case 0x0106004a: return 0xFF8990A5;
+            case 0x0106004b: return 0xFF6F778B;
+            case 0x0106004c: return 0xFF575E71;
+            case 0x0106004d: return 0xFF3F4759;
+            case 0x0106004e: return 0xFF293041;
+            case 0x0106004f: return 0xFF141B2C;
+            case 0x01060050: return 0xFF000000;
+            // system_accent3_0..1000
+            case 0x01060051: return 0xFFFFFFFF;
+            case 0x01060052: return 0xFFFFF7FE;
+            case 0x01060053: return 0xFFFCEBFA;
+            case 0x01060054: return 0xFFFBD7FC;
+            case 0x01060055: return 0xFFDFBBDF;
+            case 0x01060056: return 0xFFC3A0C3;
+            case 0x01060057: return 0xFFA785A8;
+            case 0x01060058: return 0xFF8C6C8D;
+            case 0x01060059: return 0xFF725474;
+            case 0x0106005a: return 0xFF593D5B;
+            case 0x0106005b: return 0xFF412743;
+            case 0x0106005c: return 0xFF2A122D;
+            case 0x0106005d: return 0xFF000000;
+            case 0x0106006a: return 0xFFFCFCFF; // system_background_light
+            case 0x0106006b: return 0xFF1B1B1F; // system_on_background_light
+            case 0x01060095: return 0xFF1B1B1F; // system_background_dark
+            case 0x01060096: return 0xFFE3E2E6; // system_on_background_dark
+            default: return Integer.MIN_VALUE;
+        }
+    }
+
     public int getColor(int id) {
         Integer v = mInts.get(id);
         if (v != null) return v;
+        if ((id >>> 16) == 0x0106) {
+            int sys = resolveAndroidSystemColor(id);
+            if (sys != Integer.MIN_VALUE) return sys;
+        }
         String path = mStrings.get(id);
         if (path != null && path.endsWith(".xml") && mAssets != null) {
             try (InputStream in = mAssets.openRawPath(path);
@@ -383,7 +487,12 @@ public class Resources {
             return new android.graphics.drawable.VectorDrawable();
         }
         Integer col = mInts.get(id);
-        return new ColorDrawable(col != null ? col : 0x00000000);
+        if (col != null) return new ColorDrawable(col);
+        if ((id >>> 16) == 0x0106) {
+            int sys = resolveAndroidSystemColor(id);
+            if (sys != Integer.MIN_VALUE) return new ColorDrawable(sys);
+        }
+        return new ColorDrawable(0x00000000);
     }
 
     public Drawable getDrawable(int id, Theme theme) {
