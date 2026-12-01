@@ -562,10 +562,15 @@ public class View implements Drawable.Callback {
         return r;
     }
 
-    public final int getMeasuredWidth() { return mMeasuredWidth; }
-    public final int getMeasuredHeight() { return mMeasuredHeight; }
+    public final int getMeasuredWidth() { return mMeasuredWidth & MEASURED_SIZE_MASK; }
+    public final int getMeasuredHeight() { return mMeasuredHeight & MEASURED_SIZE_MASK; }
     public final int getMeasuredWidthAndState() { return mMeasuredWidth; }
     public final int getMeasuredHeightAndState() { return mMeasuredHeight; }
+    public final int getMeasuredState() {
+        return (mMeasuredWidth & MEASURED_STATE_MASK) | ((mMeasuredHeight >> 16) & (MEASURED_STATE_MASK >> 16));
+    }
+    public android.graphics.Matrix getMatrix() { return new android.graphics.Matrix(); }
+    public boolean isPaddingRelative() { return false; }
     public final int getLeft() { return mLeft; }
     public final int getTop() { return mTop; }
     public final int getRight() { return mRight; }

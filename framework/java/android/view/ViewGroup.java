@@ -275,16 +275,27 @@ public abstract class ViewGroup extends View implements ViewParent {
         return null;
     }
 
+    private android.animation.LayoutTransition mLayoutTransition;
+    public void setLayoutTransition(android.animation.LayoutTransition transition) { mLayoutTransition = transition; }
+    public android.animation.LayoutTransition getLayoutTransition() { return mLayoutTransition; }
+
+    protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
+        if (child == null || child.getVisibility() != VISIBLE) return false;
+        int sc = canvas.save();
+        canvas.translate(child.getLeft(), child.getTop());
+        canvas.clipRect(0, 0, child.getWidth(), child.getHeight());
+        child.draw(canvas);
+        canvas.restoreToCount(sc);
+        return false;
+    }
+
     @Override
     protected void dispatchDraw(Canvas canvas) {
+        long t = android.os.SystemClock.uptimeMillis();
         for (int i = 0; i < mChildren.size(); i++) {
             View c = mChildren.get(i);
             if (c.getVisibility() != VISIBLE) continue;
-            int sc = canvas.save();
-            canvas.translate(c.getLeft(), c.getTop());
-            canvas.clipRect(0, 0, c.getWidth(), c.getHeight());
-            c.draw(canvas);
-            canvas.restoreToCount(sc);
+            drawChild(canvas, c, t);
         }
     }
 

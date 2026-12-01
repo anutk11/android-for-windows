@@ -27,6 +27,8 @@ public class BaseBundle {
     public int size() { return mMap.size(); }
     public boolean isEmpty() { return mMap.isEmpty(); }
     public void clear() { mMap.clear(); }
+    public ArrayMap<String, Object> getItemwiseMap() { return mMap; }
+    public ArrayMap<String, Object> getMap() { return mMap; }
     public boolean containsKey(String key) { return mMap.containsKey(key); }
     public Object get(String key) { return mMap.get(key); }
     public void remove(String key) { mMap.remove(key); }
