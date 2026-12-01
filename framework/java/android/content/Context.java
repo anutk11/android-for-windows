@@ -69,6 +69,12 @@ public abstract class Context {
 
     public String getOpPackageName() { return getPackageName(); }
     public String getAttributionTag() { return null; }
+    public int getDisplayId() { return 0; }
+    public int getAssociatedDisplayId() { return 0; }
+    public android.view.Display getDisplay() { return new android.view.Display(); }
+    public android.view.Display getDisplayNoVerify() { return getDisplay(); }
+    public boolean isUiContext() { return true; }
+    public int getUserId() { return 0; }
 
     public Resources.Theme getTheme() {
         Resources r = getResources();

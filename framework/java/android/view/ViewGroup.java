@@ -103,7 +103,10 @@ public abstract class ViewGroup extends View {
     }
 
     public void addView(View child, int index, LayoutParams params) {
-        if (child == null) return;
+        if (child == null || child == this) return;
+        for (ViewGroup anc = mParent; anc != null; anc = anc.mParent) {
+            if (anc == child) return;
+        }
         if (child.mParent != null) child.mParent.removeView(child);
         child.mParent = this;
         child.setLayoutParams(params != null ? params : generateDefaultLayoutParams());

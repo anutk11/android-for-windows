@@ -137,7 +137,11 @@ public class LayoutInflater {
         if ("include".equals(tag)) {
             AfwAxml.Attr la = node.attr("layout");
             if (la != null && la.valueData != 0) {
-                return inflate(la.valueData, parent, false);
+                View inc = inflate(la.valueData, parent, false);
+                // When the included layout has <merge> as root, inflate() already added
+                // its children directly into parent and returned parent; return null so
+                // the caller does NOT call parent.addView(parent) (self-cycle!).
+                return (inc == parent) ? null : inc;
             }
             return new FrameLayout(mContext);
         }
