@@ -3,62 +3,25 @@ package android.os;
 import android.util.SparseArray;
 import java.io.Serializable;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.Set;
 
-public final class Bundle implements Parcelable, Cloneable {
+public final class Bundle extends BaseBundle implements Parcelable, Cloneable {
     public static final Bundle EMPTY = new Bundle();
-    private final Map<String, Object> mMap = new HashMap<>();
-    private ClassLoader mClassLoader;
 
-    public Bundle() {}
-    public Bundle(int capacity) {}
-    public Bundle(ClassLoader loader) { mClassLoader = loader; }
-    public Bundle(Bundle other) {
-        if (other != null) {
-            mMap.putAll(other.mMap);
-            mClassLoader = other.mClassLoader;
-        }
-    }
+    public Bundle() { super(); }
+    public Bundle(int capacity) { super(capacity); }
+    public Bundle(ClassLoader loader) { super(loader); }
+    public Bundle(Bundle other) { super(other); }
+    public Bundle(PersistableBundle other) { super(); }
 
     public void setClassLoader(ClassLoader loader) { mClassLoader = loader; }
     public ClassLoader getClassLoader() { return mClassLoader; }
-
-    public boolean containsKey(String key) { return mMap.containsKey(key); }
-    public boolean isEmpty() { return mMap.isEmpty(); }
-    public int size() { return mMap.size(); }
-    public void clear() { mMap.clear(); }
-    public void remove(String key) { mMap.remove(key); }
-    public Set<String> keySet() { return mMap.keySet(); }
     public void putAll(Bundle b) { if (b != null) mMap.putAll(b.mMap); }
-
-    public void putString(String k, String v) { mMap.put(k, v); }
-    public String getString(String k) { return getString(k, null); }
-    public String getString(String k, String def) {
-        Object o = mMap.get(k);
-        return (o instanceof String) ? (String) o : def;
-    }
 
     public void putCharSequence(String k, CharSequence v) { mMap.put(k, v); }
     public CharSequence getCharSequence(String k) { return getCharSequence(k, null); }
     public CharSequence getCharSequence(String k, CharSequence def) {
         Object o = mMap.get(k);
         return (o instanceof CharSequence) ? (CharSequence) o : def;
-    }
-
-    public void putInt(String k, int v) { mMap.put(k, v); }
-    public int getInt(String k) { return getInt(k, 0); }
-    public int getInt(String k, int def) {
-        Object o = mMap.get(k);
-        return (o instanceof Number) ? ((Number) o).intValue() : def;
-    }
-
-    public void putLong(String k, long v) { mMap.put(k, v); }
-    public long getLong(String k) { return getLong(k, 0L); }
-    public long getLong(String k, long def) {
-        Object o = mMap.get(k);
-        return (o instanceof Number) ? ((Number) o).longValue() : def;
     }
 
     public void putFloat(String k, float v) { mMap.put(k, v); }
@@ -68,18 +31,25 @@ public final class Bundle implements Parcelable, Cloneable {
         return (o instanceof Number) ? ((Number) o).floatValue() : def;
     }
 
-    public void putDouble(String k, double v) { mMap.put(k, v); }
-    public double getDouble(String k) { return getDouble(k, 0.0); }
-    public double getDouble(String k, double def) {
+    public void putByte(String k, byte v) { mMap.put(k, v); }
+    public byte getByte(String k) { return getByte(k, (byte) 0); }
+    public Byte getByte(String k, byte def) {
         Object o = mMap.get(k);
-        return (o instanceof Number) ? ((Number) o).doubleValue() : def;
+        return (o instanceof Number) ? ((Number) o).byteValue() : def;
     }
 
-    public void putBoolean(String k, boolean v) { mMap.put(k, v); }
-    public boolean getBoolean(String k) { return getBoolean(k, false); }
-    public boolean getBoolean(String k, boolean def) {
+    public void putChar(String k, char v) { mMap.put(k, v); }
+    public char getChar(String k) { return getChar(k, (char) 0); }
+    public char getChar(String k, char def) {
         Object o = mMap.get(k);
-        return (o instanceof Boolean) ? (Boolean) o : def;
+        return (o instanceof Character) ? (Character) o : def;
+    }
+
+    public void putShort(String k, short v) { mMap.put(k, v); }
+    public short getShort(String k) { return getShort(k, (short) 0); }
+    public short getShort(String k, short def) {
+        Object o = mMap.get(k);
+        return (o instanceof Number) ? ((Number) o).shortValue() : def;
     }
 
     public void putByteArray(String k, byte[] v) { mMap.put(k, v); }
@@ -88,16 +58,16 @@ public final class Bundle implements Parcelable, Cloneable {
         return (o instanceof byte[]) ? (byte[]) o : null;
     }
 
-    public void putIntArray(String k, int[] v) { mMap.put(k, v); }
-    public int[] getIntArray(String k) {
+    public void putFloatArray(String k, float[] v) { mMap.put(k, v); }
+    public float[] getFloatArray(String k) {
         Object o = mMap.get(k);
-        return (o instanceof int[]) ? (int[]) o : null;
+        return (o instanceof float[]) ? (float[]) o : null;
     }
 
-    public void putStringArray(String k, String[] v) { mMap.put(k, v); }
-    public String[] getStringArray(String k) {
+    public void putCharSequenceArray(String k, CharSequence[] v) { mMap.put(k, v); }
+    public CharSequence[] getCharSequenceArray(String k) {
         Object o = mMap.get(k);
-        return (o instanceof String[]) ? (String[]) o : null;
+        return (o instanceof CharSequence[]) ? (CharSequence[]) o : null;
     }
 
     public void putStringArrayList(String k, ArrayList<String> v) { mMap.put(k, v); }
@@ -112,6 +82,13 @@ public final class Bundle implements Parcelable, Cloneable {
     public ArrayList<Integer> getIntegerArrayList(String k) {
         Object o = mMap.get(k);
         return (o instanceof ArrayList) ? (ArrayList<Integer>) o : null;
+    }
+
+    public void putCharSequenceArrayList(String k, ArrayList<CharSequence> v) { mMap.put(k, v); }
+    @SuppressWarnings("unchecked")
+    public ArrayList<CharSequence> getCharSequenceArrayList(String k) {
+        Object o = mMap.get(k);
+        return (o instanceof ArrayList) ? (ArrayList<CharSequence>) o : null;
     }
 
     public void putBundle(String k, Bundle v) { mMap.put(k, v); }
@@ -188,7 +165,8 @@ public final class Bundle implements Parcelable, Cloneable {
         return (o instanceof IBinder) ? (IBinder) o : null;
     }
 
-    public Object get(String k) { return mMap.get(k); }
+    @Override public Object clone() { return new Bundle(this); }
+    public Bundle deepCopy() { return new Bundle(this); }
 
     @Override public int describeContents() { return 0; }
     @Override public void writeToParcel(Parcel parcel, int flags) {}

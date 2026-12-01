@@ -52,10 +52,16 @@ public abstract class ViewGroup extends View {
         public int getLayoutDirection() { return mLayoutDirection; }
     }
 
+    public static final int FOCUS_BEFORE_DESCENDANTS = 0x20000;
+    public static final int FOCUS_AFTER_DESCENDANTS = 0x40000;
+    public static final int FOCUS_BLOCK_DESCENDANTS = 0x60000;
+
     protected final List<View> mChildren = new ArrayList<>();
     private View mTouchTarget;
     private boolean mClipToPadding = true;
     private boolean mClipChildren = true;
+    private int mDescendantFocusability = FOCUS_BEFORE_DESCENDANTS;
+    private boolean mChildrenDrawingOrderEnabled = false;
 
     public ViewGroup(Context context) { super(context); }
     public ViewGroup(Context context, AttributeSet attrs) { super(context, attrs); }
@@ -63,6 +69,14 @@ public abstract class ViewGroup extends View {
     public ViewGroup(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
         super(context, attrs, defStyleAttr, defStyleRes);
     }
+
+    public int getDescendantFocusability() { return mDescendantFocusability; }
+    public void setDescendantFocusability(int focusability) { mDescendantFocusability = focusability; }
+    public void requestDisallowInterceptTouchEvent(boolean disallowIntercept) {}
+    public boolean onInterceptTouchEvent(MotionEvent ev) { return false; }
+    protected void setChildrenDrawingOrderEnabled(boolean enabled) { mChildrenDrawingOrderEnabled = enabled; }
+    protected boolean isChildrenDrawingOrderEnabled() { return mChildrenDrawingOrderEnabled; }
+    protected int getChildDrawingOrder(int childCount, int drawingPosition) { return drawingPosition; }
 
     public int getChildCount() { return mChildren.size(); }
     public View getChildAt(int idx) { return (idx >= 0 && idx < mChildren.size()) ? mChildren.get(idx) : null; }

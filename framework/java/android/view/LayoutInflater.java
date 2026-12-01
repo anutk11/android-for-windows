@@ -194,9 +194,16 @@ public class LayoutInflater {
                     try {
                         v = (View) c.getConstructor(Context.class, AttributeSet.class).newInstance(mContext, attrs);
                     } catch (NoSuchMethodException e1) {
-                        v = (View) c.getConstructor(Context.class).newInstance(mContext);
+                        try {
+                            v = (View) c.getConstructor(Context.class).newInstance(mContext);
+                        } catch (NoSuchMethodException e2) {
+                            v = (View) c.getConstructor(Context.class, AttributeSet.class, int.class).newInstance(mContext, attrs, 0);
+                        }
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    Throwable cause = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null)
+                        ? t.getCause() : t;
+                    System.err.println("[afw] LayoutInflater failed <" + tag + ">: " + cause);
                     v = new FrameLayout(mContext, attrs);
                 }
             }

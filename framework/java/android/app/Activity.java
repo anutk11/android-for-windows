@@ -162,6 +162,14 @@ public class Activity extends ContextThemeWrapper
     public Object onRetainNonConfigurationInstance() { return null; }
     public void reportFullyDrawn() {}
 
+    private final java.util.List<Application.ActivityLifecycleCallbacks> mLifecycleCallbacks = new java.util.ArrayList<>();
+    public void registerActivityLifecycleCallbacks(Application.ActivityLifecycleCallbacks callback) {
+        if (callback != null && !mLifecycleCallbacks.contains(callback)) mLifecycleCallbacks.add(callback);
+    }
+    public void unregisterActivityLifecycleCallbacks(Application.ActivityLifecycleCallbacks callback) {
+        mLifecycleCallbacks.remove(callback);
+    }
+
     private final android.window.OnBackInvokedDispatcher mBackDispatcher = new android.window.OnBackInvokedDispatcher() {
         @Override public void registerOnBackInvokedCallback(int priority, android.window.OnBackInvokedCallback callback) {}
         @Override public void unregisterOnBackInvokedCallback(android.window.OnBackInvokedCallback callback) {}
