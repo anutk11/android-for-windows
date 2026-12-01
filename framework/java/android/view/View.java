@@ -201,6 +201,9 @@ public class View implements Drawable.Callback {
     public boolean isHapticFeedbackEnabled() { return false; }
     public void setSoundEffectsEnabled(boolean soundEffectsEnabled) {}
     public boolean isSoundEffectsEnabled() { return false; }
+    private boolean mKeepScreenOn = false;
+    public void setKeepScreenOn(boolean keepScreenOn) { mKeepScreenOn = keepScreenOn; }
+    public boolean getKeepScreenOn() { return mKeepScreenOn; }
     public boolean canResolveLayoutDirection() { return true; }
     public boolean isLayoutDirectionResolved() { return true; }
     public boolean canResolveTextDirection() { return true; }

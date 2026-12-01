@@ -129,6 +129,22 @@ public class Intent implements Parcelable, Cloneable {
     public Intent putExtra(String k, Serializable v) { mExtras.putSerializable(k, v); return this; }
     public Intent putExtras(Bundle b) { mExtras.putAll(b); return this; }
     public Intent putExtras(Intent src) { if (src != null) mExtras.putAll(src.mExtras); return this; }
+    public Intent replaceExtras(Bundle extras) {
+        mExtras.clear();
+        if (extras != null) mExtras.putAll(extras);
+        return this;
+    }
+    public Intent replaceExtras(Intent src) {
+        return replaceExtras(src != null ? src.mExtras : null);
+    }
+    @Override public Object clone() { return new Intent(this); }
+    public Intent cloneFilter() {
+        Intent i = new Intent();
+        i.mAction = mAction; i.mData = mData; i.mType = mType;
+        i.mPackage = mPackage; i.mComponent = mComponent; i.mClassName = mClassName;
+        i.mCategories.addAll(mCategories);
+        return i;
+    }
 
     public String getStringExtra(String k) { return mExtras.getString(k); }
     public CharSequence getCharSequenceExtra(String k) { return mExtras.getCharSequence(k); }

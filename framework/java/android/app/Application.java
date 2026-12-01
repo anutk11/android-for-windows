@@ -32,6 +32,8 @@ public class Application extends ContextWrapper {
         new android.view.accessibility.AccessibilityManager();
     private final android.hardware.display.DisplayManager mDisplayManager =
         new android.hardware.display.DisplayManager();
+    private final android.content.pm.ShortcutManager mShortcutManager =
+        new android.content.pm.ShortcutManager();
     private final WindowManager mWindowManager = new WindowManager() {
         private final Display mDisplay = new Display();
         @Override public Display getDefaultDisplay() { return mDisplay; }
@@ -125,6 +127,7 @@ public class Application extends ContextWrapper {
         if (ACTIVITY_SERVICE.equals(name)) return mActivityManager;
         if (ACCESSIBILITY_SERVICE.equals(name)) return mAccessibilityManager;
         if (DISPLAY_SERVICE.equals(name)) return mDisplayManager;
+        if (SHORTCUT_SERVICE.equals(name)) return mShortcutManager;
         return null;
     }
 }

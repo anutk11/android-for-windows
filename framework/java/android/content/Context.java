@@ -48,6 +48,7 @@ public abstract class Context {
     public static final String DOWNLOAD_SERVICE = "download";
     public static final String ACCESSIBILITY_SERVICE = "accessibility";
     public static final String MEDIA_SESSION_SERVICE = "media_session";
+    public static final String SHORTCUT_SERVICE = "shortcut";
     public static final String USER_SERVICE = "user";
     public static final String LOCALE_SERVICE = "locale";
     public static final String APP_OPS_SERVICE = "appops";
@@ -135,6 +136,7 @@ public abstract class Context {
         if ("ActivityManager".equals(n)) return ACTIVITY_SERVICE;
         if ("AccessibilityManager".equals(n)) return ACCESSIBILITY_SERVICE;
         if ("DisplayManager".equals(n)) return DISPLAY_SERVICE;
+        if ("ShortcutManager".equals(n)) return SHORTCUT_SERVICE;
         return null;
     }
 
