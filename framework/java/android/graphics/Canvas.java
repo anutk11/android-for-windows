@@ -291,4 +291,38 @@ public class Canvas {
             }
         }
     }
+
+    public void drawBitmap(Bitmap bmp, Rect srcRect, Rect dstRect, Paint p) {
+        if (mPixels == null || bmp == null || dstRect == null || dstRect.isEmpty()) return;
+        int[] src = bmp.getPixelsArray();
+        int bw = bmp.getWidth(), bh = bmp.getHeight();
+        int sx0 = (srcRect != null) ? Math.max(0, srcRect.left) : 0;
+        int sy0 = (srcRect != null) ? Math.max(0, srcRect.top) : 0;
+        int sx1 = (srcRect != null) ? Math.min(bw, srcRect.right) : bw;
+        int sy1 = (srcRect != null) ? Math.min(bh, srcRect.bottom) : bh;
+        int sw = sx1 - sx0, sh = sy1 - sy0;
+        if (sw <= 0 || sh <= 0) return;
+        int dx0 = Math.round(dstRect.left + mTx), dy0 = Math.round(dstRect.top + mTy);
+        int dw = dstRect.width(), dh = dstRect.height();
+        if (dw <= 0 || dh <= 0) return;
+        int yStart = Math.max(0, Math.max(mClipT, 0) - dy0);
+        int yEnd = Math.min(dh, Math.min(mClipB, mH) - dy0);
+        int xStart = Math.max(0, Math.max(mClipL, 0) - dx0);
+        int xEnd = Math.min(dw, Math.min(mClipR, mW) - dx0);
+        for (int y = yStart; y < yEnd; y++) {
+            int sy = sy0 + (int) ((long) y * sh / dh);
+            int drow = (dy0 + y) * mW;
+            int srow = sy * bw;
+            for (int x = xStart; x < xEnd; x++) {
+                int sx = sx0 + (int) ((long) x * sw / dw);
+                mPixels[drow + dx0 + x] = AfwFont.blend(mPixels[drow + dx0 + x], src[srow + sx]);
+            }
+        }
+    }
+
+    public void drawBitmap(Bitmap bmp, Rect srcRect, RectF dstRect, Paint p) {
+        if (dstRect == null) return;
+        drawBitmap(bmp, srcRect, new Rect(Math.round(dstRect.left), Math.round(dstRect.top),
+                Math.round(dstRect.right), Math.round(dstRect.bottom)), p);
+    }
 }

@@ -142,7 +142,12 @@ public class LayoutInflater {
                 // When the included layout has <merge> as root, inflate() already added
                 // its children directly into parent and returned parent; return null so
                 // the caller does NOT call parent.addView(parent) (self-cycle!).
-                return (inc == parent) ? null : inc;
+                if (inc == null || inc == parent) return null;
+                AfwAxml.Attr ida = node.attr("id");
+                if (ida != null && ida.valueData != 0) inc.setId(ida.valueData);
+                AfwAxml.Attr va = node.attr("visibility");
+                if (va != null) applyVisibility(inc, va.valueData);
+                return inc;
             }
             return new FrameLayout(mContext);
         }
@@ -237,26 +242,51 @@ public class LayoutInflater {
             else if ("layout_width".equals(n)) w = decodeDim(a, w);
             else if ("layout_height".equals(n)) h = decodeDim(a, h);
             else if ("layout_weight".equals(n)) weight = Float.intBitsToFloat(a.valueData);
+            else if ("visibility".equals(n)) applyVisibility(v, a.valueData);
             else if ("orientation".equals(n) && v instanceof LinearLayout) ((LinearLayout) v).setOrientation(a.valueData);
             else if ("background".equals(n)) {
                 if (a.valueType >= 0x1C && a.valueType <= 0x1F) v.setBackgroundColor(a.valueData);
+                else if (a.valueType == AfwAxml.TYPE_REFERENCE && a.valueData != 0) v.setBackgroundResource(a.valueData);
                 else if (a.stringValue != null && a.stringValue.startsWith("#")) v.setBackgroundColor(Color.parseColor(a.stringValue));
             } else if ("text".equals(n) && v instanceof TextView) {
                 if (a.stringValue != null) ((TextView) v).setText(a.stringValue);
-                else if (a.valueType == AfwAxml.TYPE_REFERENCE) ((TextView) v).setText(mContext.getString(a.valueData));
+                else if (a.valueType == AfwAxml.TYPE_REFERENCE && a.valueData != 0) ((TextView) v).setText(mContext.getString(a.valueData));
             } else if ("textColor".equals(n) && v instanceof TextView) {
                 if (a.valueType >= 0x1C && a.valueType <= 0x1F) ((TextView) v).setTextColor(a.valueData);
+                else if (a.valueType == AfwAxml.TYPE_REFERENCE && a.valueData != 0 && mContext != null && mContext.getResources() != null) {
+                    ((TextView) v).setTextColor(mContext.getResources().getColor(a.valueData));
+                }
+            } else if ("textSize".equals(n) && v instanceof TextView) {
+                int sz = decodeDim(a, 0);
+                if (sz > 0) ((TextView) v).setTextSize(sz);
+            } else if ("gravity".equals(n) && v instanceof TextView) {
+                ((TextView) v).setGravity(a.valueData);
+            } else if (("src".equals(n) || "srcCompat".equals(n)) && v instanceof ImageView) {
+                if (a.valueType == AfwAxml.TYPE_REFERENCE && a.valueData != 0) {
+                    ((ImageView) v).setImageResource(a.valueData);
+                }
             } else if ("padding".equals(n)) {
                 int p = decodeDim(a, 0);
                 if (p > 0) v.setPadding(p, p, p, p);
             }
         }
 
-        if (parent instanceof LinearLayout) {
-            v.setLayoutParams(new LinearLayout.LayoutParams(w, h, weight));
-        } else {
-            v.setLayoutParams(new ViewGroup.MarginLayoutParams(w, h));
+        ViewGroup.LayoutParams lp = null;
+        if (parent != null) {
+            try { lp = parent.generateLayoutParams(attrs); } catch (Throwable ignored) {}
         }
+        if (parent instanceof LinearLayout && !(lp instanceof LinearLayout.LayoutParams)) {
+            lp = new LinearLayout.LayoutParams(w, h, weight);
+        } else if (lp == null) {
+            lp = new ViewGroup.MarginLayoutParams(w, h);
+        } else {
+            if (w != ViewGroup.LayoutParams.WRAP_CONTENT) lp.width = w;
+            if (h != ViewGroup.LayoutParams.WRAP_CONTENT) lp.height = h;
+            if (lp instanceof LinearLayout.LayoutParams && weight > 0f) {
+                ((LinearLayout.LayoutParams) lp).weight = weight;
+            }
+        }
+        v.setLayoutParams(lp);
 
         if (v instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) v;
@@ -265,7 +295,16 @@ public class LayoutInflater {
                 if (cv != null) vg.addView(cv);
             }
         }
+        try { v.onFinishInflate(); } catch (Throwable t) {
+            System.err.println("[afw] onFinishInflate warning <" + tag + ">: " + t);
+        }
         return v;
+    }
+
+    private static void applyVisibility(View v, int raw) {
+        if (raw == 1 || raw == View.INVISIBLE) v.setVisibility(View.INVISIBLE);
+        else if (raw == 2 || raw == View.GONE) v.setVisibility(View.GONE);
+        else v.setVisibility(View.VISIBLE);
     }
 
     private int decodeDim(AfwAxml.Attr a, int def) {

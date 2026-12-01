@@ -59,4 +59,17 @@ public class BitmapFactory {
             return null;
         }
     }
+
+    public static Bitmap decodeResource(android.content.res.Resources res, int id) {
+        return decodeResource(res, id, null);
+    }
+
+    public static Bitmap decodeResource(android.content.res.Resources res, int id, Options opts) {
+        if (res == null || id == 0) return null;
+        try (InputStream is = res.openRawResource(id)) {
+            return decodeStream(is, null, opts);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
 }

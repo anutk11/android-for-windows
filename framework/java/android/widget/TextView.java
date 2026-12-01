@@ -164,6 +164,9 @@ public class TextView extends View {
     public void setTransformationMethod(TransformationMethod method) { mTransformationMethod = method; }
     public MovementMethod getMovementMethod() { return mMovementMethod; }
     public void setMovementMethod(MovementMethod movement) { mMovementMethod = movement; }
+    private android.text.method.KeyListener mKeyListener;
+    public final android.text.method.KeyListener getKeyListener() { return mKeyListener; }
+    public void setKeyListener(android.text.method.KeyListener input) { mKeyListener = input; }
 
     public void setCompoundDrawables(Drawable left, Drawable top, Drawable right, Drawable bottom) {
         mCompoundDrawables[0] = left;

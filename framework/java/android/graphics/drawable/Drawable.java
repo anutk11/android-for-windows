@@ -154,6 +154,11 @@ public abstract class Drawable {
         return PixelFormat.OPAQUE;
     }
 
+    public static int resolveDensity(Resources r, int parentDensity) {
+        int densityDpi = (r != null && r.getDisplayMetrics() != null) ? r.getDisplayMetrics().densityDpi : parentDensity;
+        return densityDpi == 0 ? 160 : densityDpi;
+    }
+
     public int getIntrinsicWidth() { return -1; }
     public int getIntrinsicHeight() { return -1; }
     public int getMinimumWidth() { int w = getIntrinsicWidth(); return w > 0 ? w : 0; }

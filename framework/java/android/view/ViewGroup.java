@@ -166,7 +166,7 @@ public abstract class ViewGroup extends View implements ViewParent {
     public View focusSearch(View focused, int direction) { return null; }
 
     protected boolean checkLayoutParams(LayoutParams p) { return p != null; }
-    public LayoutParams generateLayoutParams(AttributeSet attrs) { return new LayoutParams(getContext(), attrs); }
+    public LayoutParams generateLayoutParams(AttributeSet attrs) { return new MarginLayoutParams(getContext(), attrs); }
     protected LayoutParams generateLayoutParams(LayoutParams p) { return p != null ? p : generateDefaultLayoutParams(); }
     protected LayoutParams generateDefaultLayoutParams() {
         return new MarginLayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);

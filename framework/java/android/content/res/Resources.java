@@ -251,8 +251,63 @@ public class Resources {
         return ColorStateList.valueOf(getColor(id));
     }
 
+    private final Map<Integer, android.graphics.Bitmap> mBitmapCache = new HashMap<>();
+
     public Drawable getDrawable(int id) {
-        return new ColorDrawable(getColor(id));
+        if (id == 0) return null;
+        String entryName = mNames.get(id);
+        String path = mStrings.get(id);
+        if (path != null && mAssets != null) {
+            String low = path.toLowerCase(java.util.Locale.US);
+            if (low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".jpeg")
+                    || low.endsWith(".webp") || low.endsWith(".gif") || low.endsWith(".bmp")) {
+                android.graphics.Bitmap cached = mBitmapCache.get(id);
+                if (cached == null && !mBitmapCache.containsKey(id)) {
+                    try (InputStream in = mAssets.openRawPath(path)) {
+                        cached = android.graphics.BitmapFactory.decodeStream(in);
+                    } catch (Throwable ignored) {}
+                    mBitmapCache.put(id, cached);
+                }
+                if (cached != null) {
+                    return new android.graphics.drawable.BitmapDrawable(this, cached);
+                }
+            } else if (low.endsWith(".xml")) {
+                if (entryName != null && entryName.contains("vector")) {
+                    return new android.graphics.drawable.VectorDrawable();
+                }
+                try (InputStream in = mAssets.openRawPath(path);
+                     java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    com.afw.AfwAxml.Node root = com.afw.AfwAxml.parseXml(out.toByteArray());
+                    if (root != null) {
+                        if ("vector".equals(root.tag) || "animated-vector".equals(root.tag)) {
+                            return new android.graphics.drawable.VectorDrawable();
+                        }
+                        if ("shape".equals(root.tag)) {
+                            android.graphics.drawable.GradientDrawable gd = new android.graphics.drawable.GradientDrawable();
+                            for (com.afw.AfwAxml.Node ch : root.children) {
+                                if ("solid".equals(ch.tag)) {
+                                    com.afw.AfwAxml.Attr ca = ch.attr("color");
+                                    if (ca != null) {
+                                        int c = (ca.valueType == com.afw.AfwAxml.TYPE_REFERENCE)
+                                            ? getColor(ca.valueData) : ca.valueData;
+                                        gd.setColor(c);
+                                    }
+                                }
+                            }
+                            return gd;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        if (entryName != null && entryName.contains("vector")) {
+            return new android.graphics.drawable.VectorDrawable();
+        }
+        Integer col = mInts.get(id);
+        return new ColorDrawable(col != null ? col : 0x00000000);
     }
 
     public Drawable getDrawable(int id, Theme theme) {

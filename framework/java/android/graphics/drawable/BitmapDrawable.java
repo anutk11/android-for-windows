@@ -12,10 +12,17 @@ public class BitmapDrawable extends Drawable {
     public BitmapDrawable(Resources res, Bitmap bitmap) { mBitmap = bitmap; }
     public Bitmap getBitmap() { return mBitmap; }
 
+    @Override public int getIntrinsicWidth() { return mBitmap != null ? mBitmap.getWidth() : -1; }
+    @Override public int getIntrinsicHeight() { return mBitmap != null ? mBitmap.getHeight() : -1; }
+
     @Override
     public void draw(Canvas canvas) {
-        if (mBitmap == null) return;
+        if (mBitmap == null || canvas == null) return;
         Rect b = getBounds();
-        canvas.drawBitmap(mBitmap, b != null ? b.left : 0f, b != null ? b.top : 0f, null);
+        if (b != null && b.width() > 0 && b.height() > 0) {
+            canvas.drawBitmap(mBitmap, null, b, null);
+        } else {
+            canvas.drawBitmap(mBitmap, b != null ? b.left : 0f, b != null ? b.top : 0f, null);
+        }
     }
 }

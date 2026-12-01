@@ -423,8 +423,15 @@ public class View implements Drawable.Callback {
 
     public int getMinimumWidth() { return mMinWidth; }
     public int getMinimumHeight() { return mMinHeight; }
+    protected int getSuggestedMinimumWidth() {
+        return (mBackground == null) ? mMinWidth : Math.max(mMinWidth, mBackground.getMinimumWidth());
+    }
+    protected int getSuggestedMinimumHeight() {
+        return (mBackground == null) ? mMinHeight : Math.max(mMinHeight, mBackground.getMinimumHeight());
+    }
     public void setMinimumWidth(int w) { mMinWidth = w; }
     public void setMinimumHeight(int h) { mMinHeight = h; }
+    protected void onFinishInflate() {}
 
     public void setPadding(int l, int t, int r, int b) {
         mPadLeft = l; mPadTop = t; mPadRight = r; mPadBottom = b;

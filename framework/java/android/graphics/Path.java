@@ -186,6 +186,30 @@ public class Path {
         return true;
     }
 
+    public float[] approximate(float acceptableError) {
+        if (mPts.isEmpty()) return new float[] { 0f, 0f, 0f, 1f, 0f, 0f };
+        int count = 0;
+        for (int i = 0; i < mCmds.size(); i++) {
+            if (mCmds.get(i)[0] != CMD_CLOSE) count++;
+        }
+        if (count == 0) return new float[] { 0f, 0f, 0f, 1f, 0f, 0f };
+        float[] out = new float[Math.max(2, count) * 3];
+        int k = 0;
+        for (int i = 0; i < mCmds.size(); i++) {
+            if (mCmds.get(i)[0] != CMD_CLOSE) {
+                float[] p = mPts.get(i);
+                out[k * 3] = (count <= 1) ? 0f : ((float) k / (float) (count - 1));
+                out[k * 3 + 1] = p[0];
+                out[k * 3 + 2] = p[1];
+                k++;
+            }
+        }
+        if (count == 1) {
+            out[3] = 1f; out[4] = out[1]; out[5] = out[2];
+        }
+        return out;
+    }
+
     float computeApproximateLength() {
         float len = 0f, px = 0f, py = 0f;
         boolean hasPrev = false;
