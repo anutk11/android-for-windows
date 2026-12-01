@@ -196,10 +196,37 @@ public class View {
     public void setElevation(float e) { mElevation = e; }
     public void setZ(float z) { mElevation = z; }
     public float getZ() { return mElevation + mTranslationZ; }
+    public static final int OVER_SCROLL_ALWAYS = 0;
+    public static final int OVER_SCROLL_IF_CONTENT_SCROLLS = 1;
+    public static final int OVER_SCROLL_NEVER = 2;
+
+    private boolean mHorizontalScrollBarEnabled = false;
+    private boolean mVerticalScrollBarEnabled = false;
+    private int mOverScrollMode = OVER_SCROLL_ALWAYS;
+
     public int getScrollX() { return mScrollX; }
     public int getScrollY() { return mScrollY; }
     public void scrollTo(int x, int y) { mScrollX = x; mScrollY = y; }
     public void scrollBy(int x, int y) { mScrollX += x; mScrollY += y; }
+    public void computeScroll() {}
+    public boolean canScrollHorizontally(int direction) { return false; }
+    public boolean canScrollVertically(int direction) { return false; }
+    public void setHorizontalScrollBarEnabled(boolean horizontalScrollBarEnabled) { mHorizontalScrollBarEnabled = horizontalScrollBarEnabled; }
+    public boolean isHorizontalScrollBarEnabled() { return mHorizontalScrollBarEnabled; }
+    public void setVerticalScrollBarEnabled(boolean verticalScrollBarEnabled) { mVerticalScrollBarEnabled = verticalScrollBarEnabled; }
+    public boolean isVerticalScrollBarEnabled() { return mVerticalScrollBarEnabled; }
+    public void setScrollbarFadingEnabled(boolean fadeScrollbars) {}
+    public boolean isScrollbarFadingEnabled() { return true; }
+    public int getOverScrollMode() { return mOverScrollMode; }
+    public void setOverScrollMode(int overScrollMode) { mOverScrollMode = overScrollMode; }
+    public void setFadingEdgeLength(int length) {}
+    public void setHorizontalFadingEdgeEnabled(boolean horizontalFadingEdgeEnabled) {}
+    public void setVerticalFadingEdgeEnabled(boolean verticalFadingEdgeEnabled) {}
+    public int getHorizontalFadingEdgeLength() { return 0; }
+    public int getVerticalFadingEdgeLength() { return 0; }
+    protected boolean awakenScrollBars() { return false; }
+    protected boolean awakenScrollBars(int startDelay) { return false; }
+    protected boolean awakenScrollBars(int startDelay, boolean invalidate) { return false; }
 
     public int getLayoutDirection() { return mLayoutDirection; }
     public void setLayoutDirection(int dir) { mLayoutDirection = dir; }

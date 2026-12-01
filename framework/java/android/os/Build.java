@@ -23,8 +23,22 @@ public class Build {
     public static final String TAGS = "test-keys";
     public static final String TYPE = "userdebug";
     public static final String SERIAL = UNKNOWN;
+    public static final String SOC_MANUFACTURER = UNKNOWN;
+    public static final String SOC_MODEL = UNKNOWN;
+    public static final String ODM_SKU = UNKNOWN;
+    public static final String SKU = UNKNOWN;
     public static final long TIME = 1700000000000L;
 
+    public static final boolean IS_DEBUGGABLE = true;
+    public static final boolean IS_ENG = false;
+    public static final boolean IS_USERDEBUG = true;
+    public static final boolean IS_USER = false;
+    public static final boolean IS_EMULATOR = false;
+    public static final boolean IS_TREBLE_ENABLED = true;
+    public static final boolean IS_ARC = false;
+    public static final boolean PERMISSIONS_REVIEW_REQUIRED = true;
+
+    public static boolean isDebuggable() { return IS_DEBUGGABLE; }
     public static String getSerial() { return SERIAL; }
     public static String getRadioVersion() { return null; }
 
@@ -33,9 +47,16 @@ public class Build {
         public static final String RELEASE_OR_CODENAME = "14";
         public static final String RELEASE_OR_PREVIEW_DISPLAY = "14";
         public static final int SDK_INT = 34;
+        public static final int RESOURCES_SDK_INT = 34;
+        public static final int FIRST_SDK_INT = 34;
+        public static final int DEVICE_INITIAL_SDK_INT = 34;
+        public static final int MIN_SUPPORTED_TARGET_SDK_INT = 23;
+        public static final int MEDIA_PERFORMANCE_CLASS = 0;
         public static final String SDK = "34";
         public static final int PREVIEW_SDK_INT = 0;
         public static final String CODENAME = "REL";
+        public static final String[] ACTIVE_CODENAMES = new String[0];
+        public static final String[] ALL_CODENAMES = new String[0];
         public static final String INCREMENTAL = "1";
         public static final String BASE_OS = "";
         public static final String SECURITY_PATCH = "2024-01-01";

@@ -141,6 +141,20 @@ public class LayoutInflater {
             }
             return new FrameLayout(mContext);
         }
+        if ("merge".equals(tag)) {
+            FrameLayout holder = new FrameLayout(mContext);
+            for (AfwAxml.Node ch : node.children) {
+                View cv = buildView(ch, parent != null ? parent : holder);
+                if (cv != null) holder.addView(cv);
+            }
+            return holder;
+        }
+        if ("fragment".equals(tag)) {
+            FrameLayout f = new FrameLayout(mContext);
+            AfwAxml.Attr ida = node.attr("id");
+            if (ida != null) f.setId(ida.valueData);
+            return f;
+        }
 
         AttributeSet attrs = new AfwAttrSet(node);
         View v = null;

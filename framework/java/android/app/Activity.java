@@ -162,6 +162,10 @@ public class Activity extends ContextThemeWrapper
     public Object onRetainNonConfigurationInstance() { return null; }
     public void reportFullyDrawn() {}
 
+    private final AfwFragmentManager mFragmentManager = new AfwFragmentManager();
+    @SuppressWarnings("deprecation")
+    public FragmentManager getFragmentManager() { return mFragmentManager; }
+
     private final java.util.List<Application.ActivityLifecycleCallbacks> mLifecycleCallbacks = new java.util.ArrayList<>();
     public void registerActivityLifecycleCallbacks(Application.ActivityLifecycleCallbacks callback) {
         if (callback != null && !mLifecycleCallbacks.contains(callback)) mLifecycleCallbacks.add(callback);

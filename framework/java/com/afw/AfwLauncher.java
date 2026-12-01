@@ -330,8 +330,10 @@ public final class AfwLauncher {
             sActivityStack.push(mainAct);
 
             mainAct.dispatchCreate(null);
-            mainAct.dispatchStart();
-            mainAct.dispatchResume();
+            if (!mainAct.isFinishing()) {
+                mainAct.dispatchStart();
+                mainAct.dispatchResume();
+            }
 
             Bitmap fb = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
             Canvas canvas = new Canvas(fb);
