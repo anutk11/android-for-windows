@@ -51,6 +51,7 @@ typedef int32_t   (*fn_clipboard_set)(const char *);
 typedef int32_t   (*fn_clipboard_get)(char *, int32_t);
 typedef int32_t   (*fn_pick_file)(const char *, char *, int32_t);
 typedef int32_t   (*fn_get_location)(double *);
+typedef int32_t   (*fn_open_url)(const char *);
 
 /* OpenGL ES 2.0 host renderer shims */
 typedef int32_t  (*fn_gles_create_surface)(int32_t, int32_t);
@@ -116,6 +117,7 @@ static fn_clipboard_set g_clipboard_set = nullptr;
 static fn_clipboard_get g_clipboard_get = nullptr;
 static fn_pick_file     g_pick_file     = nullptr;
 static fn_get_location  g_get_location  = nullptr;
+static fn_open_url      g_open_url      = nullptr;
 
 static fn_gles_create_surface  g_gles_create_surface = nullptr;
 static fn_gles_resize_surface  g_gles_resize_surface = nullptr;
@@ -178,6 +180,7 @@ static bool resolve_host_shims() {
     g_clipboard_get = reinterpret_cast<fn_clipboard_get>(dlsym(RTLD_DEFAULT, "__afw_host_clipboard_get"));
     g_pick_file     = reinterpret_cast<fn_pick_file>(dlsym(RTLD_DEFAULT, "__afw_host_pick_file"));
     g_get_location  = reinterpret_cast<fn_get_location>(dlsym(RTLD_DEFAULT, "__afw_host_get_location"));
+    g_open_url      = reinterpret_cast<fn_open_url>(dlsym(RTLD_DEFAULT, "__afw_host_open_url"));
 
     g_gles_create_surface  = reinterpret_cast<fn_gles_create_surface>(dlsym(RTLD_DEFAULT, "__afw_gles_create_surface"));
     g_gles_resize_surface  = reinterpret_cast<fn_gles_resize_surface>(dlsym(RTLD_DEFAULT, "__afw_gles_resize_surface"));
@@ -420,6 +423,14 @@ static jint JNICALL jni_get_location(JNIEnv *env, jclass, jdoubleArray jout) {
     double vals[6] = { 0 };
     int32_t rc = g_get_location(vals);
     if (rc == 0) env->SetDoubleArrayRegion(jout, 0, 6, vals);
+    return rc;
+}
+
+static jint JNICALL jni_open_url(JNIEnv *env, jclass, jstring jurl) {
+    if (!g_open_url || !jurl) return -1;
+    const char *u = env->GetStringUTFChars(jurl, nullptr);
+    int32_t rc = u ? g_open_url(u) : -1;
+    if (u) env->ReleaseStringUTFChars(jurl, u);
     return rc;
 }
 
@@ -861,6 +872,7 @@ int main(int argc, char **argv) {
         { const_cast<char *>("clipboardGet"),   const_cast<char *>("()Ljava/lang/String;"),                      reinterpret_cast<void *>(jni_clipboard_get) },
         { const_cast<char *>("pickFile"),       const_cast<char *>("(Ljava/lang/String;)Ljava/lang/String;"),    reinterpret_cast<void *>(jni_pick_file) },
         { const_cast<char *>("getLocation"),    const_cast<char *>("([D)I"),                                     reinterpret_cast<void *>(jni_get_location) },
+        { const_cast<char *>("openUrl"),        const_cast<char *>("(Ljava/lang/String;)I"),                     reinterpret_cast<void *>(jni_open_url) },
     };
     if (env->RegisterNatives(host_cls, host_methods,
                              static_cast<jint>(sizeof(host_methods) / sizeof(host_methods[0]))) != 0) {

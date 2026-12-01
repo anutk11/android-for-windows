@@ -31,6 +31,10 @@ public class WebView extends View {
 
     public WebSettings getSettings() { return mSettings; }
     public void setWebViewClient(WebViewClient client) { mClient = client != null ? client : new WebViewClient(); }
+    public void setWebChromeClient(WebChromeClient client) {}
+    public void evaluateJavascript(String script, android.webkit.ValueCallback<String> resultCallback) {
+        if (resultCallback != null) resultCallback.onReceiveValue("null");
+    }
     public String getUrl() { return mUrl; }
     public boolean canGoBack() { return false; }
     public void goBack() {}

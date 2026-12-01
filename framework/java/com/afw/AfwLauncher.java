@@ -87,7 +87,16 @@ public final class AfwLauncher {
     }
 
     public static void startActivity(final Activity from, final Intent intent) {
-        if (intent == null || intent.getClassName() == null) return;
+        if (intent == null) return;
+        if (intent.getClassName() == null) {
+            if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
+                String uri = intent.getData().toString();
+                if (uri.startsWith("http://") || uri.startsWith("https://")) {
+                    AfwHost.openUrl(uri);
+                }
+            }
+            return;
+        }
         if (Thread.currentThread() != Looper.getMainLooper().getThread()) {
             new android.os.Handler(Looper.getMainLooper()).post(new Runnable() {
                 @Override public void run() { startActivity(from, intent); }

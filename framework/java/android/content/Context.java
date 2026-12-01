@@ -139,6 +139,13 @@ public abstract class Context {
         if ("DisplayManager".equals(n)) return DISPLAY_SERVICE;
         if ("ShortcutManager".equals(n)) return SHORTCUT_SERVICE;
         if ("LocationManager".equals(n)) return LOCATION_SERVICE;
+        if ("SensorManager".equals(n)) return SENSOR_SERVICE;
+        if ("PowerManager".equals(n)) return POWER_SERVICE;
+        if ("Vibrator".equals(n)) return VIBRATOR_SERVICE;
+        if ("WifiManager".equals(n)) return WIFI_SERVICE;
+        if ("TelephonyManager".equals(n)) return TELEPHONY_SERVICE;
+        if ("InputMethodManager".equals(n)) return INPUT_METHOD_SERVICE;
+        if ("AlarmManager".equals(n)) return ALARM_SERVICE;
         return null;
     }
 

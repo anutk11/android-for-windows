@@ -44,4 +44,5 @@ public final class AfwHost {
     public static native String clipboardGet();
     public static native String pickFile(String mimeFilter);
     public static native int getLocation(double[] out6);
+    public static native int openUrl(String url);
 }

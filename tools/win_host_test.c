@@ -130,6 +130,12 @@ int main(void) {
         check("get_location returns valid fix", afw_host_get_location(loc) == 0);
         check("get_location lat/lon in valid WGS84 range",
               loc[0] >= -90.0 && loc[0] <= 90.0 && loc[1] >= -180.0 && loc[1] <= 180.0 && loc[2] > 0.0);
+        check("open_url accepts https in headless mode",
+              afw_host_open_url("https://f-droid.org/") == 0);
+        check("open_url rejects file:// scheme",
+              afw_host_open_url("file:///etc/passwd") < 0);
+        check("open_url rejects non-URL shell command",
+              afw_host_open_url("cmd.exe /c calc") < 0);
     }
 
     printf("win_host_test: %d passed, %d failed\n", g_pass, g_fail);

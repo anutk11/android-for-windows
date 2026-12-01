@@ -136,6 +136,181 @@ static SYSV int s_android_log_write(int prio, const char *tag, const char *text)
     return 1;
 }
 
+static SYSV int s_android_log_print(int prio, const char *tag, const char *fmt) {
+    return s_android_log_write(prio, tag, fmt ? fmt : "");
+}
+
+static SYSV void s_android_log_assert(const char *cond, const char *tag, const char *fmt) {
+    s_android_log_write(7, tag ? tag : "assert", fmt ? fmt : (cond ? cond : "assertion failed"));
+    abort();
+}
+
+/* ------------------------------------------------------------------ */
+/* Native NDK shims: libEGL.so, libGLESv2.so, libandroid.so           */
+/* Backed by src/gles_host.c and src/win_host.c so native C/C++       */
+/* Android engines (games, maps, PDF/media renderers) link cleanly.   */
+/* ------------------------------------------------------------------ */
+
+static int32_t g_ndk_egl_ctx = 0;
+
+static SYSV void *s_eglGetDisplay(void *native_display) {
+    (void)native_display;
+    return (void *)(uintptr_t)1;
+}
+static SYSV int s_eglInitialize(void *dpy, int *major, int *minor) {
+    (void)dpy;
+    if (major) *major = 1;
+    if (minor) *minor = 4;
+    return 1;
+}
+static SYSV int s_eglTerminate(void *dpy) { (void)dpy; return 1; }
+static SYSV int s_eglChooseConfig(void *dpy, const int *attribs, void **configs, int cfg_size, int *num_cfg) {
+    (void)dpy; (void)attribs;
+    if (configs && cfg_size > 0) configs[0] = (void *)(uintptr_t)1;
+    if (num_cfg) *num_cfg = 1;
+    return 1;
+}
+static SYSV int s_eglGetConfigAttrib(void *dpy, void *cfg, int attr, int *val) {
+    (void)dpy; (void)cfg; (void)attr;
+    if (val) *val = 8;
+    return 1;
+}
+static SYSV void *s_eglCreateContext(void *dpy, void *cfg, void *share, const int *attribs) {
+    int32_t w = 420, h = 740;
+    (void)dpy; (void)cfg; (void)share; (void)attribs;
+    afw_host_get_size(&w, &h);
+    if (g_ndk_egl_ctx <= 0) g_ndk_egl_ctx = afw_gles_create_surface(w > 0 ? w : 420, h > 0 ? h : 740);
+    return (void *)(uintptr_t)(g_ndk_egl_ctx > 0 ? g_ndk_egl_ctx : 1);
+}
+static SYSV int s_eglDestroyContext(void *dpy, void *ctx) {
+    (void)dpy;
+    if (ctx && (int32_t)(uintptr_t)ctx == g_ndk_egl_ctx) {
+        afw_gles_destroy_surface(g_ndk_egl_ctx);
+        g_ndk_egl_ctx = 0;
+    }
+    return 1;
+}
+static SYSV void *s_eglCreateWindowSurface(void *dpy, void *cfg, void *win, const int *attribs) {
+    int32_t w = 420, h = 740;
+    (void)dpy; (void)cfg; (void)win; (void)attribs;
+    afw_host_get_size(&w, &h);
+    if (g_ndk_egl_ctx <= 0) g_ndk_egl_ctx = afw_gles_create_surface(w > 0 ? w : 420, h > 0 ? h : 740);
+    return (void *)(uintptr_t)(g_ndk_egl_ctx > 0 ? g_ndk_egl_ctx : 1);
+}
+static SYSV void *s_eglCreatePbufferSurface(void *dpy, void *cfg, const int *attribs) {
+    return s_eglCreateWindowSurface(dpy, cfg, NULL, attribs);
+}
+static SYSV int s_eglDestroySurface(void *dpy, void *surf) { (void)dpy; (void)surf; return 1; }
+static SYSV int s_eglMakeCurrent(void *dpy, void *draw, void *read, void *ctx) {
+    (void)dpy; (void)draw; (void)read;
+    if (ctx) afw_gles_make_current((int32_t)(uintptr_t)ctx);
+    return 1;
+}
+static SYSV int s_eglSwapBuffers(void *dpy, void *surf) {
+    (void)dpy; (void)surf;
+    return 1;
+}
+static SYSV int s_eglQuerySurface(void *dpy, void *surf, int attr, int *val) {
+    int32_t w = 420, h = 740;
+    (void)dpy; (void)surf;
+    afw_host_get_size(&w, &h);
+    if (val) *val = (attr == 0x3057 /* EGL_WIDTH */) ? w : h;
+    return 1;
+}
+static SYSV const char *s_eglQueryString(void *dpy, int name) {
+    (void)dpy;
+    if (name == 0x3053) return "Android-for-Windows";
+    if (name == 0x3054) return "1.4 AFW";
+    return "";
+}
+static SYSV int s_eglGetError(void) { return 0x3000; /* EGL_SUCCESS */ }
+static SYSV void *s_eglGetCurrentDisplay(void) { return (void *)(uintptr_t)1; }
+static SYSV void *s_eglGetCurrentContext(void) { return (void *)(uintptr_t)(g_ndk_egl_ctx > 0 ? g_ndk_egl_ctx : 0); }
+static SYSV void *s_eglGetCurrentSurface(int readdraw) { (void)readdraw; return s_eglGetCurrentContext(); }
+static SYSV void *s_eglGetProcAddress(const char *procname) {
+    return procname ? afw_shim_lookup(procname) : NULL;
+}
+
+static SYSV void s_glShaderSource(uint32_t shader, int count, const char *const *str, const int *len) {
+    (void)len;
+    if (count > 0 && str && str[0]) afw_gles_shader_source(shader, str[0]);
+}
+static SYSV void s_glGetShaderiv(uint32_t shader, uint32_t pname, int *params) {
+    (void)shader; (void)pname;
+    if (params) *params = 1; /* GL_TRUE */
+}
+static SYSV void s_glGetProgramiv(uint32_t prog, uint32_t pname, int *params) {
+    (void)prog; (void)pname;
+    if (params) *params = 1; /* GL_TRUE */
+}
+static SYSV void s_glGetInfoLog(uint32_t obj, int maxLen, int *len, char *buf) {
+    (void)obj;
+    if (len) *len = 0;
+    if (buf && maxLen > 0) buf[0] = '\0';
+}
+static SYSV void s_glGenBuffers(int n, uint32_t *bufs) {
+    int i;
+    if (!bufs) return;
+    for (i = 0; i < n; i++) bufs[i] = afw_gles_gen_buffer();
+}
+static SYSV void s_glGenTextures(int n, uint32_t *texs) {
+    int i;
+    if (!texs) return;
+    for (i = 0; i < n; i++) texs[i] = afw_gles_gen_texture();
+}
+static SYSV void s_glBufferData(uint32_t target, ptrdiff_t size, const void *data, uint32_t usage) {
+    (void)usage;
+    afw_gles_buffer_data(target, (int32_t)size, data);
+}
+static SYSV void s_glTexImage2D(uint32_t target, int level, int internalFmt, int w, int h,
+                                int border, uint32_t fmt, uint32_t type, const void *pixels) {
+    (void)level; (void)internalFmt; (void)border; (void)fmt; (void)type;
+    afw_gles_tex_image_2d(target, w, h, (const uint8_t *)pixels);
+}
+static SYSV void s_glVertexAttribPointer(uint32_t idx, int size, uint32_t type,
+                                         uint8_t norm, int stride, const void *ptr) {
+    (void)norm;
+    afw_gles_vertex_attrib_pointer(idx, size, type, stride, ptr);
+}
+static SYSV const uint8_t *s_glGetString(uint32_t name) {
+    switch (name) {
+    case 0x1F00: return (const uint8_t *)"Android-for-Windows";
+    case 0x1F01: return (const uint8_t *)"AFW OpenGL ES 2.0 Renderer";
+    case 0x1F02: return (const uint8_t *)"OpenGL ES 2.0 AFW";
+    case 0x8B8C: return (const uint8_t *)"OpenGL ES GLSL ES 1.00";
+    default:     return (const uint8_t *)"";
+    }
+}
+static SYSV void s_glGetIntegerv(uint32_t pname, int *data) {
+    if (!data) return;
+    switch (pname) {
+    case 0x0D33: *data = 4096; break; /* GL_MAX_TEXTURE_SIZE */
+    case 0x8869: *data = 16; break;   /* GL_MAX_VERTEX_ATTRIBS */
+    case 0x8872: *data = 16; break;   /* GL_MAX_TEXTURE_IMAGE_UNITS */
+    default:     *data = 0; break;
+    }
+}
+static SYSV void s_gl_noop_1(uint32_t a) { (void)a; }
+static SYSV void s_gl_noop_2(uint32_t a, uint32_t b) { (void)a; (void)b; }
+static SYSV void s_gl_noop_3(uint32_t a, uint32_t b, uint32_t c) { (void)a; (void)b; (void)c; }
+static SYSV void s_gl_noop_4(int a, int b, int c, int d) { (void)a; (void)b; (void)c; (void)d; }
+static SYSV void s_gl_noop_0(void) {}
+
+/* Core libandroid.so shims */
+static SYSV void *s_AConfiguration_new(void) { return calloc(1, 64); }
+static SYSV void  s_AConfiguration_delete(void *cfg) { free(cfg); }
+static SYSV int32_t s_AConfiguration_getDensity(void *cfg) { (void)cfg; return 160; }
+static SYSV int32_t s_AConfiguration_getSdkVersion(void *cfg) { (void)cfg; return 34; }
+static SYSV int32_t s_AConfiguration_getOrientation(void *cfg) { (void)cfg; return 1; }
+static SYSV int32_t s_ANativeWindow_getWidth(void *win) {
+    int32_t w = 420, h = 740; (void)win; afw_host_get_size(&w, &h); return w;
+}
+static SYSV int32_t s_ANativeWindow_getHeight(void *win) {
+    int32_t w = 420, h = 740; (void)win; afw_host_get_size(&w, &h); return h;
+}
+static SYSV int32_t s_ANativeWindow_getFormat(void *win) { (void)win; return 1; /* RGBA_8888 */ }
+static SYSV void    s_ANativeWindow_noop(void *win) { (void)win; }
+
 /* ------------------------------------------------------------------ */
 /* Symbol table                                                        */
 /* ------------------------------------------------------------------ */
@@ -271,6 +446,85 @@ static const shim_entry g_shims[] = {
     S("__cxa_atexit", s_cxa_atexit), S("__cxa_finalize", s_cxa_finalize),
     S("__register_atfork", s_register_atfork),
     S("__android_log_write", s_android_log_write),
+    S("__android_log_print", s_android_log_print),
+    S("__android_log_assert", s_android_log_assert),
+    /* Native NDK libEGL.so / libGLESv2.so / libandroid.so shims */
+    S("eglGetDisplay", s_eglGetDisplay),
+    S("eglInitialize", s_eglInitialize),
+    S("eglTerminate", s_eglTerminate),
+    S("eglChooseConfig", s_eglChooseConfig),
+    S("eglGetConfigAttrib", s_eglGetConfigAttrib),
+    S("eglCreateContext", s_eglCreateContext),
+    S("eglDestroyContext", s_eglDestroyContext),
+    S("eglCreateWindowSurface", s_eglCreateWindowSurface),
+    S("eglCreatePbufferSurface", s_eglCreatePbufferSurface),
+    S("eglDestroySurface", s_eglDestroySurface),
+    S("eglMakeCurrent", s_eglMakeCurrent),
+    S("eglSwapBuffers", s_eglSwapBuffers),
+    S("eglQuerySurface", s_eglQuerySurface),
+    S("eglQueryString", s_eglQueryString),
+    S("eglGetError", s_eglGetError),
+    S("eglGetCurrentDisplay", s_eglGetCurrentDisplay),
+    S("eglGetCurrentContext", s_eglGetCurrentContext),
+    S("eglGetCurrentSurface", s_eglGetCurrentSurface),
+    S("eglGetProcAddress", s_eglGetProcAddress),
+    S("glViewport", afw_gles_viewport),
+    S("glClearColor", afw_gles_clear_color),
+    S("glClear", afw_gles_clear),
+    S("glEnable", afw_gles_enable),
+    S("glDisable", afw_gles_disable),
+    S("glCreateShader", afw_gles_create_shader),
+    S("glShaderSource", s_glShaderSource),
+    S("glCompileShader", afw_gles_compile_shader),
+    S("glGetShaderiv", s_glGetShaderiv),
+    S("glGetShaderInfoLog", s_glGetInfoLog),
+    S("glDeleteShader", s_gl_noop_1),
+    S("glCreateProgram", afw_gles_create_program),
+    S("glAttachShader", afw_gles_attach_shader),
+    S("glLinkProgram", afw_gles_link_program),
+    S("glGetProgramiv", s_glGetProgramiv),
+    S("glGetProgramInfoLog", s_glGetInfoLog),
+    S("glDeleteProgram", s_gl_noop_1),
+    S("glUseProgram", afw_gles_use_program),
+    S("glGetAttribLocation", afw_gles_get_attrib_location),
+    S("glGetUniformLocation", afw_gles_get_uniform_location),
+    S("glUniform4f", afw_gles_uniform4f),
+    S("glUniformMatrix4fv", afw_gles_uniform_matrix4fv),
+    S("glGenBuffers", s_glGenBuffers),
+    S("glDeleteBuffers", s_gl_noop_2),
+    S("glBindBuffer", afw_gles_bind_buffer),
+    S("glBufferData", s_glBufferData),
+    S("glGenTextures", s_glGenTextures),
+    S("glDeleteTextures", s_gl_noop_2),
+    S("glBindTexture", afw_gles_bind_texture),
+    S("glTexParameteri", s_gl_noop_3),
+    S("glTexImage2D", s_glTexImage2D),
+    S("glActiveTexture", s_gl_noop_1),
+    S("glVertexAttribPointer", s_glVertexAttribPointer),
+    S("glEnableVertexAttribArray", afw_gles_enable_vertex_attrib),
+    S("glDisableVertexAttribArray", afw_gles_disable_vertex_attrib),
+    S("glDrawArrays", afw_gles_draw_arrays),
+    S("glDrawElements", afw_gles_draw_elements),
+    S("glBlendFunc", s_gl_noop_2),
+    S("glCullFace", s_gl_noop_1),
+    S("glFrontFace", s_gl_noop_1),
+    S("glScissor", s_gl_noop_4),
+    S("glPixelStorei", s_gl_noop_2),
+    S("glFinish", s_gl_noop_0),
+    S("glFlush", s_gl_noop_0),
+    S("glGetError", afw_gles_get_error),
+    S("glGetString", s_glGetString),
+    S("glGetIntegerv", s_glGetIntegerv),
+    S("AConfiguration_new", s_AConfiguration_new),
+    S("AConfiguration_delete", s_AConfiguration_delete),
+    S("AConfiguration_getDensity", s_AConfiguration_getDensity),
+    S("AConfiguration_getSdkVersion", s_AConfiguration_getSdkVersion),
+    S("AConfiguration_getOrientation", s_AConfiguration_getOrientation),
+    S("ANativeWindow_getWidth", s_ANativeWindow_getWidth),
+    S("ANativeWindow_getHeight", s_ANativeWindow_getHeight),
+    S("ANativeWindow_getFormat", s_ANativeWindow_getFormat),
+    S("ANativeWindow_acquire", s_ANativeWindow_noop),
+    S("ANativeWindow_release", s_ANativeWindow_noop),
     /* TEMPORARY for G1: ahead of libc's own, until bionic's DTV is built (G2) */
     S("__tls_get_addr", afw_tls_get_addr),
     S("__loader_shared_globals", s_loader_shared_globals),
@@ -320,6 +574,7 @@ static const shim_entry g_shims[] = {
     S("__afw_host_clipboard_get", afw_host_clipboard_get),
     S("__afw_host_pick_file", afw_host_pick_file),
     S("__afw_host_get_location", afw_host_get_location),
+    S("__afw_host_open_url", afw_host_open_url),
     /* OpenGL ES 2.0 / EGL host renderer */
     S("__afw_gles_create_surface", afw_gles_create_surface),
     S("__afw_gles_resize_surface", afw_gles_resize_surface),

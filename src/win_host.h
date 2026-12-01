@@ -68,5 +68,6 @@ SYSV int32_t   afw_host_clipboard_set(const char *utf8_text);
 SYSV int32_t   afw_host_clipboard_get(char *buf, int32_t bufsz);
 SYSV int32_t   afw_host_pick_file(const char *mime_filter, char *out_path, int32_t out_cap);
 SYSV int32_t   afw_host_get_location(double out6[6]);
+SYSV int32_t   afw_host_open_url(const char *url);
 
 #endif

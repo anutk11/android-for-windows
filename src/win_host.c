@@ -26,6 +26,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commdlg.h>
+#include <shellapi.h>
 #include <mmsystem.h>
 #include <objbase.h>
 #include <wincodec.h>
@@ -35,6 +36,7 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "windowscodecs.lib")
@@ -1221,4 +1223,30 @@ SYSV int32_t afw_host_get_location(double out6[6]) {
     }
 #endif
     return 0;
+}
+
+/* ---- External Browser Launcher (ACTION_VIEW http/https ONLY) ---- */
+SYSV int32_t afw_host_open_url(const char *url) {
+    size_t i, len;
+    if (!url) return -1;
+    if (strncmp(url, "https://", 8) != 0 && strncmp(url, "http://", 7) != 0)
+        return -1;
+    len = strlen(url);
+    if (len < 10 || len > 2048) return -1;
+    for (i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)url[i];
+        if (c < 0x21 || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\' || c == 0x7F)
+            return -1;
+    }
+    if (g_headless) return 0;
+#if defined(_WIN32)
+    {
+        wchar_t wurl[2084];
+        int n = MultiByteToWideChar(CP_UTF8, 0, url, -1, wurl, (int)(sizeof wurl / sizeof wurl[0]));
+        if (n <= 1) return -1;
+        return ((INT_PTR)ShellExecuteW(NULL, L"open", wurl, NULL, NULL, SW_SHOWNORMAL) > 32) ? 0 : -1;
+    }
+#else
+    return 0;
+#endif
 }

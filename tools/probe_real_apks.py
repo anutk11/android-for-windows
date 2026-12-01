@@ -3,6 +3,7 @@
 Download and test real-world open-source F-Droid APKs on afw-loader.exe.
 All downloaded APKs and temporary files are removed in finally (Rule 5).
 """
+import json
 import os
 import shutil
 import subprocess
@@ -20,7 +21,22 @@ APPS = [
     ("fossify_filemanager","https://f-droid.org/repo/org.fossify.filemanager_17.apk"),
     ("mupdf_viewer",       "https://f-droid.org/repo/com.artifex.mupdf.viewer.app_270.apk"),
     ("antennapod",         "https://f-droid.org/repo/de.danoeh.antennapod_3130095.apk"),
+    ("aurora_store",       "fdroid:com.aurora.store"),
+    ("newpipe",            "fdroid:org.schabi.newpipe"),
 ]
+
+
+def resolve_url(url: str) -> str:
+    if not url.startswith("fdroid:"):
+        return url
+    pkg = url.split(":", 1)[1]
+    api = f"https://f-droid.org/api/v1/packages/{pkg}"
+    with urllib.request.urlopen(api, timeout=20) as resp:
+        info = json.loads(resp.read().decode("utf-8"))
+    ver = info.get("suggestedVersionCode")
+    if not ver and info.get("packages"):
+        ver = info["packages"][0]["versionCode"]
+    return f"https://f-droid.org/repo/{pkg}_{ver}.apk"
 
 
 def main():
@@ -36,8 +52,9 @@ def main():
             shutil.rmtree(data_dir, ignore_errors=True)
             print(f"\n================ REAL APK: {name} ================", flush=True)
             try:
-                urllib.request.urlretrieve(url, apk)
-                print(f"[probe] downloaded {os.path.getsize(apk)} bytes", flush=True)
+                real_url = resolve_url(url)
+                urllib.request.urlretrieve(real_url, apk)
+                print(f"[probe] downloaded {os.path.getsize(apk)} bytes from {real_url}", flush=True)
             except Exception as e:
                 print(f"[probe] download failed: {e}", flush=True)
                 continue

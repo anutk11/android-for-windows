@@ -36,6 +36,19 @@ public class Application extends ContextWrapper {
         new android.content.pm.ShortcutManager();
     private final android.location.LocationManager mLocationManager =
         new android.location.LocationManager();
+    private final android.hardware.SensorManager mSensorManager =
+        new android.hardware.SensorManager();
+    private final android.os.PowerManager mPowerManager =
+        new android.os.PowerManager();
+    private final android.os.Vibrator mVibrator =
+        new android.os.Vibrator();
+    private final android.net.wifi.WifiManager mWifiManager =
+        new android.net.wifi.WifiManager();
+    private final android.telephony.TelephonyManager mTelephonyManager =
+        new android.telephony.TelephonyManager();
+    private final android.view.inputmethod.InputMethodManager mImm =
+        new android.view.inputmethod.InputMethodManager();
+    private final AlarmManager mAlarmManager = new AlarmManager();
     private final WindowManager mWindowManager = new WindowManager() {
         private final Display mDisplay = new Display();
         @Override public Display getDefaultDisplay() { return mDisplay; }
@@ -131,6 +144,13 @@ public class Application extends ContextWrapper {
         if (DISPLAY_SERVICE.equals(name)) return mDisplayManager;
         if (SHORTCUT_SERVICE.equals(name)) return mShortcutManager;
         if (LOCATION_SERVICE.equals(name)) return mLocationManager;
+        if (SENSOR_SERVICE.equals(name)) return mSensorManager;
+        if (POWER_SERVICE.equals(name)) return mPowerManager;
+        if (VIBRATOR_SERVICE.equals(name)) return mVibrator;
+        if (WIFI_SERVICE.equals(name)) return mWifiManager;
+        if (TELEPHONY_SERVICE.equals(name)) return mTelephonyManager;
+        if (INPUT_METHOD_SERVICE.equals(name)) return mImm;
+        if (ALARM_SERVICE.equals(name)) return mAlarmManager;
         return null;
     }
 }
