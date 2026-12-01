@@ -9,6 +9,15 @@ public abstract class SQLiteOpenHelper {
     private final int mVersion;
     private SQLiteDatabase mDb;
 
+    public SQLiteOpenHelper(Context ctx, String name, SQLiteDatabase.CursorFactory factory, int version) {
+        mContext = ctx; mName = name; mVersion = version;
+    }
+
+    public SQLiteOpenHelper(Context ctx, String name, SQLiteDatabase.CursorFactory factory, int version,
+                            android.database.DatabaseErrorHandler errorHandler) {
+        this(ctx, name, factory, version);
+    }
+
     public SQLiteOpenHelper(Context ctx, String name, Object factory, int version) {
         mContext = ctx; mName = name; mVersion = version;
     }

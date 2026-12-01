@@ -18,8 +18,8 @@ public class TypedArray implements AutoCloseable {
     public int length() { return mAttrs.length; }
     public int getIndexCount() { return 0; }
     public int getIndex(int at) { return at; }
-    public boolean hasValue(int index) { return false; }
-    public boolean hasValueOrEmpty(int index) { return false; }
+    public boolean hasValue(int index) { return index >= 0 && index < mAttrs.length; }
+    public boolean hasValueOrEmpty(int index) { return hasValue(index); }
     public int getType(int index) { return TypedValue.TYPE_NULL; }
 
     public CharSequence getText(int index) { return null; }

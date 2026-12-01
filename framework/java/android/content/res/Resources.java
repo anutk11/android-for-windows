@@ -53,6 +53,13 @@ public class Resources {
 
         public boolean resolveAttribute(int resid, TypedValue outValue, boolean resolveRefs) {
             if (outValue != null) {
+                if (resid != 0) {
+                    outValue.type = TypedValue.TYPE_INT_COLOR_ARGB8;
+                    outValue.data = 0xFF6200EE;
+                    outValue.resourceId = resid;
+                    outValue.string = null;
+                    return true;
+                }
                 outValue.type = TypedValue.TYPE_NULL;
                 outValue.data = 0;
                 outValue.resourceId = 0;

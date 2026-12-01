@@ -74,6 +74,24 @@ public class ContentResolver {
         }
     }
 
+    public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs,
+                        String sortOrder, android.os.CancellationSignal cancellationSignal) {
+        return query(uri, projection, selection, selectionArgs, sortOrder);
+    }
+
+    public Cursor query(Uri uri, String[] projection, android.os.Bundle queryArgs,
+                        android.os.CancellationSignal cancellationSignal) {
+        return query(uri, projection, null, null, null);
+    }
+
+    public Uri insert(Uri url, ContentValues values) { return url; }
+    public int update(Uri uri, ContentValues values, String where, String[] selectionArgs) { return 0; }
+    public int delete(Uri url, String where, String[] selectionArgs) { return 0; }
+    public String getType(Uri url) { return null; }
+    public void registerContentObserver(Uri uri, boolean notifyForDescendants, android.database.ContentObserver observer) {}
+    public void unregisterContentObserver(android.database.ContentObserver observer) {}
+    public void notifyChange(Uri uri, android.database.ContentObserver observer) {}
+
     public InputStream openInputStream(Uri uri) throws IOException {
         if (uri == null) throw new IOException("Null URI");
         return new FileInputStream(uri.getPath());

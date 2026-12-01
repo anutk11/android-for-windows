@@ -156,4 +156,19 @@ public class Window {
     public void closePanel(int featureId) {}
     public boolean isActive() { return true; }
     public View getCurrentFocus() { return mDecor.findFocus(); }
+
+    private android.transition.Transition mEnterTransition, mExitTransition, mReturnTransition, mReenterTransition;
+    public void setEnterTransition(android.transition.Transition t) { mEnterTransition = t; }
+    public android.transition.Transition getEnterTransition() { return mEnterTransition; }
+    public void setExitTransition(android.transition.Transition t) { mExitTransition = t; }
+    public android.transition.Transition getExitTransition() { return mExitTransition; }
+    public void setReturnTransition(android.transition.Transition t) { mReturnTransition = t; }
+    public android.transition.Transition getReturnTransition() { return mReturnTransition; }
+    public void setReenterTransition(android.transition.Transition t) { mReenterTransition = t; }
+    public android.transition.Transition getReenterTransition() { return mReenterTransition; }
+    public void setSharedElementEnterTransition(android.transition.Transition t) {}
+    public void setSharedElementExitTransition(android.transition.Transition t) {}
+    public void setAllowEnterTransitionOverlap(boolean allow) {}
+    public void setAllowReturnTransitionOverlap(boolean allow) {}
+    public void setTransitionBackgroundFadeDuration(long fadeDurationMillis) {}
 }

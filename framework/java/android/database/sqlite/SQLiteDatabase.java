@@ -11,6 +11,10 @@ import java.util.Map;
 
 /** Lightweight in-process SQLiteDatabase implementation supporting basic tables/CRUD. */
 public class SQLiteDatabase {
+    public interface CursorFactory {
+        Cursor newCursor(SQLiteDatabase db, SQLiteCursorDriver masterQuery, String editTable, SQLiteQuery query);
+    }
+
     private final File mFile;
     private final Map<String, List<Map<String, Object>>> mTables = new LinkedHashMap<>();
     private int mVersion = 0;
