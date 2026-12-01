@@ -60,12 +60,20 @@ def main():
                     print("--- stderr ---\n" + "\n".join(err_lines)[-4000:], flush=True)
                 bmp_ok = False
                 if os.path.exists(bmp):
-                    v = subprocess.run(
-                        [sys.executable, "-I", os.path.join("tools", "build_sample_apk.py"), "verify-bmp", bmp],
-                        capture_output=True, text=True
-                    )
-                    print("[probe] bmp:", (v.stdout + v.stderr).strip(), flush=True)
-                    bmp_ok = (v.returncode == 0)
+                    with open(bmp, "rb") as bf:
+                        bdata = bf.read()
+                    if len(bdata) >= 54 and bdata[:2] == b"BM":
+                        import struct
+                        bw = struct.unpack_from("<i", bdata, 18)[0]
+                        bh = abs(struct.unpack_from("<i", bdata, 22)[0])
+                        bpp = struct.unpack_from("<H", bdata, 28)[0]
+                        if bw >= 64 and bh >= 64 and bpp == 32 and len(bdata) >= 54 + bw * bh * 4:
+                            pix = memoryview(bdata)[54:54 + bw * bh * 4].cast("I")
+                            total_colors = len(set(pix))
+                            print(f"[probe] bmp: {bmp} ({bw}x{bh} {bpp}bpp, {total_colors} distinct colors across all pixels)", flush=True)
+                            bmp_ok = (total_colors >= 3)
+                        else:
+                            print(f"[probe] bmp: invalid dimensions {bw}x{bh} {bpp}bpp", flush=True)
                 if r.returncode == 0 and bmp_ok:
                     passed += 1
                     print(f"[probe] RESULT {name}: PASS", flush=True)

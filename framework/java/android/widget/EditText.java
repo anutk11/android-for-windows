@@ -3,23 +3,60 @@ package android.widget;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.text.Editable;
+import android.text.Selection;
+import android.text.SpannableStringBuilder;
 import android.util.AttributeSet;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 
 public class EditText extends TextView {
-    private String mHint = "";
+    private final SpannableStringBuilder mEditable = new SpannableStringBuilder();
     private final Paint mBoxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public EditText(Context ctx) {
         super(ctx);
         mClickable = true;
+        mText = mEditable;
         setPadding(12, 10, 12, 10);
         setMinimumHeight(42);
     }
     public EditText(Context ctx, AttributeSet attrs) { this(ctx); }
+    public EditText(Context ctx, AttributeSet attrs, int defStyleAttr) { this(ctx); }
+    public EditText(Context ctx, AttributeSet attrs, int defStyleAttr, int defStyleRes) { this(ctx); }
 
-    public void setHint(CharSequence h) { mHint = h != null ? h.toString() : ""; }
+    @Override
+    public Editable getText() {
+        return mEditable;
+    }
+
+    @Override
+    public void setText(CharSequence text) {
+        mEditable.clear();
+        if (text != null) mEditable.append(text);
+        mText = mEditable;
+    }
+
+    @Override
+    public void setText(CharSequence text, BufferType type) {
+        setText(text);
+    }
+
+    public void setSelection(int index) {
+        int clamped = Math.max(0, Math.min(index, mEditable.length()));
+        Selection.setSelection(mEditable, clamped);
+    }
+
+    public void setSelection(int start, int stop) {
+        int s = Math.max(0, Math.min(start, mEditable.length()));
+        int e = Math.max(0, Math.min(stop, mEditable.length()));
+        Selection.setSelection(mEditable, s, e);
+    }
+
+    public void selectAll() { Selection.selectAll(mEditable); }
+    public void extendSelection(int index) {
+        Selection.extendSelection(mEditable, Math.max(0, Math.min(index, mEditable.length())));
+    }
 
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
@@ -30,13 +67,13 @@ public class EditText extends TextView {
     @Override
     public boolean onCharInput(char c) {
         if (!mFocused) return false;
-        String s = mText.toString();
         if (c == '\b') {
-            if (!s.isEmpty()) mText = s.substring(0, s.length() - 1);
+            int len = mEditable.length();
+            if (len > 0) mEditable.delete(len - 1, len);
             return true;
         }
         if (c >= 32 && c < 127) {
-            mText = s + c;
+            mEditable.append(c);
             return true;
         }
         return false;
@@ -46,8 +83,8 @@ public class EditText extends TextView {
     public boolean onKeyDown(int keyCode, KeyEvent ev) {
         if (!mFocused) return false;
         if (keyCode == KeyEvent.KEYCODE_DEL) {
-            String s = mText.toString();
-            if (!s.isEmpty()) mText = s.substring(0, s.length() - 1);
+            int len = mEditable.length();
+            if (len > 0) mEditable.delete(len - 1, len);
             return true;
         }
         return false;
@@ -62,10 +99,11 @@ public class EditText extends TextView {
         mBoxPaint.setStrokeWidth(2f);
         mBoxPaint.setColor(mFocused ? 0xFF3B82F6 : 0xFF4B5563);
         canvas.drawRoundRect(0, 0, getWidth(), getHeight(), 8f, 8f, mBoxPaint);
-        if (mText.length() == 0 && !mHint.isEmpty()) {
+        CharSequence hint = getHint();
+        if (mEditable.length() == 0 && hint != null && hint.length() > 0) {
             Paint hp = new Paint(mPaint);
             hp.setColor(0xFF9CA3AF);
-            canvas.drawText(mHint, mPadLeft, mPadTop + hp.getTextSize(), hp);
+            canvas.drawText(hint.toString(), mPadLeft, mPadTop + hp.getTextSize(), hp);
         } else {
             super.onDraw(canvas);
         }

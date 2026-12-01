@@ -32,7 +32,13 @@ public class BaseBundle {
     public boolean containsKey(String key) { return mMap.containsKey(key); }
     public Object get(String key) { return mMap.get(key); }
     public void remove(String key) { mMap.remove(key); }
-    public void putAll(PersistableBundle bundle) {}
+    public void putAll(PersistableBundle bundle) {
+        if (bundle != null && bundle.mMap != null) mMap.putAll(bundle.mMap);
+    }
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public void putAll(ArrayMap map) {
+        if (map != null) mMap.putAll(map);
+    }
     public Set<String> keySet() { return mMap.keySet(); }
 
     public void putBoolean(String key, boolean value) { mMap.put(key, value); }

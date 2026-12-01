@@ -3,14 +3,23 @@ package android.database.sqlite;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.MatrixCursor;
+import android.util.Pair;
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Lightweight in-process SQLiteDatabase implementation supporting basic tables/CRUD. */
+/** Lightweight in-process SQLiteDatabase implementation supporting basic tables/CRUD and Room APIs. */
 public class SQLiteDatabase {
+    public static final int CONFLICT_NONE = 0;
+    public static final int CONFLICT_ROLLBACK = 1;
+    public static final int CONFLICT_ABORT = 2;
+    public static final int CONFLICT_FAIL = 3;
+    public static final int CONFLICT_IGNORE = 4;
+    public static final int CONFLICT_REPLACE = 5;
+
     public interface CursorFactory {
         Cursor newCursor(SQLiteDatabase db, SQLiteCursorDriver masterQuery, String editTable, SQLiteQuery query);
     }
@@ -18,16 +27,47 @@ public class SQLiteDatabase {
     private final File mFile;
     private final Map<String, List<Map<String, Object>>> mTables = new LinkedHashMap<>();
     private int mVersion = 0;
+    private int mTxDepth = 0;
+    private boolean mWalEnabled = false;
+    private boolean mOpen = true;
 
     public SQLiteDatabase(File file) { mFile = file; }
 
     public int getVersion() { return mVersion; }
     public void setVersion(int v) { mVersion = v; }
-    public boolean isOpen() { return true; }
-    public void close() {}
-    public void beginTransaction() {}
+    public String getPath() { return mFile != null ? mFile.getAbsolutePath() : ":memory:"; }
+    public boolean isOpen() { return mOpen; }
+    public boolean isReadOnly() { return false; }
+    public boolean isDatabaseIntegrityOk() { return true; }
+    public void close() { mOpen = false; }
+
+    public void beginTransaction() { mTxDepth++; }
+    public void beginTransactionNonExclusive() { mTxDepth++; }
+    public void beginTransactionWithListener(SQLiteTransactionListener listener) {
+        mTxDepth++;
+        if (listener != null) listener.onBegin();
+    }
+    public void beginTransactionWithListenerNonExclusive(SQLiteTransactionListener listener) {
+        beginTransactionWithListener(listener);
+    }
     public void setTransactionSuccessful() {}
-    public void endTransaction() {}
+    public void endTransaction() { if (mTxDepth > 0) mTxDepth--; }
+    public boolean inTransaction() { return mTxDepth > 0; }
+    public boolean yieldIfContendedSafely() { return false; }
+    public boolean yieldIfContendedSafely(long sleepAfterYieldDelay) { return false; }
+
+    public boolean enableWriteAheadLogging() { mWalEnabled = true; return true; }
+    public void disableWriteAheadLogging() { mWalEnabled = false; }
+    public boolean isWriteAheadLoggingEnabled() { return mWalEnabled; }
+    public void setForeignKeyConstraintsEnabled(boolean enable) {}
+    public void setLocale(java.util.Locale locale) {}
+    public void setMaxSqlCacheSize(int cacheSize) {}
+    public long getMaximumSize() { return 1024L * 1024L * 1024L; }
+    public long getPageSize() { return 4096L; }
+    public void setPageSize(long numBytes) {}
+    public List<Pair<String, String>> getAttachedDbs() {
+        return Collections.singletonList(new Pair<>("main", getPath()));
+    }
 
     public void execSQL(String sql) {
         if (sql == null) return;
@@ -46,6 +86,8 @@ public class SQLiteDatabase {
         }
     }
 
+    public void execSQL(String sql, Object[] bindArgs) { execSQL(sql); }
+
     public long insert(String table, String nullColumnHack, ContentValues values) {
         List<Map<String, Object>> rows = mTables.computeIfAbsent(table, k -> new ArrayList<>());
         Map<String, Object> row = new LinkedHashMap<>();
@@ -57,6 +99,17 @@ public class SQLiteDatabase {
         rows.add(row);
         return id;
     }
+
+    public long insertOrThrow(String table, String nullColumnHack, ContentValues values) {
+        return insert(table, nullColumnHack, values);
+    }
+
+    public long insertWithOnConflict(String table, String nullColumnHack, ContentValues initialValues, int conflictAlgorithm) {
+        return insert(table, nullColumnHack, initialValues);
+    }
+
+    public int update(String table, ContentValues values, String whereClause, String[] whereArgs) { return 0; }
+    public int updateWithOnConflict(String table, ContentValues values, String whereClause, String[] whereArgs, int conflictAlgorithm) { return 0; }
 
     public int delete(String table, String whereClause, String[] whereArgs) {
         List<Map<String, Object>> rows = mTables.get(table);
@@ -83,5 +136,18 @@ public class SQLiteDatabase {
 
     public Cursor rawQuery(String sql, String[] selectionArgs) {
         return new MatrixCursor(new String[0]);
+    }
+
+    public Cursor rawQuery(String sql, String[] selectionArgs, android.os.CancellationSignal cancellationSignal) {
+        return rawQuery(sql, selectionArgs);
+    }
+
+    public Cursor rawQueryWithFactory(CursorFactory cursorFactory, String sql, String[] selectionArgs, String editTable) {
+        return rawQuery(sql, selectionArgs);
+    }
+
+    public Cursor rawQueryWithFactory(CursorFactory cursorFactory, String sql, String[] selectionArgs, String editTable,
+                                      android.os.CancellationSignal cancellationSignal) {
+        return rawQuery(sql, selectionArgs);
     }
 }
