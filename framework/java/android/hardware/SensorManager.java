@@ -29,6 +29,7 @@ public class SensorManager {
     public static final float GRAVITY_EARTH = 9.80665f;
 
     private final Map<Integer, Sensor> mSensors = new HashMap<>();
+    private final List<SensorEventListener> mActiveListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     public SensorManager() {
         mSensors.put(Sensor.TYPE_ACCELEROMETER, new Sensor(Sensor.TYPE_ACCELEROMETER, "AFW Accelerometer"));
@@ -60,9 +61,11 @@ public class SensorManager {
 
     public boolean registerListener(final SensorEventListener listener, final Sensor sensor, int samplingPeriodUs, Handler handler) {
         if (listener == null || sensor == null) return false;
+        if (!mActiveListeners.contains(listener)) mActiveListeners.add(listener);
         Handler h = handler != null ? handler : new Handler(Looper.getMainLooper());
         h.post(new Runnable() {
             @Override public void run() {
+                if (!mActiveListeners.contains(listener)) return;
                 SensorEvent ev = new SensorEvent(4);
                 ev.sensor = sensor;
                 ev.timestamp = SystemClock.elapsedRealtimeNanos();
@@ -89,8 +92,12 @@ public class SensorManager {
         return true;
     }
 
-    public void unregisterListener(SensorEventListener listener) {}
-    public void unregisterListener(SensorEventListener listener, Sensor sensor) {}
+    public void unregisterListener(SensorEventListener listener) {
+        if (listener != null) mActiveListeners.remove(listener);
+    }
+    public void unregisterListener(SensorEventListener listener, Sensor sensor) {
+        if (listener != null) mActiveListeners.remove(listener);
+    }
 
     public static boolean getRotationMatrix(float[] R, float[] I, float[] gravity, float[] geomagnetic) {
         if (R != null && R.length >= 9) {

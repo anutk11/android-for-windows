@@ -241,25 +241,38 @@ static LRESULT CALLBACK afw_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 1;
 #ifdef WM_POINTERDOWN
     case WM_POINTERDOWN: {
-        POINT pt = { (int)(short)LOWORD(lp), (int)(short)HIWORD(lp) };
-        ScreenToClient(hwnd, &pt);
-        ev_push(AFW_EV_TOUCH_DOWN, pt.x, pt.y, (int32_t)(LOWORD(wp)));
+        if (IS_POINTER_PRIMARY_WPARAM(wp)) {
+            POINT pt = { (int)(short)LOWORD(lp), (int)(short)HIWORD(lp) };
+            ScreenToClient(hwnd, &pt);
+            ev_push(AFW_EV_TOUCH_DOWN, pt.x, pt.y, (int32_t)(LOWORD(wp)));
+        }
         return 0;
     }
     case WM_POINTERUPDATE: {
-        POINT pt = { (int)(short)LOWORD(lp), (int)(short)HIWORD(lp) };
-        ScreenToClient(hwnd, &pt);
-        if (IS_POINTER_INCONTACT_WPARAM(wp))
+        if (IS_POINTER_PRIMARY_WPARAM(wp) && IS_POINTER_INCONTACT_WPARAM(wp)) {
+            POINT pt = { (int)(short)LOWORD(lp), (int)(short)HIWORD(lp) };
+            ScreenToClient(hwnd, &pt);
             ev_push(AFW_EV_TOUCH_MOVE, pt.x, pt.y, (int32_t)(LOWORD(wp)));
+        }
         return 0;
     }
     case WM_POINTERUP: {
-        POINT pt = { (int)(short)LOWORD(lp), (int)(short)HIWORD(lp) };
-        ScreenToClient(hwnd, &pt);
-        ev_push(AFW_EV_TOUCH_UP, pt.x, pt.y, (int32_t)(LOWORD(wp)));
+        if (IS_POINTER_PRIMARY_WPARAM(wp)) {
+            POINT pt = { (int)(short)LOWORD(lp), (int)(short)HIWORD(lp) };
+            ScreenToClient(hwnd, &pt);
+            ev_push(AFW_EV_TOUCH_UP, pt.x, pt.y, (int32_t)(LOWORD(wp)));
+        }
         return 0;
     }
+#ifdef WM_POINTERCAPTURECHANGED
+    case WM_POINTERCAPTURECHANGED:
+        g_mouse_down = 0;
+        return 0;
 #endif
+#endif
+    case WM_CAPTURECHANGED:
+        g_mouse_down = 0;
+        return 0;
     case WM_LBUTTONDOWN: {
         int x = (int)(short)LOWORD(lp);
         int y = (int)(short)HIWORD(lp);
@@ -298,16 +311,20 @@ static LRESULT CALLBACK afw_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_KEYDOWN:
-    case WM_SYSKEYDOWN:
         ev_push(AFW_EV_KEY_DOWN, map_vk_to_android_key(wp), 0, current_key_mods());
         return 0;
     case WM_KEYUP:
-    case WM_SYSKEYUP:
         ev_push(AFW_EV_KEY_UP, map_vk_to_android_key(wp), 0, current_key_mods());
         return 0;
+    case WM_SYSKEYDOWN:
+        ev_push(AFW_EV_KEY_DOWN, map_vk_to_android_key(wp), 0, current_key_mods());
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    case WM_SYSKEYUP:
+        ev_push(AFW_EV_KEY_UP, map_vk_to_android_key(wp), 0, current_key_mods());
+        return DefWindowProcW(hwnd, msg, wp, lp);
     case WM_CHAR:
         if (wp >= 32 && wp < 0x10000)
-            ev_push(AFW_EV_CHAR, 0, (int32_t)wp, current_key_mods());
+            ev_push(AFW_EV_CHAR, (int32_t)wp, 0, current_key_mods());
         return 0;
     case WM_SIZE: {
         int nw = (int)LOWORD(lp), nh = (int)HIWORD(lp);
@@ -522,8 +539,10 @@ SYSV int32_t afw_host_audio_write(int32_t handle, const void *pcm, int32_t bytes
             Sleep(5);
             tries++;
         }
-        if (h->dwFlags & WHDR_PREPARED)
-            waveOutUnprepareHeader(g_audio.hwo, h, sizeof *h);
+        if (h->dwFlags & WHDR_PREPARED) {
+            if (waveOutUnprepareHeader(g_audio.hwo, h, sizeof *h) != MMSYSERR_NOERROR)
+                return -1;
+        }
         if (g_audio.cap[idx] < bytes) {
             void *nb = realloc(g_audio.buf[idx], (size_t)bytes);
             if (!nb) return -1;
@@ -535,7 +554,10 @@ SYSV int32_t afw_host_audio_write(int32_t handle, const void *pcm, int32_t bytes
         h->lpData         = (LPSTR)g_audio.buf[idx];
         h->dwBufferLength = (DWORD)bytes;
         if (waveOutPrepareHeader(g_audio.hwo, h, sizeof *h) != MMSYSERR_NOERROR) return -1;
-        if (waveOutWrite(g_audio.hwo, h, sizeof *h) != MMSYSERR_NOERROR) return -1;
+        if (waveOutWrite(g_audio.hwo, h, sizeof *h) != MMSYSERR_NOERROR) {
+            waveOutUnprepareHeader(g_audio.hwo, h, sizeof *h);
+            return -1;
+        }
         g_audio.next = (idx + 1) % AFW_AUDIO_BUFS;
         return bytes;
     }
@@ -598,7 +620,8 @@ SYSV void afw_host_free_buf(void *ptr) {
 
 #if defined(_WIN32)
 static void ensure_com_init(void) {
-    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    /* Use STA so GetOpenFileNameW, ShellExecuteW, WIC, and MF all work on the UI thread. */
+    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     (void)hr; /* S_OK, S_FALSE, or RPC_E_CHANGED_MODE are all usable */
 }
 
@@ -807,7 +830,8 @@ SYSV int32_t afw_host_draw_text_ttf(uint32_t *fb, int32_t fb_w, int32_t fb_h,
                                     const int32_t clip[4], const char *utf8_text,
                                     float x, float baseline_y, float px_size,
                                     uint32_t argb, int32_t bold) {
-    if (!fb || !utf8_text || !utf8_text[0] || fb_w <= 0 || fb_h <= 0) return -1;
+    if (!fb || !utf8_text || !utf8_text[0] || fb_w <= 0 || fb_h <= 0 ||
+        (uint64_t)fb_w * (uint64_t)fb_h > 16777216ULL) return -1;
 #if defined(_WIN32)
     {
         wchar_t wbuf[512];
@@ -987,47 +1011,73 @@ SYSV int32_t afw_host_clipboard_get(char *buf, int32_t bufsz) {
 
 #if defined(_WIN32)
 typedef struct {
-    int              active;
+    volatile LONG    active;
     int              headless_sink;
     HWAVEIN          hwi;
+    HANDLE           ev_data;
+    HANDLE           ev_stop;
+    HANDLE           worker;
     WAVEHDR          hdr[AFW_REC_BUFS];
     uint8_t          buf[AFW_REC_BUFS][AFW_REC_CHUNK];
-    CRITICAL_SECTION cs;
-    int              cs_init;
     uint8_t          ring[AFW_REC_RING_CAP];
     int32_t          rhead;
     int32_t          rtail;
     int32_t          rcount;
 } afw_rec_stream;
 
-static afw_rec_stream g_rec;
+static afw_rec_stream   g_rec;
+static INIT_ONCE        g_rec_cs_once = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION g_rec_cs;
 
-static void CALLBACK afw_wavein_cb(HWAVEIN hwi, UINT msg, DWORD_PTR inst,
-                                   DWORD_PTR p1, DWORD_PTR p2) {
-    (void)inst; (void)p2;
-    if (msg != WIM_DATA || !g_rec.active || g_rec.headless_sink) return;
-    {
-        WAVEHDR *wh = (WAVEHDR *)p1;
-        if (wh && wh->dwBytesRecorded > 0 && wh->lpData) {
-            uint32_t n = wh->dwBytesRecorded;
-            const uint8_t *src = (const uint8_t *)wh->lpData;
-            EnterCriticalSection(&g_rec.cs);
-            for (uint32_t i = 0; i < n; i++) {
-                if (g_rec.rcount == AFW_REC_RING_CAP) {
-                    g_rec.rhead = (g_rec.rhead + 1) % AFW_REC_RING_CAP;
-                    g_rec.rcount--;
+static BOOL CALLBACK afw_rec_cs_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
+    InitializeCriticalSection(&g_rec_cs);
+    return TRUE;
+}
+
+static void afw_rec_lock_init(void) {
+    InitOnceExecuteOnce(&g_rec_cs_once, afw_rec_cs_init_cb, NULL, NULL);
+}
+
+static DWORD WINAPI afw_wavein_worker(LPVOID arg) {
+    HANDLE waits[2];
+    (void)arg;
+    waits[0] = g_rec.ev_stop;
+    waits[1] = g_rec.ev_data;
+    while (InterlockedCompareExchange(&g_rec.active, 0, 0) != 0) {
+        DWORD wr = WaitForMultipleObjects(2, waits, FALSE, 100);
+        int i;
+        if (wr == WAIT_OBJECT_0) break;
+        if (wr != WAIT_OBJECT_0 + 1 && wr != WAIT_TIMEOUT) break;
+        for (i = 0; i < AFW_REC_BUFS; i++) {
+            WAVEHDR *wh = &g_rec.hdr[i];
+            if (!(wh->dwFlags & WHDR_DONE)) continue;
+            if (wh->dwBytesRecorded > 0 && wh->lpData) {
+                uint32_t n = wh->dwBytesRecorded;
+                const uint8_t *src = (const uint8_t *)wh->lpData;
+                uint32_t j;
+                if (n > AFW_REC_CHUNK) n = AFW_REC_CHUNK;
+                EnterCriticalSection(&g_rec_cs);
+                for (j = 0; j < n; j++) {
+                    if (g_rec.rcount == AFW_REC_RING_CAP) {
+                        g_rec.rhead = (g_rec.rhead + 1) % AFW_REC_RING_CAP;
+                        g_rec.rcount--;
+                    }
+                    g_rec.ring[g_rec.rtail] = src[j];
+                    g_rec.rtail = (g_rec.rtail + 1) % AFW_REC_RING_CAP;
+                    g_rec.rcount++;
                 }
-                g_rec.ring[g_rec.rtail] = src[i];
-                g_rec.rtail = (g_rec.rtail + 1) % AFW_REC_RING_CAP;
-                g_rec.rcount++;
+                LeaveCriticalSection(&g_rec_cs);
             }
-            LeaveCriticalSection(&g_rec.cs);
-        }
-        if (g_rec.active && wh) {
-            wh->dwBytesRecorded = 0;
-            waveInAddBuffer(hwi, wh, sizeof(WAVEHDR));
+            if (InterlockedCompareExchange(&g_rec.active, 0, 0) != 0) {
+                wh->dwBytesRecorded = 0;
+                wh->dwFlags &= ~WHDR_DONE;
+                if (waveInAddBuffer(g_rec.hwi, wh, sizeof(WAVEHDR)) != MMSYSERR_NOERROR)
+                    break;
+            }
         }
     }
+    return 0;
 }
 #else
 static int g_rec_active = 0;
@@ -1038,11 +1088,13 @@ SYSV int32_t afw_host_audio_rec_open(int32_t sample_rate, int32_t channels, int3
     if (channels < 1 || channels > 2) return -1;
     if (bits != 8 && bits != 16) return -1;
 #if defined(_WIN32)
-    if (g_rec.active) afw_host_audio_rec_close(1);
+    afw_rec_lock_init();
+    if (InterlockedCompareExchange(&g_rec.active, 0, 0) != 0)
+        afw_host_audio_rec_close(1);
+    EnterCriticalSection(&g_rec_cs);
     memset(&g_rec, 0, sizeof g_rec);
-    InitializeCriticalSection(&g_rec.cs);
-    g_rec.cs_init = 1;
-    g_rec.active = 1;
+    InterlockedExchange(&g_rec.active, 1);
+    LeaveCriticalSection(&g_rec_cs);
     if (g_headless) {
         g_rec.headless_sink = 1;
         return 1;
@@ -1050,7 +1102,7 @@ SYSV int32_t afw_host_audio_rec_open(int32_t sample_rate, int32_t channels, int3
     {
         WAVEFORMATEX wf;
         MMRESULT mr;
-        int i;
+        int i, prepared = 0;
         memset(&wf, 0, sizeof wf);
         wf.wFormatTag      = WAVE_FORMAT_PCM;
         wf.nChannels       = (WORD)channels;
@@ -1058,10 +1110,21 @@ SYSV int32_t afw_host_audio_rec_open(int32_t sample_rate, int32_t channels, int3
         wf.wBitsPerSample  = (WORD)bits;
         wf.nBlockAlign     = (WORD)((channels * bits) / 8);
         wf.nAvgBytesPerSec = wf.nSamplesPerSec * wf.nBlockAlign;
+
+        g_rec.ev_data = CreateEventW(NULL, FALSE, FALSE, NULL);
+        g_rec.ev_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (!g_rec.ev_data || !g_rec.ev_stop) {
+            if (g_rec.ev_data) { CloseHandle(g_rec.ev_data); g_rec.ev_data = NULL; }
+            if (g_rec.ev_stop) { CloseHandle(g_rec.ev_stop); g_rec.ev_stop = NULL; }
+            g_rec.headless_sink = 1;
+            return 1;
+        }
         mr = waveInOpen(&g_rec.hwi, WAVE_MAPPER, &wf,
-                        (DWORD_PTR)afw_wavein_cb, 0, CALLBACK_FUNCTION);
+                        (DWORD_PTR)g_rec.ev_data, 0, CALLBACK_EVENT);
         if (mr != MMSYSERR_NOERROR) {
             /* Graceful fallback to silence sink if PC has no microphone connected */
+            CloseHandle(g_rec.ev_data); g_rec.ev_data = NULL;
+            CloseHandle(g_rec.ev_stop); g_rec.ev_stop = NULL;
             g_rec.headless_sink = 1;
             return 1;
         }
@@ -1069,12 +1132,32 @@ SYSV int32_t afw_host_audio_rec_open(int32_t sample_rate, int32_t channels, int3
             memset(&g_rec.hdr[i], 0, sizeof(WAVEHDR));
             g_rec.hdr[i].lpData         = (LPSTR)g_rec.buf[i];
             g_rec.hdr[i].dwBufferLength = AFW_REC_CHUNK;
-            waveInPrepareHeader(g_rec.hwi, &g_rec.hdr[i], sizeof(WAVEHDR));
-            waveInAddBuffer(g_rec.hwi, &g_rec.hdr[i], sizeof(WAVEHDR));
+            if (waveInPrepareHeader(g_rec.hwi, &g_rec.hdr[i], sizeof(WAVEHDR)) != MMSYSERR_NOERROR)
+                goto rec_fallback;
+            prepared++;
+            if (waveInAddBuffer(g_rec.hwi, &g_rec.hdr[i], sizeof(WAVEHDR)) != MMSYSERR_NOERROR)
+                goto rec_fallback;
         }
-        waveInStart(g_rec.hwi);
+        if (waveInStart(g_rec.hwi) != MMSYSERR_NOERROR)
+            goto rec_fallback;
+        g_rec.worker = CreateThread(NULL, 0, afw_wavein_worker, NULL, 0, NULL);
+        if (!g_rec.worker)
+            goto rec_fallback;
+        return 1;
+
+    rec_fallback:
+        waveInReset(g_rec.hwi);
+        for (i = 0; i < prepared; i++) {
+            if (g_rec.hdr[i].dwFlags & WHDR_PREPARED)
+                waveInUnprepareHeader(g_rec.hwi, &g_rec.hdr[i], sizeof(WAVEHDR));
+        }
+        waveInClose(g_rec.hwi);
+        g_rec.hwi = NULL;
+        CloseHandle(g_rec.ev_data); g_rec.ev_data = NULL;
+        CloseHandle(g_rec.ev_stop); g_rec.ev_stop = NULL;
+        g_rec.headless_sink = 1;
+        return 1;
     }
-    return 1;
 #else
     g_rec_active = 1;
     return 1;
@@ -1084,7 +1167,8 @@ SYSV int32_t afw_host_audio_rec_open(int32_t sample_rate, int32_t channels, int3
 SYSV int32_t afw_host_audio_rec_read(int32_t handle, void *pcm_out, int32_t bytes) {
     if (handle != 1 || !pcm_out || bytes <= 0) return -1;
 #if defined(_WIN32)
-    if (!g_rec.active) return -1;
+    afw_rec_lock_init();
+    if (InterlockedCompareExchange(&g_rec.active, 0, 0) == 0) return -1;
     if (g_rec.headless_sink) {
         memset(pcm_out, 0, (size_t)bytes);
         return bytes;
@@ -1092,13 +1176,13 @@ SYSV int32_t afw_host_audio_rec_read(int32_t handle, void *pcm_out, int32_t byte
     {
         uint8_t *dst = (uint8_t *)pcm_out;
         int32_t got = 0;
-        EnterCriticalSection(&g_rec.cs);
+        EnterCriticalSection(&g_rec_cs);
         while (got < bytes && g_rec.rcount > 0) {
             dst[got++] = g_rec.ring[g_rec.rhead];
             g_rec.rhead = (g_rec.rhead + 1) % AFW_REC_RING_CAP;
             g_rec.rcount--;
         }
-        LeaveCriticalSection(&g_rec.cs);
+        LeaveCriticalSection(&g_rec_cs);
         if (got < bytes) memset(dst + got, 0, (size_t)(bytes - got));
         return bytes;
     }
@@ -1112,21 +1196,31 @@ SYSV int32_t afw_host_audio_rec_read(int32_t handle, void *pcm_out, int32_t byte
 SYSV int32_t afw_host_audio_rec_close(int32_t handle) {
     if (handle != 1) return -1;
 #if defined(_WIN32)
-    if (!g_rec.active) return 0;
-    g_rec.active = 0;
+    afw_rec_lock_init();
+    if (InterlockedExchange(&g_rec.active, 0) == 0) return 0;
+    if (g_rec.ev_stop) SetEvent(g_rec.ev_stop);
     if (!g_rec.headless_sink && g_rec.hwi) {
         int i;
         waveInStop(g_rec.hwi);
         waveInReset(g_rec.hwi);
-        for (i = 0; i < AFW_REC_BUFS; i++)
-            waveInUnprepareHeader(g_rec.hwi, &g_rec.hdr[i], sizeof(WAVEHDR));
+        if (g_rec.worker) {
+            WaitForSingleObject(g_rec.worker, INFINITE);
+            CloseHandle(g_rec.worker);
+            g_rec.worker = NULL;
+        }
+        for (i = 0; i < AFW_REC_BUFS; i++) {
+            if (g_rec.hdr[i].dwFlags & WHDR_PREPARED)
+                waveInUnprepareHeader(g_rec.hwi, &g_rec.hdr[i], sizeof(WAVEHDR));
+        }
         waveInClose(g_rec.hwi);
         g_rec.hwi = NULL;
+    } else if (g_rec.worker) {
+        WaitForSingleObject(g_rec.worker, INFINITE);
+        CloseHandle(g_rec.worker);
+        g_rec.worker = NULL;
     }
-    if (g_rec.cs_init) {
-        DeleteCriticalSection(&g_rec.cs);
-        g_rec.cs_init = 0;
-    }
+    if (g_rec.ev_data) { CloseHandle(g_rec.ev_data); g_rec.ev_data = NULL; }
+    if (g_rec.ev_stop) { CloseHandle(g_rec.ev_stop); g_rec.ev_stop = NULL; }
     return 0;
 #else
     g_rec_active = 0;
@@ -1140,6 +1234,7 @@ SYSV int32_t afw_host_pick_file(const char *mime_filter, char *out_path, int32_t
     out_path[0] = '\0';
 #if defined(_WIN32)
     if (g_headless) return 0;
+    ensure_com_init();
     {
         OPENFILENAMEW ofn;
         wchar_t wpath[1024];
@@ -1184,7 +1279,11 @@ static int parse_gps_line(const char *s, double out6[6]) {
     if (!s || !s[0]) return 0;
     got = sscanf(s, "%lf,%lf,%lf,%lf,%lf", &lat, &lon, &alt, &bearing, &speed);
     if (got < 2) return 0;
-    if (lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0) return 0;
+    /* Inverted comparison rejects IEEE-754 NaN and out-of-range coordinates */
+    if (!(lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0)) return 0;
+    if (!(alt >= -10000.0 && alt <= 100000.0)) alt = 15.0;
+    if (!(bearing >= -360.0 && bearing <= 360.0)) bearing = 0.0;
+    if (!(speed >= 0.0 && speed <= 10000.0)) speed = 0.0;
     out6[0] = lat;
     out6[1] = lon;
     out6[2] = 10.0; /* accuracy in meters */
@@ -1227,22 +1326,39 @@ SYSV int32_t afw_host_get_location(double out6[6]) {
 
 /* ---- External Browser Launcher (ACTION_VIEW http/https ONLY) ---- */
 SYSV int32_t afw_host_open_url(const char *url) {
-    size_t i, len;
+    size_t i, len, host_start, host_len = 0;
     if (!url) return -1;
-    if (strncmp(url, "https://", 8) != 0 && strncmp(url, "http://", 7) != 0)
-        return -1;
+    if (strncmp(url, "https://", 8) == 0) host_start = 8;
+    else if (strncmp(url, "http://", 7) == 0) host_start = 7;
+    else return -1;
     len = strlen(url);
-    if (len < 10 || len > 2048) return -1;
+    if (len < host_start + 3 || len > 2048) return -1;
+    /* Restrict strictly to printable ASCII RFC 3986 URI chars (no shell/control/non-ASCII) */
     for (i = 0; i < len; i++) {
         unsigned char c = (unsigned char)url[i];
-        if (c < 0x21 || c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\' || c == 0x7F)
+        if (c < 0x21 || c > 0x7E ||
+            c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\' ||
+            c == '`' || c == '^' || c == '{' || c == '}' || c == '|')
             return -1;
     }
+    /* Validate non-empty authority hostname (reject empty host like https://// or @ spoofing) */
+    for (i = host_start; i < len && url[i] != '/' && url[i] != '?' && url[i] != '#'; i++) {
+        unsigned char c = (unsigned char)url[i];
+        if (c == '@') return -1;
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+              c == '.' || c == '-' || c == ':' || c == '[' || c == ']'))
+            return -1;
+        host_len++;
+    }
+    if (host_len == 0 || url[host_start] == '.' || url[host_start] == '-')
+        return -1;
     if (g_headless) return 0;
 #if defined(_WIN32)
+    ensure_com_init();
     {
         wchar_t wurl[2084];
-        int n = MultiByteToWideChar(CP_UTF8, 0, url, -1, wurl, (int)(sizeof wurl / sizeof wurl[0]));
+        int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, url, -1,
+                                    wurl, (int)(sizeof wurl / sizeof wurl[0]));
         if (n <= 1) return -1;
         return ((INT_PTR)ShellExecuteW(NULL, L"open", wurl, NULL, NULL, SW_SHOWNORMAL) > 32) ? 0 : -1;
     }

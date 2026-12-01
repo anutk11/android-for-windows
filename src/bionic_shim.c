@@ -166,6 +166,10 @@ static SYSV int s_eglInitialize(void *dpy, int *major, int *minor) {
 static SYSV int s_eglTerminate(void *dpy) { (void)dpy; return 1; }
 static SYSV int s_eglChooseConfig(void *dpy, const int *attribs, void **configs, int cfg_size, int *num_cfg) {
     (void)dpy; (void)attribs;
+    if (configs && cfg_size <= 0) {
+        if (num_cfg) *num_cfg = 0;
+        return 1;
+    }
     if (configs && cfg_size > 0) configs[0] = (void *)(uintptr_t)1;
     if (num_cfg) *num_cfg = 1;
     return 1;
@@ -180,7 +184,7 @@ static SYSV void *s_eglCreateContext(void *dpy, void *cfg, void *share, const in
     (void)dpy; (void)cfg; (void)share; (void)attribs;
     afw_host_get_size(&w, &h);
     if (g_ndk_egl_ctx <= 0) g_ndk_egl_ctx = afw_gles_create_surface(w > 0 ? w : 420, h > 0 ? h : 740);
-    return (void *)(uintptr_t)(g_ndk_egl_ctx > 0 ? g_ndk_egl_ctx : 1);
+    return g_ndk_egl_ctx > 0 ? (void *)(uintptr_t)g_ndk_egl_ctx : NULL;
 }
 static SYSV int s_eglDestroyContext(void *dpy, void *ctx) {
     (void)dpy;
@@ -195,7 +199,7 @@ static SYSV void *s_eglCreateWindowSurface(void *dpy, void *cfg, void *win, cons
     (void)dpy; (void)cfg; (void)win; (void)attribs;
     afw_host_get_size(&w, &h);
     if (g_ndk_egl_ctx <= 0) g_ndk_egl_ctx = afw_gles_create_surface(w > 0 ? w : 420, h > 0 ? h : 740);
-    return (void *)(uintptr_t)(g_ndk_egl_ctx > 0 ? g_ndk_egl_ctx : 1);
+    return g_ndk_egl_ctx > 0 ? (void *)(uintptr_t)g_ndk_egl_ctx : NULL;
 }
 static SYSV void *s_eglCreatePbufferSurface(void *dpy, void *cfg, const int *attribs) {
     return s_eglCreateWindowSurface(dpy, cfg, NULL, attribs);
@@ -228,7 +232,10 @@ static SYSV void *s_eglGetCurrentDisplay(void) { return (void *)(uintptr_t)1; }
 static SYSV void *s_eglGetCurrentContext(void) { return (void *)(uintptr_t)(g_ndk_egl_ctx > 0 ? g_ndk_egl_ctx : 0); }
 static SYSV void *s_eglGetCurrentSurface(int readdraw) { (void)readdraw; return s_eglGetCurrentContext(); }
 static SYSV void *s_eglGetProcAddress(const char *procname) {
-    return procname ? afw_shim_lookup(procname) : NULL;
+    if (!procname) return NULL;
+    if (strncmp(procname, "gl", 2) != 0 && strncmp(procname, "egl", 3) != 0)
+        return NULL;
+    return afw_shim_lookup(procname);
 }
 
 static SYSV void s_glShaderSource(uint32_t shader, int count, const char *const *str, const int *len) {
@@ -236,36 +243,88 @@ static SYSV void s_glShaderSource(uint32_t shader, int count, const char *const 
     if (count > 0 && str && str[0]) afw_gles_shader_source(shader, str[0]);
 }
 static SYSV void s_glGetShaderiv(uint32_t shader, uint32_t pname, int *params) {
-    (void)shader; (void)pname;
-    if (params) *params = 1; /* GL_TRUE */
+    (void)shader;
+    if (!params) return;
+    switch (pname) {
+    case 0x8B81: /* GL_COMPILE_STATUS */ *params = 1; break;
+    default:     *params = 0; break;
+    }
 }
 static SYSV void s_glGetProgramiv(uint32_t prog, uint32_t pname, int *params) {
-    (void)prog; (void)pname;
-    if (params) *params = 1; /* GL_TRUE */
+    (void)prog;
+    if (!params) return;
+    switch (pname) {
+    case 0x8B82: /* GL_LINK_STATUS */
+    case 0x8B83: /* GL_VALIDATE_STATUS */ *params = 1; break;
+    default:     *params = 0; break;
+    }
 }
 static SYSV void s_glGetInfoLog(uint32_t obj, int maxLen, int *len, char *buf) {
     (void)obj;
     if (len) *len = 0;
     if (buf && maxLen > 0) buf[0] = '\0';
 }
+static SYSV void s_glUniformMatrix4fv(int32_t loc, int32_t count, uint8_t transpose, const float *m) {
+    afw_gles_uniform_matrix4fv(loc, count, (int32_t)transpose, m);
+}
 static SYSV void s_glGenBuffers(int n, uint32_t *bufs) {
     int i;
-    if (!bufs) return;
+    if (!bufs || n <= 0) return;
     for (i = 0; i < n; i++) bufs[i] = afw_gles_gen_buffer();
 }
 static SYSV void s_glGenTextures(int n, uint32_t *texs) {
     int i;
-    if (!texs) return;
+    if (!texs || n <= 0) return;
     for (i = 0; i < n; i++) texs[i] = afw_gles_gen_texture();
 }
 static SYSV void s_glBufferData(uint32_t target, ptrdiff_t size, const void *data, uint32_t usage) {
     (void)usage;
+    if (size <= 0 || size > (64 * 1024 * 1024)) return;
     afw_gles_buffer_data(target, (int32_t)size, data);
 }
 static SYSV void s_glTexImage2D(uint32_t target, int level, int internalFmt, int w, int h,
                                 int border, uint32_t fmt, uint32_t type, const void *pixels) {
-    (void)level; (void)internalFmt; (void)border; (void)fmt; (void)type;
-    afw_gles_tex_image_2d(target, w, h, (const uint8_t *)pixels);
+    (void)internalFmt; (void)border;
+    if (level != 0 || w <= 0 || h <= 0 || w > 4096 || h > 4096) return;
+    if (!pixels) {
+        afw_gles_tex_image_2d(target, w, h, NULL);
+        return;
+    }
+    if (fmt == AFW_GL_RGBA && type == AFW_GL_UNSIGNED_BYTE) {
+        afw_gles_tex_image_2d(target, w, h, (const uint8_t *)pixels);
+        return;
+    }
+    /* Convert common non-RGBA8888 formats safely without over-reading pixels */
+    if (type == AFW_GL_UNSIGNED_BYTE &&
+        (fmt == 0x1907 /* GL_RGB */ || fmt == 0x1906 /* GL_ALPHA */ ||
+         fmt == 0x1909 /* GL_LUMINANCE */ || fmt == 0x190A /* GL_LUMINANCE_ALPHA */)) {
+        size_t npix = (size_t)w * (size_t)h;
+        uint8_t *rgba = (uint8_t *)malloc(npix * 4u);
+        const uint8_t *src = (const uint8_t *)pixels;
+        size_t i;
+        if (!rgba) return;
+        for (i = 0; i < npix; i++) {
+            if (fmt == 0x1907) {
+                rgba[i * 4 + 0] = src[i * 3 + 0];
+                rgba[i * 4 + 1] = src[i * 3 + 1];
+                rgba[i * 4 + 2] = src[i * 3 + 2];
+                rgba[i * 4 + 3] = 255;
+            } else if (fmt == 0x1906) {
+                rgba[i * 4 + 0] = 255; rgba[i * 4 + 1] = 255; rgba[i * 4 + 2] = 255;
+                rgba[i * 4 + 3] = src[i];
+            } else if (fmt == 0x1909) {
+                rgba[i * 4 + 0] = src[i]; rgba[i * 4 + 1] = src[i]; rgba[i * 4 + 2] = src[i];
+                rgba[i * 4 + 3] = 255;
+            } else {
+                rgba[i * 4 + 0] = src[i * 2 + 0]; rgba[i * 4 + 1] = src[i * 2 + 0];
+                rgba[i * 4 + 2] = src[i * 2 + 0]; rgba[i * 4 + 3] = src[i * 2 + 1];
+            }
+        }
+        afw_gles_tex_image_2d(target, w, h, rgba);
+        free(rgba);
+        return;
+    }
+    afw_gles_tex_image_2d(target, w, h, NULL);
 }
 static SYSV void s_glVertexAttribPointer(uint32_t idx, int size, uint32_t type,
                                          uint8_t norm, int stride, const void *ptr) {
@@ -282,11 +341,17 @@ static SYSV const uint8_t *s_glGetString(uint32_t name) {
     }
 }
 static SYSV void s_glGetIntegerv(uint32_t pname, int *data) {
+    int32_t w = 420, h = 740;
     if (!data) return;
     switch (pname) {
     case 0x0D33: *data = 4096; break; /* GL_MAX_TEXTURE_SIZE */
-    case 0x8869: *data = 16; break;   /* GL_MAX_VERTEX_ATTRIBS */
-    case 0x8872: *data = 16; break;   /* GL_MAX_TEXTURE_IMAGE_UNITS */
+    case 0x8869: *data = 8; break;    /* GL_MAX_VERTEX_ATTRIBS (matches gles_host.c) */
+    case 0x8872: *data = 8; break;    /* GL_MAX_TEXTURE_IMAGE_UNITS */
+    case 0x0D3A: data[0] = 4096; data[1] = 4096; break; /* GL_MAX_VIEWPORT_DIMS */
+    case 0x0BA2: /* GL_VIEWPORT */
+        afw_host_get_size(&w, &h);
+        data[0] = 0; data[1] = 0; data[2] = w; data[3] = h;
+        break;
     default:     *data = 0; break;
     }
 }
@@ -489,7 +554,7 @@ static const shim_entry g_shims[] = {
     S("glGetAttribLocation", afw_gles_get_attrib_location),
     S("glGetUniformLocation", afw_gles_get_uniform_location),
     S("glUniform4f", afw_gles_uniform4f),
-    S("glUniformMatrix4fv", afw_gles_uniform_matrix4fv),
+    S("glUniformMatrix4fv", s_glUniformMatrix4fv),
     S("glGenBuffers", s_glGenBuffers),
     S("glDeleteBuffers", s_gl_noop_2),
     S("glBindBuffer", afw_gles_bind_buffer),
@@ -622,6 +687,7 @@ int afw_shim_count(void) { return (int)(sizeof(g_shims) / sizeof(g_shims[0])); }
 
 void *afw_shim_lookup(const char *name) {
     int i, n = afw_shim_count();
+    if (!name) return NULL;
     if (strcmp(name, "__loader_afw_callback_bridge") == 0)
         return afw_callback_bridge_entry();
     for (i = 0; i < n; i++)

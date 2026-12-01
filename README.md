@@ -41,7 +41,7 @@ afw-loader.exe --apk app.apk [--width=420] [--height=740] [--headless] [--screen
 | **G4/G5 / Win32 GUI, Audio, Mic, Touch, Net** | `src/win_host.c` (Win32 UTF-16 HWND/DIB, `WM_POINTER`, `WM_MOUSEWHEEL`, `waveOut`/`waveIn`, Media Foundation, WIC, TrueType עברית, File Picker, GPS, `ShellExecuteW`), `src/net.c` (Winsock2 IPv4/IPv6 + `poll`/`epoll`/`pipe`/`eventfd`) | ✅ עבר ב-CI |
 | **G6 / OpenGL ES 2.0 + NDK + ARM64 + AndroidX/microG** | `src/gles_host.c`, `src/bionic_shim.c` (`libEGL`/`libGLESv2`/`libandroid`/`liblog`), `src/arm64_emu.c`, `framework/java/` (`AppCompat`, `ConstraintLayout`, `RecyclerView`, `VectorDrawable`, `SQLite`, `WebView`, `microG/GMS Location/Maps/SignIn/Firebase`) | ✅ עבר ב-CI |
 
-> **הערת תאימות כנה:** אפליקציות אנדרואיד רבות (כולל אפליקציות Material 3 מ-F-Droid ולקוחות Play כמו Aurora Store) מותקנות ורצות ישירות על Windows ללא VM. אפליקציות שדורשות אימות **Google Play Integrity / SafetyNet** קנייני, **DRM (Widevine)** או **מנוע דפדפן Chromium מלא בתוך WebView / מנוע NDK מרובה-ספריות כבד** (כגון Waze/משחקי Unity כבדים) עשויות להידרש להתאמות נוספות או שלא לפעול במלואן.
+> **הערת תאימות כנה:** אפליקציות אנדרואיד רבות (כולל אפליקציות Material 3 מאומתות מ-F-Droid כגון OpenCalculator, Vanilla Music, Fossify Music/FileManager/Clock, Markor ו-2048) מותקנות ורצות ישירות על Windows ללא VM. אפליקציות שדורשות אימות **Google Play Integrity / SafetyNet** קנייני, **DRM (Widevine)**, ספריות נייטיב שחורגות ממדיניות האבטחה, או מנוע Chromium/NDK מרובה-ספריות כבד (כגון Waze או משחקי Unity כבדים) עשויות להידרש להתאמות נוספות או שלא לפעול במלואן.
 
 ## בנייה מקומית
 

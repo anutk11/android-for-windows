@@ -57,20 +57,22 @@ public class MediaRecorder {
         if (mRecording) return;
         mRecording = true;
         int chCfg = (mChannels == 2) ? 12 : 16;
-        mRecord = new AudioRecord(mAudioSource, mSampleRate, chCfg, 2, 4096);
-        mRecord.startRecording();
+        final AudioRecord rec = new AudioRecord(mAudioSource, mSampleRate, chCfg, 2, 4096);
+        mRecord = rec;
+        rec.startRecording();
         mWorker = new Thread(new Runnable() {
             @Override public void run() {
                 byte[] buf = new byte[2048];
                 FileOutputStream fos = null;
                 try {
                     if (mOutputPath != null) fos = new FileOutputStream(mOutputPath);
-                    while (mRecording && mRecord != null) {
-                        int n = mRecord.read(buf, 0, buf.length);
+                    while (mRecording) {
+                        int n = rec.read(buf, 0, buf.length);
                         if (n > 0) {
                             int peak = 0;
                             for (int i = 0; i + 1 < n; i += 2) {
-                                int s = Math.abs((short) ((buf[i + 1] << 8) | (buf[i] & 0xFF)));
+                                int sample = (short) ((buf[i + 1] << 8) | (buf[i] & 0xFF));
+                                int s = Math.abs(sample);
                                 if (s > peak) peak = s;
                             }
                             mMaxAmplitude = peak;
@@ -88,10 +90,14 @@ public class MediaRecorder {
         mWorker.start();
     }
 
-    public void stop() {
+    public synchronized void stop() {
         mRecording = false;
+        if (mWorker != null) {
+            mWorker.interrupt();
+            try { mWorker.join(500); } catch (InterruptedException ignored) {}
+            mWorker = null;
+        }
         if (mRecord != null) { mRecord.stop(); mRecord.release(); mRecord = null; }
-        if (mWorker != null) { try { mWorker.join(200); } catch (InterruptedException ignored) {} mWorker = null; }
     }
 
     public void reset() { stop(); mOutputPath = null; mMaxAmplitude = 0; }

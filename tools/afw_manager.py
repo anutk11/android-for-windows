@@ -20,7 +20,9 @@ CLI modes:
 """
 
 import json
+import math
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -32,6 +34,10 @@ import zipfile
 from pathlib import Path
 
 AFW_APP_NAME = "Android for Windows"
+_REGISTRY_LOCK = threading.Lock()
+_ACTIVE_DOWNLOADS = set()
+_MAX_APK_DOWNLOAD_BYTES = 512 * 1024 * 1024
+_MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
 # Open-source curated store catalog (fetched on-demand directly from F-Droid)
 STORE_CATALOG = [
@@ -206,27 +212,45 @@ def load_config() -> dict:
     return default
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def save_config(cfg: dict) -> None:
     home = get_afw_home()
-    (home / "config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-    # Write gps.txt read directly by src/win_host.c afw_host_get_location()
     lat = float(cfg.get("lat", 32.0853))
     lon = float(cfg.get("lon", 34.7818))
-    (home / "gps.txt").write_text(f"{lat:.6f},{lon:.6f},15.0,0.0,0.0\n", encoding="utf-8")
+    if not (math.isfinite(lat) and -90.0 <= lat <= 90.0):
+        raise ValueError(f"Latitude must be between -90 and 90 (got {lat})")
+    if not (math.isfinite(lon) and -180.0 <= lon <= 180.0):
+        raise ValueError(f"Longitude must be between -180 and 180 (got {lon})")
+    w = int(cfg.get("width", 420))
+    h = int(cfg.get("height", 740))
+    if w < 128 or w > 4096 or h < 128 or h > 4096:
+        raise ValueError(f"Window dimensions out of range: {w}x{h}")
+    clean_cfg = {"width": w, "height": h, "lat": lat, "lon": lon}
+    _atomic_write_text(home / "config.json", json.dumps(clean_cfg, indent=2, allow_nan=False))
+    # Write gps.txt read directly by src/win_host.c afw_host_get_location()
+    _atomic_write_text(home / "gps.txt", f"{lat:.6f},{lon:.6f},15.0,0.0,0.0\n")
 
 
 def load_registry() -> list:
     reg_path = get_afw_home() / "apps.json"
-    if reg_path.is_file():
-        try:
-            return json.loads(reg_path.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return []
+    with _REGISTRY_LOCK:
+        if reg_path.is_file():
+            try:
+                data = json.loads(reg_path.read_text(encoding="utf-8"))
+                return data if isinstance(data, list) else []
+            except Exception:
+                pass
+        return []
 
 
 def save_registry(apps: list) -> None:
-    (get_afw_home() / "apps.json").write_text(json.dumps(apps, indent=2), encoding="utf-8")
+    with _REGISTRY_LOCK:
+        _atomic_write_text(get_afw_home() / "apps.json", json.dumps(apps, indent=2, allow_nan=False))
 
 
 def sanitize_id(name: str) -> str:
@@ -245,21 +269,29 @@ def inspect_apk_basic(apk_path: Path) -> dict:
             has_apks = any(n.lower().endswith(".apk") for n in names)
             if has_manifest or has_apks:
                 info["valid"] = True
-            # Best-effort package name extraction from UTF-16LE string pool in AndroidManifest.xml
+            # Best-effort package name extraction from AXML string pool (bounded read to prevent zip bombs)
             if has_manifest:
-                raw = zf.read("AndroidManifest.xml")
+                with zf.open("AndroidManifest.xml") as mf:
+                    raw = mf.read(_MAX_MANIFEST_BYTES)
                 utf16_matches = re.findall(
-                    rb"(?:[a-z]\x00[a-z0-9_]\x00(?:\.\x00[a-z][a-z0-9_]*){1,4})",
+                    rb"(?:[a-z]\x00(?:[a-z0-9_]\x00)+(?:\.\x00[a-z]\x00(?:[a-z0-9_]\x00)*){1,6})",
                     raw,
                 )
+                found = None
                 for m in utf16_matches:
-                    try:
-                        cand = m.decode("utf-16le", errors="ignore")
+                    cand = m.decode("utf-16le", errors="ignore")
+                    if "." in cand and not cand.startswith("android.") and len(cand) >= 5:
+                        found = cand
+                        break
+                if not found:
+                    utf8_matches = re.findall(rb"[a-z][a-z0-9_]+(?:\.[a-z][a-z0-9_]*){1,6}", raw)
+                    for m in utf8_matches:
+                        cand = m.decode("ascii", errors="ignore")
                         if "." in cand and not cand.startswith("android.") and len(cand) >= 5:
-                            info["pkg"] = cand
+                            found = cand
                             break
-                    except Exception:
-                        pass
+                if found:
+                    info["pkg"] = found
     except Exception:
         pass
     return info
@@ -276,30 +308,54 @@ def install_local_apk(apk_src: str, display_name: str = None, pkg_hint: str = No
     pkg = pkg_hint or meta["pkg"]
     app_id = sanitize_id(pkg)
     name = display_name or meta["name"]
+    ext = src.suffix.lower()
+    if ext not in (".apk", ".apks", ".xapk"):
+        ext = ".apk"
     apps_dir = get_afw_home() / "apps" / app_id
     apps_dir.mkdir(parents=True, exist_ok=True)
-    dst = apps_dir / src.name
+    # Sanitize stored filename so shell metacharacters in source filenames are never persisted
+    dst = apps_dir / f"{app_id}{ext}"
     if src != dst:
-        shutil.copy2(src, dst)
+        tmp_dst = apps_dir / f".{app_id}.{os.getpid()}.tmp{ext}"
+        shutil.copy2(src, tmp_dst)
+        os.replace(tmp_dst, dst)
 
-    apps = [a for a in load_registry() if a.get("id") != app_id]
-    entry = {
-        "id": app_id,
-        "name": name,
-        "pkg": pkg,
-        "apk_path": str(dst),
-    }
-    apps.append(entry)
-    save_registry(apps)
+    with _REGISTRY_LOCK:
+        reg_path = get_afw_home() / "apps.json"
+        apps = []
+        if reg_path.is_file():
+            try:
+                loaded = json.loads(reg_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    apps = [a for a in loaded if a.get("id") != app_id]
+            except Exception:
+                apps = []
+        entry = {
+            "id": app_id,
+            "name": name,
+            "pkg": pkg,
+            "apk_path": str(dst),
+        }
+        apps.append(entry)
+        _atomic_write_text(reg_path, json.dumps(apps, indent=2, allow_nan=False))
     return entry
 
 
 def uninstall_app(app_id: str) -> bool:
-    apps = load_registry()
-    kept = [a for a in apps if a.get("id") != app_id]
-    if len(kept) == len(apps):
-        return False
-    save_registry(kept)
+    with _REGISTRY_LOCK:
+        reg_path = get_afw_home() / "apps.json"
+        apps = []
+        if reg_path.is_file():
+            try:
+                loaded = json.loads(reg_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    apps = loaded
+            except Exception:
+                apps = []
+        kept = [a for a in apps if a.get("id") != app_id]
+        if len(kept) == len(apps):
+            return False
+        _atomic_write_text(reg_path, json.dumps(kept, indent=2, allow_nan=False))
     app_dir = get_afw_home() / "apps" / sanitize_id(app_id)
     if app_dir.exists():
         shutil.rmtree(app_dir, ignore_errors=True)
@@ -314,10 +370,16 @@ def fetch_fdroid_apk_url(pkg: str) -> str:
     ver = data.get("suggestedVersionCode")
     if not ver:
         pkgs = data.get("packages") or []
-        if not pkgs:
+        if not pkgs or not isinstance(pkgs[0], dict):
             raise RuntimeError(f"No downloadable package found on F-Droid for {pkg}")
-        ver = pkgs[0]["versionCode"]
-    return f"https://f-droid.org/repo/{pkg}_{ver}.apk"
+        ver = pkgs[0].get("versionCode")
+    try:
+        ver_int = int(ver)
+        if ver_int <= 0:
+            raise ValueError("non-positive")
+    except (TypeError, ValueError):
+        raise RuntimeError(f"Invalid versionCode from F-Droid for {pkg}: {ver!r}")
+    return f"https://f-droid.org/repo/{pkg}_{ver_int}.apk"
 
 
 def install_from_store(item: dict, progress_cb=None) -> dict:
@@ -328,10 +390,18 @@ def install_from_store(item: dict, progress_cb=None) -> dict:
     if progress_cb:
         progress_cb(f"Downloading {pkg}...")
     with tempfile.TemporaryDirectory() as td:
-        tmp_apk = Path(td) / f"{pkg}.apk"
+        tmp_apk = Path(td) / f"{sanitize_id(pkg)}.apk"
         req = urllib.request.Request(url, headers={"User-Agent": "AndroidForWindows/0.5"})
+        total = 0
         with urllib.request.urlopen(req, timeout=120) as resp, open(tmp_apk, "wb") as out:
-            shutil.copyfileobj(resp, out)
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _MAX_APK_DOWNLOAD_BYTES:
+                    raise RuntimeError(f"Download exceeded maximum allowed APK size ({_MAX_APK_DOWNLOAD_BYTES} bytes)")
+                out.write(chunk)
         if progress_cb:
             progress_cb(f"Installing {item['name']}...")
         return install_local_apk(str(tmp_apk), display_name=item["name"], pkg_hint=pkg)
@@ -356,17 +426,30 @@ def register_apk_association() -> tuple:
     if os.name != "nt":
         return False, "File association is only supported on Windows."
     try:
+        import ctypes
         import winreg
         root = get_install_root()
-        run_bat = str(root / "run_apk.bat")
+        loader = root / "afw-loader.exe"
+        run_bat = root / "run_apk.bat"
+        if loader.is_file():
+            # Invoke afw-loader.exe directly so untrusted filenames never pass through cmd.exe
+            open_cmd = f'"{loader}" --apk "%1" --runtime-dir="{root}"'
+        elif run_bat.is_file():
+            open_cmd = f'"{run_bat}" "%1"'
+        else:
+            return False, f"Neither afw-loader.exe nor run_apk.bat found in {root}"
         prog_id = "AndroidForWindows.APK"
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{prog_id}") as k:
             winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "Android Package (Android for Windows)")
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{prog_id}\shell\open\command") as k:
-            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, f'"{run_bat}" "%1"')
+            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, open_cmd)
         for ext in (".apk", ".apks", ".xapk"):
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{ext}") as k:
                 winreg.SetValueEx(k, "", 0, winreg.REG_SZ, prog_id)
+        try:
+            ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)
+        except Exception:
+            pass
         return True, "Associated .apk, .apks, and .xapk with Android for Windows."
     except Exception as e:
         return False, str(e)
@@ -374,38 +457,63 @@ def register_apk_association() -> tuple:
 
 def run_self_test() -> int:
     """Automated headless self-test for CI verification."""
-    with tempfile.TemporaryDirectory() as td:
-        os.environ["AFW_HOME"] = td
-        # 1. Config & gps.txt write
-        cfg = load_config()
-        cfg["lat"] = 31.7683
-        cfg["lon"] = 35.2137
-        cfg["width"] = 480
-        cfg["height"] = 854
-        save_config(cfg)
-        gps_txt = (Path(td) / "gps.txt").read_text(encoding="utf-8").strip()
-        assert gps_txt.startswith("31.768300,35.213700,"), f"bad gps.txt: {gps_txt}"
+    prev_home = os.environ.get("AFW_HOME")
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            os.environ["AFW_HOME"] = td
+            # 1. Config & gps.txt write + NaN/range rejection
+            cfg = load_config()
+            cfg["lat"] = 31.7683
+            cfg["lon"] = 35.2137
+            cfg["width"] = 480
+            cfg["height"] = 854
+            save_config(cfg)
+            gps_txt = (Path(td) / "gps.txt").read_text(encoding="utf-8").strip()
+            assert gps_txt.startswith("31.768300,35.213700,"), f"bad gps.txt: {gps_txt}"
+            for bad_lat, bad_lon in ((99.0, 0.0), (0.0, -200.0), (float("nan"), 0.0), (float("inf"), 0.0)):
+                try:
+                    save_config({"width": 420, "height": 740, "lat": bad_lat, "lon": bad_lon})
+                    raise AssertionError(f"Expected ValueError for GPS ({bad_lat}, {bad_lon})")
+                except ValueError:
+                    pass
 
-        # 2. Build a minimal synthetic APK and install/list/uninstall it
-        fake_apk = Path(td) / "demo_test.apk"
-        with zipfile.ZipFile(fake_apk, "w") as zf:
-            zf.writestr("AndroidManifest.xml", b"dummy")
-            zf.writestr("classes.dex", b"dex\n035\x00")
-        entry = install_local_apk(str(fake_apk), display_name="Demo App", pkg_hint="com.example.demo")
-        assert entry["id"] == "com.example.demo"
-        assert Path(entry["apk_path"]).is_file()
-        assert len(load_registry()) == 1
+            # 2. Verify UTF-16LE package extraction without pkg_hint & metacharacter filename sanitization
+            fake_apk = Path(td) / "demo & calc.apk"
+            with zipfile.ZipFile(fake_apk, "w") as zf:
+                zf.writestr("AndroidManifest.xml", b"\x00\x00" + "com.example.demoapp".encode("utf-16le") + b"\x00\x00")
+                zf.writestr("classes.dex", b"dex\n035\x00")
+            entry = install_local_apk(str(fake_apk), display_name="Demo App")
+            assert entry["pkg"] == "com.example.demoapp", f"UTF-16LE pkg extraction failed: {entry}"
+            assert entry["id"] == "com.example.demoapp"
+            assert "&" not in Path(entry["apk_path"]).name
+            assert Path(entry["apk_path"]).is_file()
+            assert len(load_registry()) == 1
 
-        # 3. Verify store catalog includes Aurora Store, F-Droid, and navigation apps
-        ids = {i["id"] for i in STORE_CATALOG}
-        assert "aurora_store" in ids and "fdroid" in ids and "osmand" in ids and "opencalculator" in ids
+            # 3. Verify invalid non-APK file is rejected & path traversal ID is sanitized
+            bad_apk = Path(td) / "not_an_apk.apk"
+            bad_apk.write_bytes(b"not a zip")
+            try:
+                install_local_apk(str(bad_apk))
+                raise AssertionError("Expected ValueError for invalid APK")
+            except ValueError:
+                pass
+            assert sanitize_id("../../evil") == "evil"
 
-        # 4. Uninstall cleanly
-        assert uninstall_app("com.example.demo") is True
-        assert len(load_registry()) == 0
-        assert not (Path(td) / "apps" / "com.example.demo").exists()
+            # 4. Verify store catalog includes Aurora Store, F-Droid, and navigation apps
+            ids = {i["id"] for i in STORE_CATALOG}
+            assert "aurora_store" in ids and "fdroid" in ids and "osmand" in ids and "opencalculator" in ids
 
-    print("afw_manager self-test: PASS (config, gps.txt, install/list/uninstall, store catalog)")
+            # 5. Uninstall cleanly
+            assert uninstall_app("com.example.demoapp") is True
+            assert len(load_registry()) == 0
+            assert not (Path(td) / "apps" / "com.example.demoapp").exists()
+    finally:
+        if prev_home is None:
+            os.environ.pop("AFW_HOME", None)
+        else:
+            os.environ["AFW_HOME"] = prev_home
+
+    print("afw_manager self-test: PASS (config/GPS validation, UTF-16LE manifest, filename sanitization, install/list/uninstall, store catalog)")
     return 0
 
 
@@ -531,6 +639,25 @@ def run_gui() -> int:
     for item in STORE_CATALOG:
         store_tree.insert("", "end", iid=item["id"], text=item["name"], values=(item["category"], item["desc"]))
 
+    ui_queue: "queue.Queue" = queue.Queue()
+
+    def poll_ui_queue():
+        try:
+            while True:
+                kind, payload = ui_queue.get_nowait()
+                if kind == "status":
+                    status_var.set(payload)
+                elif kind == "refresh":
+                    refresh_apps()
+                elif kind == "error":
+                    messagebox.showerror("Store Download Failed", payload)
+        except queue.Empty:
+            pass
+        if root.winfo_exists():
+            root.after(100, poll_ui_queue)
+
+    root.after(100, poll_ui_queue)
+
     def on_store_install():
         sel = store_tree.selection()
         if not sel:
@@ -539,15 +666,21 @@ def run_gui() -> int:
         item = next((i for i in STORE_CATALOG if i["id"] == sel[0]), None)
         if not item:
             return
+        if item["id"] in _ACTIVE_DOWNLOADS:
+            status_var.set(f"{item['name']} is already downloading...")
+            return
+        _ACTIVE_DOWNLOADS.add(item["id"])
 
         def worker():
             try:
-                entry = install_from_store(item, progress_cb=lambda m: root.after(0, status_var.set, m))
-                root.after(0, refresh_apps)
-                root.after(0, status_var.set, f"Installed {entry['name']}! Switch to Installed Apps to launch.")
+                entry = install_from_store(item, progress_cb=lambda m: ui_queue.put(("status", m)))
+                ui_queue.put(("refresh", None))
+                ui_queue.put(("status", f"Installed {entry['name']}! Switch to Installed Apps to launch."))
             except Exception as e:
-                root.after(0, status_var.set, f"Download failed: {e}")
-                root.after(0, messagebox.showerror, "Store Download Failed", str(e))
+                ui_queue.put(("status", f"Download failed: {e}"))
+                ui_queue.put(("error", str(e)))
+            finally:
+                _ACTIVE_DOWNLOADS.discard(item["id"])
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -609,12 +742,15 @@ def run_gui() -> int:
             messagebox.showerror("Invalid Settings", str(e))
 
     def on_setup_runtime():
-        setup_bat = install_root / "setup_runtime.bat"
-        if setup_bat.is_file():
-            subprocess.Popen(["cmd", "/c", str(setup_bat)], cwd=str(install_root))
-            status_var.set("Launched setup_runtime.bat in a terminal window...")
+        fetch_py = install_root / "tools" / "fetch_bionic.py"
+        if fetch_py.is_file():
+            kwargs = {"cwd": str(install_root)}
+            if os.name == "nt" and hasattr(subprocess, "CREATE_NEW_CONSOLE"):
+                kwargs["creationflags"] = subprocess.CREATE_NEW_CONSOLE
+            subprocess.Popen([sys.executable, "-I", str(fetch_py), "runtime", "--art-full"], **kwargs)
+            status_var.set("Launched Android 14 runtime setup in a terminal window...")
         else:
-            messagebox.showinfo("Setup", "Run: python tools/fetch_bionic.py runtime --art-full")
+            messagebox.showinfo("Setup", "Run: python -I tools/fetch_bionic.py runtime --art-full")
 
     def on_associate():
         ok, msg = register_apk_association()
@@ -648,6 +784,9 @@ def run_gui() -> int:
 
 def main() -> int:
     args = sys.argv[1:]
+    if "-h" in args or "--help" in args:
+        print("Usage: afw_manager.py [--install <app.apk>] [--list] [--associate] [--self-test]")
+        return 0
     if "--self-test" in args:
         return run_self_test()
     if "--list" in args:
@@ -659,13 +798,20 @@ def main() -> int:
         if idx + 1 >= len(args):
             print("Usage: afw_manager.py --install <app.apk>", file=sys.stderr)
             return 2
-        entry = install_local_apk(args[idx + 1])
-        print(f"Installed: {entry['name']} ({entry['pkg']}) -> {entry['apk_path']}")
-        return 0
+        try:
+            entry = install_local_apk(args[idx + 1])
+            print(f"Installed: {entry['name']} ({entry['pkg']}) -> {entry['apk_path']}")
+            return 0
+        except Exception as e:
+            print(f"Install failed: {e}", file=sys.stderr)
+            return 1
     if "--associate" in args:
         ok, msg = register_apk_association()
         print(msg)
         return 0 if ok else 1
+    if args:
+        print(f"Unknown arguments: {' '.join(args)}", file=sys.stderr)
+        return 2
     return run_gui()
 
 

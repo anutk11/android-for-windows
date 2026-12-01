@@ -272,7 +272,8 @@ static jint JNICALL jni_audio_open(JNIEnv *, jclass, jint rate, jint ch, jint bi
 static jint JNICALL jni_audio_write(JNIEnv *env, jclass, jint handle, jbyteArray jbuf, jint off, jint len) {
     if (!jbuf || off < 0 || len <= 0) return 0;
     jsize alen = env->GetArrayLength(jbuf);
-    if (off + len > alen) len = alen - off;
+    if (off >= alen) return 0;
+    if (len > alen - off) len = alen - off;
     if (len <= 0) return 0;
     jbyte *ptr = env->GetByteArrayElements(jbuf, nullptr);
     if (!ptr) return -1;
@@ -343,7 +344,8 @@ static jint JNICALL jni_draw_text_ttf(JNIEnv *env, jclass, jintArray jfb, jint w
                                       jint cl, jint ct, jint cr, jint cb,
                                       jstring jtext, jfloat x, jfloat by, jfloat sz,
                                       jint argb, jboolean bold) {
-    if (!g_draw_text_ttf || !jfb || !jtext) return -1;
+    if (!g_draw_text_ttf || !jfb || !jtext || w <= 0 || h <= 0) return -1;
+    if (static_cast<int64_t>(w) * static_cast<int64_t>(h) > env->GetArrayLength(jfb)) return -1;
     const char *utf = env->GetStringUTFChars(jtext, nullptr);
     if (!utf) return -1;
     jint *fb = env->GetIntArrayElements(jfb, nullptr);
@@ -396,7 +398,8 @@ static jint JNICALL jni_audio_rec_open(JNIEnv *, jclass, jint rate, jint ch, jin
 static jint JNICALL jni_audio_rec_read(JNIEnv *env, jclass, jint handle, jbyteArray jbuf, jint off, jint len) {
     if (!g_audio_rec_read || !jbuf || off < 0 || len <= 0) return -1;
     jsize alen = env->GetArrayLength(jbuf);
-    if (off + len > alen) len = alen - off;
+    if (off >= alen) return 0;
+    if (len > alen - off) len = alen - off;
     if (len <= 0) return 0;
     jbyte *ptr = env->GetByteArrayElements(jbuf, nullptr);
     if (!ptr) return -1;
@@ -514,7 +517,7 @@ static void JNICALL jni_gles_uniform4f(JNIEnv *, jclass, jint loc, jfloat x, jfl
 static void JNICALL jni_gles_uniform_mat4fv(JNIEnv *env, jclass, jint loc, jint count, jboolean transp, jfloatArray jm, jint off) {
     if (!g_gles_uniform_mat4fv || !jm) return;
     jsize len = env->GetArrayLength(jm);
-    if (off < 0 || off + 16 > len) return;
+    if (off < 0 || len < 16 || off > len - 16) return;
     jfloat *ptr = env->GetFloatArrayElements(jm, nullptr);
     if (!ptr) return;
     g_gles_uniform_mat4fv(loc, count, transp ? 1 : 0, ptr + off);
@@ -530,6 +533,7 @@ static void JNICALL jni_gles_buffer_data_floats(JNIEnv *env, jclass, jint target
     if (!g_gles_buffer_data || !jdata || count <= 0) return;
     jsize len = env->GetArrayLength(jdata);
     if (count > len) count = len;
+    if (count > (64 * 1024 * 1024) / static_cast<int32_t>(sizeof(float))) return;
     jfloat *ptr = env->GetFloatArrayElements(jdata, nullptr);
     if (!ptr) return;
     g_gles_buffer_data(static_cast<uint32_t>(target), count * static_cast<int32_t>(sizeof(float)), ptr);
@@ -596,45 +600,46 @@ static uint64_t arm64_jni_dispatch(int32_t slot, const uint64_t *xargs, const do
         return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(s));
     } else if (slot == kGetStringUTFLength) {
         jstring s = reinterpret_cast<jstring>(static_cast<uintptr_t>(xargs[1]));
-        return static_cast<uint64_t>(env->GetStringUTFLength(s));
+        return s ? static_cast<uint64_t>(env->GetStringUTFLength(s)) : 0;
     } else if (slot == kGetStringUTFChars) {
         jstring s = reinterpret_cast<jstring>(static_cast<uintptr_t>(xargs[1]));
         jboolean *isCopy = reinterpret_cast<jboolean *>(static_cast<uintptr_t>(xargs[2]));
+        if (!s) return 0;
         const char *p = env->GetStringUTFChars(s, isCopy);
         return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p));
     } else if (slot == kReleaseStringUTFChars) {
         jstring s = reinterpret_cast<jstring>(static_cast<uintptr_t>(xargs[1]));
         const char *p = reinterpret_cast<const char *>(static_cast<uintptr_t>(xargs[2]));
-        env->ReleaseStringUTFChars(s, p);
+        if (s && p) env->ReleaseStringUTFChars(s, p);
         return 0;
     } else if (slot == kGetArrayLength) {
         jarray a = reinterpret_cast<jarray>(static_cast<uintptr_t>(xargs[1]));
-        return static_cast<uint64_t>(env->GetArrayLength(a));
+        return a ? static_cast<uint64_t>(env->GetArrayLength(a)) : 0;
     } else if (slot == kNewIntArray) {
         jintArray a = env->NewIntArray(static_cast<jsize>(xargs[1]));
         return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(a));
     } else if (slot == kGetShortArrayElements) {
         jshortArray a = reinterpret_cast<jshortArray>(static_cast<uintptr_t>(xargs[1]));
         jboolean *isCopy = reinterpret_cast<jboolean *>(static_cast<uintptr_t>(xargs[2]));
-        return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(env->GetShortArrayElements(a, isCopy)));
+        return a ? static_cast<uint64_t>(reinterpret_cast<uintptr_t>(env->GetShortArrayElements(a, isCopy))) : 0;
     } else if (slot == kGetIntArrayElements) {
         jintArray a = reinterpret_cast<jintArray>(static_cast<uintptr_t>(xargs[1]));
         jboolean *isCopy = reinterpret_cast<jboolean *>(static_cast<uintptr_t>(xargs[2]));
-        return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(env->GetIntArrayElements(a, isCopy)));
+        return a ? static_cast<uint64_t>(reinterpret_cast<uintptr_t>(env->GetIntArrayElements(a, isCopy))) : 0;
     } else if (slot == kReleaseShortArrayElems) {
         jshortArray a = reinterpret_cast<jshortArray>(static_cast<uintptr_t>(xargs[1]));
         jshort *elems = reinterpret_cast<jshort *>(static_cast<uintptr_t>(xargs[2]));
-        env->ReleaseShortArrayElements(a, elems, static_cast<jint>(xargs[3]));
+        if (a && elems) env->ReleaseShortArrayElements(a, elems, static_cast<jint>(xargs[3]));
         return 0;
     } else if (slot == kReleaseIntArrayElems) {
         jintArray a = reinterpret_cast<jintArray>(static_cast<uintptr_t>(xargs[1]));
         jint *elems = reinterpret_cast<jint *>(static_cast<uintptr_t>(xargs[2]));
-        env->ReleaseIntArrayElements(a, elems, static_cast<jint>(xargs[3]));
+        if (a && elems) env->ReleaseIntArrayElements(a, elems, static_cast<jint>(xargs[3]));
         return 0;
     } else if (slot == kSetIntArrayRegion) {
         jintArray a = reinterpret_cast<jintArray>(static_cast<uintptr_t>(xargs[1]));
         const jint *buf = reinterpret_cast<const jint *>(static_cast<uintptr_t>(xargs[4]));
-        env->SetIntArrayRegion(a, static_cast<jsize>(xargs[2]), static_cast<jsize>(xargs[3]), buf);
+        if (a && buf) env->SetIntArrayRegion(a, static_cast<jsize>(xargs[2]), static_cast<jsize>(xargs[3]), buf);
         return 0;
     }
     return 0;

@@ -46,13 +46,13 @@ public class AudioRecord {
     public int getBufferSizeInFrames() { return mBufferSize / Math.max(1, mChannels * (mBits / 8)); }
     public int getAudioSessionId() { return 1; }
 
-    public void startRecording() {
+    public synchronized void startRecording() {
         if (mState != STATE_INITIALIZED) return;
         if (mHandle < 0) mHandle = AfwHost.audioRecOpen(mSampleRate, mChannels, mBits);
         if (mHandle > 0) mRecordState = RECORDSTATE_RECORDING;
     }
 
-    public void stop() {
+    public synchronized void stop() {
         if (mHandle > 0) {
             AfwHost.audioRecClose(mHandle);
             mHandle = -1;
@@ -60,13 +60,16 @@ public class AudioRecord {
         mRecordState = RECORDSTATE_STOPPED;
     }
 
-    public void release() {
+    public synchronized void release() {
         stop();
         mState = STATE_UNINITIALIZED;
     }
 
-    public int read(byte[] audioData, int offsetInBytes, int sizeInBytes) {
-        if (audioData == null || offsetInBytes < 0 || sizeInBytes <= 0) return ERROR_BAD_VALUE;
+    public synchronized int read(byte[] audioData, int offsetInBytes, int sizeInBytes) {
+        if (audioData == null || offsetInBytes < 0 || sizeInBytes <= 0 ||
+            offsetInBytes > audioData.length || sizeInBytes > audioData.length - offsetInBytes) {
+            return ERROR_BAD_VALUE;
+        }
         if (mRecordState != RECORDSTATE_RECORDING || mHandle <= 0) return ERROR_INVALID_OPERATION;
         return AfwHost.audioRecRead(mHandle, audioData, offsetInBytes, sizeInBytes);
     }
@@ -75,13 +78,17 @@ public class AudioRecord {
         return read(audioData, offsetInBytes, sizeInBytes);
     }
 
-    public int read(short[] audioData, int offsetInShorts, int sizeInShorts) {
-        if (audioData == null || offsetInShorts < 0 || sizeInShorts <= 0) return ERROR_BAD_VALUE;
+    public synchronized int read(short[] audioData, int offsetInShorts, int sizeInShorts) {
+        if (audioData == null || offsetInShorts < 0 || sizeInShorts <= 0 ||
+            sizeInShorts > Integer.MAX_VALUE / 2 ||
+            offsetInShorts > audioData.length || sizeInShorts > audioData.length - offsetInShorts) {
+            return ERROR_BAD_VALUE;
+        }
         byte[] tmp = new byte[sizeInShorts * 2];
         int n = read(tmp, 0, tmp.length);
         if (n <= 0) return n;
         int ns = n / 2;
-        for (int i = 0; i < ns && offsetInShorts + i < audioData.length; i++) {
+        for (int i = 0; i < ns; i++) {
             int lo = tmp[i * 2] & 0xFF;
             int hi = tmp[i * 2 + 1];
             audioData[offsetInShorts + i] = (short) ((hi << 8) | lo);
@@ -93,10 +100,12 @@ public class AudioRecord {
         return read(audioData, offsetInShorts, sizeInShorts);
     }
 
-    public int read(ByteBuffer audioBuffer, int sizeInBytes) {
+    public synchronized int read(ByteBuffer audioBuffer, int sizeInBytes) {
         if (audioBuffer == null || sizeInBytes <= 0) return ERROR_BAD_VALUE;
-        byte[] tmp = new byte[sizeInBytes];
-        int n = read(tmp, 0, sizeInBytes);
+        int want = Math.min(sizeInBytes, audioBuffer.remaining());
+        if (want <= 0) return 0;
+        byte[] tmp = new byte[want];
+        int n = read(tmp, 0, want);
         if (n > 0) audioBuffer.put(tmp, 0, n);
         return n;
     }

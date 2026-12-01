@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 if not exist "runtime\libc.so" (
     echo Android 14 runtime not set up yet. Running setup_runtime.bat...
-    call "%~dp0setup_runtime.bat"
+    call "%~dp0setup_runtime.bat" --no-pause
     if errorlevel 1 exit /b 1
 )
 set "APK=%~1"
@@ -14,7 +14,9 @@ if not exist "%APK%" (
     pause
     exit /b 2
 )
-echo Launching %APK% on native Windows (Zero VM / real Android 14 ART)...
+setlocal EnableDelayedExpansion
+echo Launching !APK! on native Windows ^(Zero VM / real Android 14 ART^)...
+endlocal
 afw-loader.exe --apk "%APK%" --runtime-dir=. %2 %3 %4 %5 %6 %7 %8 %9
 set rc=%errorlevel%
 if not "%rc%"=="0" (

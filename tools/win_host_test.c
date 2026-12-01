@@ -136,6 +136,10 @@ int main(void) {
               afw_host_open_url("file:///etc/passwd") < 0);
         check("open_url rejects non-URL shell command",
               afw_host_open_url("cmd.exe /c calc") < 0);
+        check("open_url rejects empty authority https:////",
+              afw_host_open_url("https:////evil") < 0);
+        check("open_url rejects shell metachars",
+              afw_host_open_url("https://example.com/?a=1|calc") < 0);
     }
 
     printf("win_host_test: %d passed, %d failed\n", g_pass, g_fail);

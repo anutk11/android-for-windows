@@ -211,4 +211,8 @@ public class PackageManager {
     public List<ResolveInfo> queryIntentServices(Intent intent, ResolveInfoFlags flags) {
         return queryIntentServices(intent, (int) flags.getValue());
     }
+
+    private final PackageInstaller mPackageInstaller = new PackageInstaller();
+    public PackageInstaller getPackageInstaller() { return mPackageInstaller; }
+    public boolean canRequestPackageInstalls() { return true; }
 }

@@ -31,12 +31,25 @@ def resolve_url(url: str) -> str:
         return url
     pkg = url.split(":", 1)[1]
     api = f"https://f-droid.org/api/v1/packages/{pkg}"
-    with urllib.request.urlopen(api, timeout=20) as resp:
+    req = urllib.request.Request(api, headers={"User-Agent": "AndroidForWindows-CI/0.5"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
         info = json.loads(resp.read().decode("utf-8"))
     ver = info.get("suggestedVersionCode")
     if not ver and info.get("packages"):
-        ver = info["packages"][0]["versionCode"]
-    return f"https://f-droid.org/repo/{pkg}_{ver}.apk"
+        ver = info["packages"][0].get("versionCode")
+    try:
+        ver_int = int(ver)
+        if ver_int <= 0:
+            raise ValueError("non-positive")
+    except (TypeError, ValueError):
+        raise RuntimeError(f"Invalid F-Droid versionCode for {pkg}: {ver!r}")
+    return f"https://f-droid.org/repo/{pkg}_{ver_int}.apk"
+
+
+def download_with_timeout(url: str, dest: str, timeout: int = 60) -> None:
+    req = urllib.request.Request(url, headers={"User-Agent": "AndroidForWindows-CI/0.5"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp, open(dest, "wb") as out:
+        shutil.copyfileobj(resp, out)
 
 
 def main():
@@ -48,12 +61,10 @@ def main():
         for name, url in APPS:
             apk = os.path.join(work, f"{name}.apk")
             bmp = os.path.join(work, f"{name}.bmp")
-            data_dir = os.path.join(work, f"{name}_data")
-            shutil.rmtree(data_dir, ignore_errors=True)
             print(f"\n================ REAL APK: {name} ================", flush=True)
             try:
                 real_url = resolve_url(url)
-                urllib.request.urlretrieve(real_url, apk)
+                download_with_timeout(real_url, apk, timeout=60)
                 print(f"[probe] downloaded {os.path.getsize(apk)} bytes from {real_url}", flush=True)
             except Exception as e:
                 print(f"[probe] download failed: {e}", flush=True)

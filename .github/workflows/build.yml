@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # 1. Build a real Android library with Google's Android NDK
@@ -608,7 +608,7 @@ jobs:
               /Fe:out\afw-loader-test.exe /Foout\testobj\ ^
               src\main.c src\elf_loader.c src\bionic_shim.c src\platform.c src\tls_patch.c src\crash.c ^
               src\patch.c src\attest.c src\sha256.c src\syscall.c src\thread.c src\fd.c src\filemap.c src\funcs.c src\vma.c src\tls_layout.c src\tls_static.c src\loader_api.c src\callback_bridge.c src\exec.c src\win_host.c src\net.c src\gles_host.c src\arm64_emu.c out\Zydis.obj ^
-              /link dbghelp.lib user32.lib gdi32.lib comdlg32.lib winmm.lib ws2_32.lib ole32.lib windowscodecs.lib mfplat.lib mfreadwrite.lib mfuuid.lib /STACK:8388608,8388608
+              /link dbghelp.lib user32.lib gdi32.lib comdlg32.lib shell32.lib winmm.lib ws2_32.lib ole32.lib windowscodecs.lib mfplat.lib mfreadwrite.lib mfuuid.lib /STACK:8388608,8388608
           if errorlevel 1 exit /b 1
           out\afw-loader-test.exe out\libhello.so --finish-fail-late=tls:out\libtls_test.so
           if errorlevel 1 exit /b 1
@@ -828,7 +828,7 @@ jobs:
         shell: cmd
         run: |
           if not exist out\whobj mkdir out\whobj
-          clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Fe:out\win_host_test.exe /Foout\whobj\ tools\win_host_test.c src\win_host.c /link user32.lib gdi32.lib comdlg32.lib winmm.lib ole32.lib windowscodecs.lib mfplat.lib mfreadwrite.lib mfuuid.lib
+          clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Fe:out\win_host_test.exe /Foout\whobj\ tools\win_host_test.c src\win_host.c /link user32.lib gdi32.lib comdlg32.lib shell32.lib winmm.lib ole32.lib windowscodecs.lib mfplat.lib mfreadwrite.lib mfuuid.lib
           if errorlevel 1 exit /b 1
           out\win_host_test.exe
           if errorlevel 1 exit /b 1
@@ -847,7 +847,7 @@ jobs:
           if errorlevel 1 exit /b 1
           out\arm64_emu_test.exe
           if errorlevel 1 exit /b 1
-          python tools\afw_manager.py --self-test
+          python -I tools\afw_manager.py --self-test
       - name: "G4/G5/G6 Gate: turnkey --apk sample_music_app.apk (AXML, Multi-DEX, AppCompat, x86_64+ARM64 JNI, GLES2, Winsock2 HTTP, WIC PNG, MediaFoundation, Hebrew TTF, Clipboard, Binder, LiveData, GMS, SQLite, AudioTrack, BMP) (required)"
         timeout-minutes: 3
         shell: cmd
@@ -871,7 +871,7 @@ jobs:
           python -I tools\build_sample_apk.py verify-bmp out\sample_screen.bmp
           if errorlevel 1 exit /b 1
           exit /b 0
-      - name: "Real-World Open-Source F-Droid APKs Probe (10 popular everyday apps) (informational)"
+      - name: "Real-World Open-Source F-Droid APKs Probe (12 popular everyday apps) (informational)"
         continue-on-error: true
         timeout-minutes: 8
         shell: cmd
@@ -903,25 +903,25 @@ jobs:
         shell: cmd
         run: |
           if exist out\real_apks rmdir /s /q out\real_apks
-          mkdir pkg
-          mkdir pkg\tools
-          copy out\afw-loader.exe pkg\
-          copy out\afw_apk_launcher pkg\
-          copy out\afw-framework.jar pkg\
-          copy out\afw-compat.jar pkg\
-          copy out\sample_music_app.apk pkg\
-          copy tools\setup_runtime.bat pkg\
-          copy tools\run_apk.bat pkg\
-          copy tools\install_afw.bat pkg\
-          copy tools\uninstall_afw.bat pkg\
-          copy tools\fetch_bionic.py pkg\tools\
-          copy tools\ext4_get.py pkg\tools\
-          copy tools\afw_manager.py pkg\tools\
-          copy README.md pkg\
-          copy out\libhello.so pkg\
-          copy tools\run-test.bat pkg\
-          copy out\fsbase_probe.exe pkg\
-          copy tools\run-fsbase-probe.bat pkg\
+          mkdir pkg || exit /b 1
+          mkdir pkg\tools || exit /b 1
+          copy out\afw-loader.exe pkg\ || exit /b 1
+          copy out\afw_apk_launcher pkg\ || exit /b 1
+          copy out\afw-framework.jar pkg\ || exit /b 1
+          copy out\afw-compat.jar pkg\ || exit /b 1
+          copy out\sample_music_app.apk pkg\ || exit /b 1
+          copy tools\setup_runtime.bat pkg\ || exit /b 1
+          copy tools\run_apk.bat pkg\ || exit /b 1
+          copy tools\install_afw.bat pkg\ || exit /b 1
+          copy tools\uninstall_afw.bat pkg\ || exit /b 1
+          copy tools\fetch_bionic.py pkg\tools\ || exit /b 1
+          copy tools\ext4_get.py pkg\tools\ || exit /b 1
+          copy tools\afw_manager.py pkg\tools\ || exit /b 1
+          copy README.md pkg\ || exit /b 1
+          copy out\libhello.so pkg\ || exit /b 1
+          copy tools\run-test.bat pkg\ || exit /b 1
+          copy out\fsbase_probe.exe pkg\ || exit /b 1
+          copy tools\run-fsbase-probe.bat pkg\ || exit /b 1
       - uses: actions/upload-artifact@v4
         with:
           name: afw-windows
@@ -929,8 +929,10 @@ jobs:
 
   # 3. Publish a download link: Releases -> nightly
   release:
-    needs: windows
+    needs: [windows, linux-asan, bionic-probe]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -946,4 +948,4 @@ jobs:
           gh release create nightly android-for-windows-nightly.zip \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Nightly build (${GITHUB_SHA::7})" \
-            --notes "Unzip, run setup_runtime.bat once, then double-click run_apk.bat (or drag any .apk onto it)"
+            --notes "Unzip and run install_afw.bat for one-click Windows installation, .apk file association, and the Android for Windows App Manager & Open App Store."
