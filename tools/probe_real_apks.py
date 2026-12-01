@@ -10,11 +10,16 @@ import sys
 import urllib.request
 
 APPS = [
-    ("vanilla_music", "https://f-droid.org/repo/ch.blinkenlights.android.vanilla_13200.apk"),
-    ("game_2048",     "https://f-droid.org/repo/org.secuso.privacyfriendly2048_100.apk"),
-    ("fossify_notes", "https://f-droid.org/repo/org.fossify.notes_13.apk"),
-    ("fossify_music", "https://f-droid.org/repo/org.fossify.musicplayer_19.apk"),
-    ("markor",        "https://f-droid.org/repo/net.gsantner.markor_164.apk"),
+    ("vanilla_music",      "https://f-droid.org/repo/ch.blinkenlights.android.vanilla_13200.apk"),
+    ("game_2048",          "https://f-droid.org/repo/org.secuso.privacyfriendly2048_100.apk"),
+    ("fossify_notes",      "https://f-droid.org/repo/org.fossify.notes_13.apk"),
+    ("fossify_music",      "https://f-droid.org/repo/org.fossify.musicplayer_19.apk"),
+    ("markor",             "https://f-droid.org/repo/net.gsantner.markor_164.apk"),
+    ("opencalculator",     "https://f-droid.org/repo/com.darkempire78.opencalculator_53.apk"),
+    ("fossify_clock",      "https://f-droid.org/repo/org.fossify.clock_10.apk"),
+    ("fossify_filemanager","https://f-droid.org/repo/org.fossify.filemanager_17.apk"),
+    ("mupdf_viewer",       "https://f-droid.org/repo/com.artifex.mupdf.viewer.app_270.apk"),
+    ("antennapod",         "https://f-droid.org/repo/de.danoeh.antennapod_3130095.apk"),
 ]
 
 

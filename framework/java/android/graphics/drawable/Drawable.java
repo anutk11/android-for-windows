@@ -17,6 +17,9 @@ import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserException;
 
 public abstract class Drawable {
+    public static final BlendMode DEFAULT_BLEND_MODE = BlendMode.SRC_IN;
+    public static final PorterDuff.Mode DEFAULT_TINT_MODE = PorterDuff.Mode.SRC_IN;
+
     public interface Callback {
         void invalidateDrawable(Drawable who);
         void scheduleDrawable(Drawable who, Runnable what, long when);
@@ -113,6 +116,7 @@ public abstract class Drawable {
     public void setHotspotBounds(int left, int top, int right, int bottom) {}
     public void getHotspotBounds(Rect outRect) { if (outRect != null) outRect.set(mBounds); }
 
+    public boolean isProjected() { return false; }
     public boolean isStateful() { return false; }
     public boolean hasFocusStateSpecified() { return false; }
     public boolean setState(int[] stateSet) {

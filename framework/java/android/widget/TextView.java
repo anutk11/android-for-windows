@@ -152,6 +152,10 @@ public class TextView extends View {
         String s = mText.toString();
         return s.isEmpty() ? 0 : s.split("\n", -1).length;
     }
+    @Override
+    public int getBaseline() {
+        return (int) Math.ceil(mPadTop - mPaint.ascent());
+    }
 
     public void setAllCaps(boolean allCaps) { mAllCaps = allCaps; }
     public boolean isAllCaps() { return mAllCaps; }

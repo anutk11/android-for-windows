@@ -410,7 +410,8 @@ public class View implements Drawable.Callback {
     }
     public void setForeground(Drawable foreground) { mForeground = foreground; }
     public Drawable getForeground() { return mForeground; }
-    @Override public void invalidateDrawable(Drawable drawable) { invalidate(); }
+    public int getBaseline() { return -1; }
+    @Override public void invalidateDrawable(Drawable drawable) {}
     @Override public void scheduleDrawable(Drawable who, Runnable what, long when) { post(what); }
     @Override public void unscheduleDrawable(Drawable who, Runnable what) { removeCallbacks(what); }
 
