@@ -393,7 +393,7 @@ public class Resources {
                 }
             } catch (Throwable ignored) {}
         }
-        return 0xFF333333;
+        return 0xFFE0E0E0;
     }
 
     public int getColor(int id, Theme theme) {

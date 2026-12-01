@@ -48,6 +48,10 @@ public class Activity extends ContextThemeWrapper
     public final void attachAfw(Application app, Intent intent) {
         mApplication = app;
         mIntent = intent;
+        com.afw.AfwAxml.ManifestInfo mi = com.afw.AfwLauncher.getManifest();
+        if (mi != null && mi.appLabel != null && !mi.appLabel.isEmpty()) {
+            mTitle = mi.appLabel;
+        }
         mWindow = new Window(this);
         mWindow.setCallback(this);
         attachBaseContext(app);
@@ -184,7 +188,9 @@ public class Activity extends ContextThemeWrapper
     public boolean requestWindowFeature(int featureId) { return mWindow.requestFeature(featureId); }
 
     protected void onCreate(Bundle savedInstanceState) {}
-    protected void onPostCreate(Bundle savedInstanceState) {}
+    protected void onPostCreate(Bundle savedInstanceState) {
+        onTitleChanged(mTitle, 0);
+    }
     protected void onRestart() {}
     protected void onStart() {}
     protected void onResume() {}
