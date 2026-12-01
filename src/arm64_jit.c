@@ -1,0 +1,938 @@
+/*
+ * arm64_jit.c - Lightweight, low-RAM, W^X-enforced ARM64 (AArch64 / arm64-v8a)
+ * to x86_64 Dynamic Binary Translator (JIT) for Android-for-Windows.
+ *
+ * Design:
+ * - Fixed 2 MB code cache allocated via afw_mem_alloc() (platform.h, Rule 8).
+ * - Strict W^X discipline: RW while emitting, RX + icache flush before execution,
+ *   protected by afw_libs_rdlock / afw_libs_wrlock (zero concurrent W+X).
+ * - Translates hot AArch64 basic blocks & tight self-loops directly to native
+ *   x86_64 + SSE2 instructions operating on afw_arm64_cpu (SysV rdi -> rbp).
+ * - Any instruction outside the JIT fast-path cleanly exits to the full ARMv8-A
+ *   interpreter in src/arm64_emu.c, which executes that instruction and resumes.
+ */
+#include "arm64_jit.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#define JIT_SLAB_SIZE      (2u * 1024u * 1024u) /* 2 MB fixed low-RAM code cache */
+#define JIT_HASH_BUCKETS   2048u                /* power-of-2 direct-mapped table */
+#define JIT_MAX_BLOCK_INSN 64
+#define JIT_MAX_BLOCK_BYTES 8192u
+#define JIT_LOOP_BUDGET    4096u
+
+/* Struct offsets inside afw_arm64_cpu */
+#define OFF_X(r)   ((int32_t)(offsetof(afw_arm64_cpu, x) + (size_t)(r) * 8u))
+#define OFF_SP     ((int32_t)offsetof(afw_arm64_cpu, sp))
+#define OFF_PC     ((int32_t)offsetof(afw_arm64_cpu, pc))
+#define OFF_N      ((int32_t)offsetof(afw_arm64_cpu, N))
+#define OFF_Z      ((int32_t)offsetof(afw_arm64_cpu, Z))
+#define OFF_C      ((int32_t)offsetof(afw_arm64_cpu, C))
+#define OFF_V      ((int32_t)offsetof(afw_arm64_cpu, V))
+#define OFF_VREG(r) ((int32_t)(offsetof(afw_arm64_cpu, v) + (size_t)(r) * 16u))
+
+typedef struct {
+    uint64_t guest_pc;
+    afw_arm64_jit_block_fn fn;
+} jit_slot;
+
+static uint8_t  *g_slab = NULL;
+static uint32_t  g_slab_used = 0;
+static jit_slot  g_cache[JIT_HASH_BUCKETS];
+static int32_t   g_jit_enabled = 1;
+static afw_arm64_jit_stats g_stats;
+
+/* Sentinel addresses (must match arm64_emu.c) */
+#define ARM64_SENTINEL_MIN 0xFFFF000000000000ULL
+
+static uint32_t pc_hash(uint64_t pc) {
+    uint64_t h = (pc >> 2) * 0x9E3779B97F4A7C15ULL;
+    return (uint32_t)((h >> 32) & (JIT_HASH_BUCKETS - 1u));
+}
+
+static int64_t jit_sext(uint64_t val, int bits) {
+    uint64_t sh = (uint64_t)(64 - bits);
+    return (int64_t)(val << sh) >> sh;
+}
+
+/* ========================================================================= */
+/* Minimal x86_64 + SSE2 Machine-Code Emitter                                */
+/* ========================================================================= */
+
+typedef struct {
+    uint8_t *base;
+    uint32_t pos;
+    uint32_t cap;
+    int      oom;
+} x64_buf;
+
+static void e8(x64_buf *b, uint8_t v) {
+    if (b->pos + 1u > b->cap) { b->oom = 1; return; }
+    b->base[b->pos++] = v;
+}
+static void e32(x64_buf *b, uint32_t v) {
+    if (b->pos + 4u > b->cap) { b->oom = 1; return; }
+    memcpy(b->base + b->pos, &v, 4);
+    b->pos += 4u;
+}
+static void e64(x64_buf *b, uint64_t v) {
+    if (b->pos + 8u > b->cap) { b->oom = 1; return; }
+    memcpy(b->base + b->pos, &v, 8);
+    b->pos += 8u;
+}
+
+/* x86_64 register indices: 0=rax, 1=rcx, 2=rdx, 8=r8, 9=r9, 10=r10, 11=r11 */
+static void e_mov_r64_imm64(x64_buf *b, int reg, uint64_t imm) {
+    if (imm == 0) {
+        if (reg >= 8) e8(b, 0x45);
+        e8(b, 0x31);
+        e8(b, (uint8_t)(0xC0 | ((reg & 7) << 3) | (reg & 7)));
+        return;
+    }
+    if (imm <= 0xFFFFFFFFULL) {
+        if (reg >= 8) e8(b, 0x41);
+        e8(b, (uint8_t)(0xB8 + (reg & 7)));
+        e32(b, (uint32_t)imm);
+        return;
+    }
+    e8(b, reg >= 8 ? 0x49 : 0x48);
+    e8(b, (uint8_t)(0xB8 + (reg & 7)));
+    e64(b, imm);
+}
+
+static void e_load_m64(x64_buf *b, int reg, int32_t disp) {
+    e8(b, reg >= 8 ? 0x4C : 0x48);
+    e8(b, 0x8B);
+    e8(b, (uint8_t)(0x85 | ((reg & 7) << 3)));
+    e32(b, (uint32_t)disp);
+}
+
+static void e_load_m32(x64_buf *b, int reg, int32_t disp) {
+    if (reg >= 8) e8(b, 0x44);
+    e8(b, 0x8B);
+    e8(b, (uint8_t)(0x85 | ((reg & 7) << 3)));
+    e32(b, (uint32_t)disp);
+}
+
+static void e_store_m64(x64_buf *b, int32_t disp, int reg) {
+    e8(b, reg >= 8 ? 0x4C : 0x48);
+    e8(b, 0x89);
+    e8(b, (uint8_t)(0x85 | ((reg & 7) << 3)));
+    e32(b, (uint32_t)disp);
+}
+
+static void e_store_m32(x64_buf *b, int32_t disp, int reg) {
+    if (reg >= 8) e8(b, 0x44);
+    e8(b, 0x89);
+    e8(b, (uint8_t)(0x85 | ((reg & 7) << 3)));
+    e32(b, (uint32_t)disp);
+}
+
+/* Load guest register (31 = XZR or SP) into host scratch register `hreg`. */
+static void e_load_guest(x64_buf *b, int hreg, int greg, int sf, int is_sp) {
+    if (greg == 31 && !is_sp) {
+        e_mov_r64_imm64(b, hreg, 0);
+        return;
+    }
+    int32_t off = (greg == 31) ? OFF_SP : OFF_X(greg);
+    if (sf) e_load_m64(b, hreg, off);
+    else    e_load_m32(b, hreg, off);
+}
+
+/* Store host register `hreg` into guest register (31 = discard or SP). */
+static void e_store_guest(x64_buf *b, int greg, int hreg, int sf, int is_sp) {
+    if (greg == 31 && !is_sp) return;
+    int32_t off = (greg == 31) ? OFF_SP : OFF_X(greg);
+    if (!sf) {
+        /* Zero-extend 32-bit result to 64-bit guest register: mov hreg32, hreg32 */
+        if (hreg >= 8) e8(b, 0x45);
+        e8(b, 0x89);
+        e8(b, (uint8_t)(0xC0 | ((hreg & 7) << 3) | (hreg & 7)));
+    }
+    e_store_m64(b, off, hreg);
+}
+
+/* Emit shift on host register `reg` (only rax/rcx/rdx/r8/r9) by constant `amt`. */
+static void e_shift_imm(x64_buf *b, int reg, int stype, int amt, int sf) {
+    int mask = sf ? 63 : 31;
+    amt &= mask;
+    if (amt == 0) {
+        if (!sf) {
+            if (reg >= 8) e8(b, 0x45);
+            e8(b, 0x89);
+            e8(b, (uint8_t)(0xC0 | ((reg & 7) << 3) | (reg & 7)));
+        }
+        return;
+    }
+    uint8_t ext = (stype == 0) ? 4 : (stype == 1) ? 5 : (stype == 2) ? 7 : 1; /* shl/shr/sar/ror */
+    uint8_t rex = (sf ? 0x48 : 0x40) | (reg >= 8 ? 1 : 0);
+    if (rex != 0x40) e8(b, rex);
+    e8(b, 0xC1);
+    e8(b, (uint8_t)(0xC0 | (ext << 3) | (reg & 7)));
+    e8(b, (uint8_t)amt);
+}
+
+/* Emit N, Z, C, V capture into cpu->N/Z/C/V immediately after x86 add/sub.
+ * Uses edx as scratch; preserves rax and EFLAGS across all 4 setcc stores. */
+static void e_capture_addsub_flags(x64_buf *b, int is_sub) {
+    /* sets dl; movzx edx, dl; mov [rbp+OFF_N], edx */
+    e8(b, 0x0F); e8(b, 0x98); e8(b, 0xC2);
+    e8(b, 0x0F); e8(b, 0xB6); e8(b, 0xD2);
+    e_store_m32(b, OFF_N, 2);
+    /* sete dl -> OFF_Z */
+    e8(b, 0x0F); e8(b, 0x94); e8(b, 0xC2);
+    e8(b, 0x0F); e8(b, 0xB6); e8(b, 0xD2);
+    e_store_m32(b, OFF_Z, 2);
+    /* ARM64 C: setc for ADD, setnc (!borrow) for SUB -> OFF_C */
+    e8(b, 0x0F); e8(b, is_sub ? 0x93 : 0x92); e8(b, 0xC2);
+    e8(b, 0x0F); e8(b, 0xB6); e8(b, 0xD2);
+    e_store_m32(b, OFF_C, 2);
+    /* seto dl -> OFF_V */
+    e8(b, 0x0F); e8(b, 0x90); e8(b, 0xC2);
+    e8(b, 0x0F); e8(b, 0xB6); e8(b, 0xD2);
+    e_store_m32(b, OFF_V, 2);
+}
+
+/* Emit N, Z, C=0, V=0 capture immediately after x86 logical ANDS/TST. */
+static void e_capture_logic_flags(x64_buf *b) {
+    e8(b, 0x0F); e8(b, 0x98); e8(b, 0xC2); /* sets dl */
+    e8(b, 0x0F); e8(b, 0xB6); e8(b, 0xD2);
+    e_store_m32(b, OFF_N, 2);
+    e8(b, 0x0F); e8(b, 0x94); e8(b, 0xC2); /* sete dl */
+    e8(b, 0x0F); e8(b, 0xB6); e8(b, 0xD2);
+    e_store_m32(b, OFF_Z, 2);
+    e_mov_r64_imm64(b, 2, 0);
+    e_store_m32(b, OFF_C, 2);
+    e_store_m32(b, OFF_V, 2);
+}
+
+/* Evaluate AArch64 condition code `cond` (0..15) into eax (0 or 1). Clobbers edx. */
+static void e_eval_cond(x64_buf *b, int cond) {
+    switch (cond >> 1) {
+    case 0: e_load_m32(b, 0, OFF_Z); break;
+    case 1: e_load_m32(b, 0, OFF_C); break;
+    case 2: e_load_m32(b, 0, OFF_N); break;
+    case 3: e_load_m32(b, 0, OFF_V); break;
+    case 4: /* C && !Z */
+        e_load_m32(b, 0, OFF_C);
+        e_load_m32(b, 2, OFF_Z);
+        e8(b, 0x83); e8(b, 0xF2); e8(b, 0x01); /* xor edx, 1 */
+        e8(b, 0x21); e8(b, 0xD0);             /* and eax, edx */
+        break;
+    case 5: /* N == V */
+        e_load_m32(b, 0, OFF_N);
+        e_load_m32(b, 2, OFF_V);
+        e8(b, 0x31); e8(b, 0xD0);             /* xor eax, edx */
+        e8(b, 0x83); e8(b, 0xF0); e8(b, 0x01); /* xor eax, 1 */
+        break;
+    case 6: /* (N == V) && !Z */
+        e_load_m32(b, 0, OFF_N);
+        e_load_m32(b, 2, OFF_V);
+        e8(b, 0x31); e8(b, 0xD0);             /* xor eax, edx */
+        e_load_m32(b, 2, OFF_Z);
+        e8(b, 0x09); e8(b, 0xD0);             /* or eax, edx */
+        e8(b, 0x83); e8(b, 0xF0); e8(b, 0x01); /* xor eax, 1 */
+        break;
+    default:
+        e_mov_r64_imm64(b, 0, 1);
+        break;
+    }
+    if ((cond & 1) && cond != 15) {
+        e8(b, 0x83); e8(b, 0xF0); e8(b, 0x01); /* xor eax, 1 */
+    }
+}
+
+/* Epilogue: store constant next_pc into cpu->pc, return r10d in eax, pop rbp, ret. */
+static void e_exit_const(x64_buf *b, uint64_t next_pc) {
+    e_mov_r64_imm64(b, 0, next_pc);
+    e_store_m64(b, OFF_PC, 0);
+    e8(b, 0x44); e8(b, 0x89); e8(b, 0xD0); /* mov eax, r10d */
+    e8(b, 0x5D);                           /* pop rbp */
+    e8(b, 0xC3);                           /* ret */
+}
+
+/* Epilogue: store rax (dynamic next_pc) into cpu->pc, return r10d in eax. */
+static void e_exit_rax(x64_buf *b) {
+    e_store_m64(b, OFF_PC, 0);
+    e8(b, 0x44); e8(b, 0x89); e8(b, 0xD0); /* mov eax, r10d */
+    e8(b, 0x5D);                           /* pop rbp */
+    e8(b, 0xC3);                           /* ret */
+}
+
+/* Emit bounded back-edge jump to host offset `target_off` when guest branch loops inside block. */
+static void e_emit_backedge(x64_buf *b, uint32_t target_off, uint64_t target_pc) {
+    uint32_t jz_patch;
+    int32_t rel;
+    /* dec r11d; jz budget_exhausted */
+    e8(b, 0x41); e8(b, 0xFF); e8(b, 0xCB);
+    e8(b, 0x0F); e8(b, 0x84);
+    jz_patch = b->pos;
+    e32(b, 0);
+    /* jmp target_off */
+    e8(b, 0xE9);
+    rel = (int32_t)target_off - (int32_t)(b->pos + 4u);
+    e32(b, (uint32_t)rel);
+    /* budget_exhausted: exit cleanly with cpu->pc = target_pc */
+    {
+        int32_t jz_rel = (int32_t)b->pos - (int32_t)(jz_patch + 4u);
+        if (!b->oom) memcpy(b->base + jz_patch, &jz_rel, 4);
+    }
+    e_exit_const(b, target_pc);
+}
+
+/* Emit SSE2 scalar FP load/store from [rbp + OFF_VREG(vreg)] into xmm0 or xmm1. */
+static void e_load_xmm(x64_buf *b, int xmm, int vreg, int is_double) {
+    e8(b, is_double ? 0xF2 : 0xF3);
+    e8(b, 0x0F); e8(b, 0x10);
+    e8(b, (uint8_t)(0x85 | ((xmm & 7) << 3)));
+    e32(b, (uint32_t)OFF_VREG(vreg));
+}
+static void e_store_xmm(x64_buf *b, int vreg, int xmm, int is_double) {
+    /* AArch64 requires scalar Sd writes to zero bits [127:32] and Dd writes to zero [127:64]. */
+    e_mov_r64_imm64(b, 2, 0);
+    e_store_m64(b, OFF_VREG(vreg) + 8, 2);
+    if (!is_double) e_store_m64(b, OFF_VREG(vreg), 2);
+    e8(b, is_double ? 0xF2 : 0xF3);
+    e8(b, 0x0F); e8(b, 0x11);
+    e8(b, (uint8_t)(0x85 | ((xmm & 7) << 3)));
+    e32(b, (uint32_t)OFF_VREG(vreg));
+}
+
+/* ========================================================================= */
+/* AArch64 Basic-Block Translator                                            */
+/* ========================================================================= */
+
+/* Return codes for single-instruction translation */
+#define TR_OK       1   /* translated, continue block */
+#define TR_TERM     2   /* translated block terminator (already emitted exit/backedge) */
+#define TR_FALLBACK 0   /* unsupported by JIT fast-path; stop before this insn */
+
+static int translate_insn(x64_buf *b, uint64_t pc, uint32_t insn,
+                          uint64_t block_start_pc, const uint32_t *insn_host_off, int k) {
+    /* Helper lambda-like macro: count this executed guest instruction (inc r10d) */
+#define EMIT_INC_STEP() do { e8(b, 0x41); e8(b, 0xFF); e8(b, 0xC2); } while (0)
+
+    /* 1. Unconditional branch B / BL */
+    if ((insn & 0x7C000000u) == 0x14000000u) {
+        int is_bl = (int)(insn >> 31);
+        int64_t off = jit_sext(insn & 0x03FFFFFFu, 26) * 4;
+        uint64_t tgt = (uint64_t)((int64_t)pc + off);
+        EMIT_INC_STEP();
+        if (is_bl) {
+            e_mov_r64_imm64(b, 0, pc + 4);
+            e_store_m64(b, OFF_X(30), 0);
+            e_exit_const(b, tgt);
+            return TR_TERM;
+        }
+        /* Direct tight-loop back-edge inside this translated block */
+        if (tgt >= block_start_pc && tgt <= pc && ((tgt - block_start_pc) & 3ULL) == 0) {
+            int tidx = (int)((tgt - block_start_pc) / 4ULL);
+            if (tidx >= 0 && tidx <= k) {
+                e_emit_backedge(b, insn_host_off[tidx], tgt);
+                return TR_TERM;
+            }
+        }
+        e_exit_const(b, tgt);
+        return TR_TERM;
+    }
+
+    /* 2. B.cond */
+    if ((insn & 0xFF000010u) == 0x54000000u) {
+        int cond = (int)(insn & 0xFu);
+        int64_t off = jit_sext((insn >> 5) & 0x7FFFFu, 19) * 4;
+        uint64_t tgt = (uint64_t)((int64_t)pc + off);
+        uint32_t skip_patch;
+        EMIT_INC_STEP();
+        e_eval_cond(b, cond);
+        /* test eax, eax; jz not_taken */
+        e8(b, 0x85); e8(b, 0xC0);
+        e8(b, 0x0F); e8(b, 0x84);
+        skip_patch = b->pos;
+        e32(b, 0);
+        if (tgt >= block_start_pc && tgt <= pc && ((tgt - block_start_pc) & 3ULL) == 0) {
+            int tidx = (int)((tgt - block_start_pc) / 4ULL);
+            if (tidx >= 0 && tidx <= k) {
+                e_emit_backedge(b, insn_host_off[tidx], tgt);
+            } else {
+                e_exit_const(b, tgt);
+            }
+        } else {
+            e_exit_const(b, tgt);
+        }
+        {
+            int32_t rel = (int32_t)b->pos - (int32_t)(skip_patch + 4u);
+            if (!b->oom) memcpy(b->base + skip_patch, &rel, 4);
+        }
+        /* Fallthrough continues inside block (enables tight loops with conditional exit!) */
+        return TR_OK;
+    }
+
+    /* 3. CBZ / CBNZ */
+    if ((insn & 0x7E000000u) == 0x34000000u) {
+        int sf = (int)(insn >> 31);
+        int nz = (int)((insn >> 24) & 1u);
+        int rt = (int)(insn & 31u);
+        int64_t off = jit_sext((insn >> 5) & 0x7FFFFu, 19) * 4;
+        uint64_t tgt = (uint64_t)((int64_t)pc + off);
+        uint32_t skip_patch;
+        EMIT_INC_STEP();
+        e_load_guest(b, 0, rt, sf, 0);
+        /* test rax, rax (or eax, eax) */
+        if (sf) e8(b, 0x48);
+        e8(b, 0x85); e8(b, 0xC0);
+        /* Skip taken path if condition fails: for CBZ skip if NZ (0x85), for CBNZ skip if Z (0x84) */
+        e8(b, 0x0F); e8(b, nz ? 0x84 : 0x85);
+        skip_patch = b->pos;
+        e32(b, 0);
+        if (tgt >= block_start_pc && tgt <= pc && ((tgt - block_start_pc) & 3ULL) == 0) {
+            int tidx = (int)((tgt - block_start_pc) / 4ULL);
+            if (tidx >= 0 && tidx <= k) {
+                e_emit_backedge(b, insn_host_off[tidx], tgt);
+            } else {
+                e_exit_const(b, tgt);
+            }
+        } else {
+            e_exit_const(b, tgt);
+        }
+        {
+            int32_t rel = (int32_t)b->pos - (int32_t)(skip_patch + 4u);
+            if (!b->oom) memcpy(b->base + skip_patch, &rel, 4);
+        }
+        return TR_OK;
+    }
+
+    /* 4. BR / BLR / RET */
+    if ((insn & 0xFF9FFC1Fu) == 0xD61F0000u) {
+        int op = (int)((insn >> 21) & 3u);
+        int rn = (int)((insn >> 5) & 31u);
+        if (op <= 2) {
+            EMIT_INC_STEP();
+            e_load_guest(b, 0, rn, 1, 0);
+            if (op == 1) { /* BLR: save x30 = pc + 4 after reading rn (in case rn == x30) */
+                e_mov_r64_imm64(b, 1, pc + 4);
+                e_store_m64(b, OFF_X(30), 1);
+            }
+            e_exit_rax(b);
+            return TR_TERM;
+        }
+    }
+
+    /* 5. ADR / ADRP (compile-time folded!) */
+    if ((insn & 0x1F000000u) == 0x10000000u) {
+        int is_adrp = (int)(insn >> 31);
+        int rd = (int)(insn & 31u);
+        int64_t imm = jit_sext((((insn >> 5) & 0x7FFFFu) << 2) | ((insn >> 29) & 3u), 21);
+        uint64_t base = is_adrp ? (pc & ~0xFFFULL) : pc;
+        uint64_t val = base + (is_adrp ? ((uint64_t)imm << 12) : (uint64_t)imm);
+        EMIT_INC_STEP();
+        if (rd != 31) {
+            e_mov_r64_imm64(b, 0, val);
+            e_store_m64(b, OFF_X(rd), 0);
+        }
+        return TR_OK;
+    }
+
+    /* 6. ADD / ADDS / SUB / SUBS (immediate) */
+    if ((insn & 0x1F800000u) == 0x11000000u) {
+        int sf = (int)(insn >> 31), sub = (int)((insn >> 30) & 1u), setf = (int)((insn >> 29) & 1u);
+        int sh = (int)((insn >> 22) & 1u);
+        uint32_t imm = ((insn >> 10) & 0xFFFu) << (sh ? 12 : 0);
+        int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+        EMIT_INC_STEP();
+        e_load_guest(b, 0, rn, sf, 1);
+        e_mov_r64_imm64(b, 1, imm);
+        if (sf) e8(b, 0x48);
+        e8(b, sub ? 0x29 : 0x01); /* sub/add rax, rcx (or eax, ecx) */
+        e8(b, 0xC8);
+        if (setf) e_capture_addsub_flags(b, sub);
+        e_store_guest(b, rd, 0, sf, !setf);
+        return TR_OK;
+    }
+
+    /* 7. MOVN / MOVZ / MOVK */
+    if ((insn & 0x1F800000u) == 0x12800000u) {
+        int sf = (int)(insn >> 31), opc = (int)((insn >> 29) & 3u);
+        int hw = (int)((insn >> 21) & 3u), rd = (int)(insn & 31u);
+        if ((sf || hw < 2) && (opc == 0 || opc == 2 || opc == 3)) {
+            uint64_t imm16 = (insn >> 5) & 0xFFFFu;
+            uint64_t shifted = imm16 << (hw * 16);
+            EMIT_INC_STEP();
+            if (rd != 31) {
+                if (opc == 2) {
+                    e_mov_r64_imm64(b, 0, sf ? shifted : (shifted & 0xFFFFFFFFULL));
+                    e_store_m64(b, OFF_X(rd), 0);
+                } else if (opc == 0) {
+                    uint64_t v = ~shifted;
+                    e_mov_r64_imm64(b, 0, sf ? v : (v & 0xFFFFFFFFULL));
+                    e_store_m64(b, OFF_X(rd), 0);
+                } else {
+                    uint64_t clr = ~(0xFFFFULL << (hw * 16));
+                    e_load_guest(b, 0, rd, sf, 0);
+                    e_mov_r64_imm64(b, 1, sf ? clr : (clr & 0xFFFFFFFFULL));
+                    e8(b, 0x48); e8(b, 0x21); e8(b, 0xC8); /* and rax, rcx */
+                    if (shifted) {
+                        e_mov_r64_imm64(b, 1, shifted);
+                        e8(b, 0x48); e8(b, 0x09); e8(b, 0xC8); /* or rax, rcx */
+                    }
+                    e_store_guest(b, rd, 0, sf, 0);
+                }
+            }
+            return TR_OK;
+        }
+    }
+
+    /* 8. ADD / ADDS / SUB / SUBS (shifted register) */
+    if ((insn & 0x1F200000u) == 0x0B000000u) {
+        int sf = (int)(insn >> 31), sub = (int)((insn >> 30) & 1u), setf = (int)((insn >> 29) & 1u);
+        int stype = (int)((insn >> 22) & 3u), rm = (int)((insn >> 16) & 31u);
+        int imm6 = (int)((insn >> 10) & 0x3Fu), rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+        if (stype < 3 && (sf || imm6 < 32)) {
+            EMIT_INC_STEP();
+            e_load_guest(b, 0, rn, sf, 0);
+            e_load_guest(b, 1, rm, sf, 0);
+            if (imm6) e_shift_imm(b, 1, stype, imm6, sf);
+            if (sf) e8(b, 0x48);
+            e8(b, sub ? 0x29 : 0x01); /* sub/add rax, rcx */
+            e8(b, 0xC8);
+            if (setf) e_capture_addsub_flags(b, sub);
+            e_store_guest(b, rd, 0, sf, 0);
+            return TR_OK;
+        }
+    }
+
+    /* 9. Logical shifted register (AND/BIC/ORR/ORN/EOR/EON/ANDS/BICS + MOV Rd, Rm) */
+    if ((insn & 0x1F000000u) == 0x0A000000u) {
+        int sf = (int)(insn >> 31), opc = (int)((insn >> 29) & 3u), stype = (int)((insn >> 22) & 3u);
+        int N = (int)((insn >> 21) & 1u), rm = (int)((insn >> 16) & 31u);
+        int imm6 = (int)((insn >> 10) & 0x3Fu), rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+        if (sf || imm6 < 32) {
+            EMIT_INC_STEP();
+            /* Fast-path MOV Rd, Rm (ORR Rd, XZR, Rm, LSL #0) */
+            if (opc == 1 && !N && rn == 31 && imm6 == 0) {
+                e_load_guest(b, 0, rm, sf, 0);
+                e_store_guest(b, rd, 0, sf, 0);
+                return TR_OK;
+            }
+            e_load_guest(b, 0, rn, sf, 0);
+            e_load_guest(b, 1, rm, sf, 0);
+            if (imm6) e_shift_imm(b, 1, stype, imm6, sf);
+            if (N) {
+                if (sf) e8(b, 0x48);
+                e8(b, 0xF7); e8(b, 0xD1); /* not rcx / ecx */
+            }
+            if (sf) e8(b, 0x48);
+            e8(b, (opc == 0 || opc == 3) ? 0x21 : (opc == 1) ? 0x09 : 0x31); /* and/or/xor rax, rcx */
+            e8(b, 0xC8);
+            if (opc == 3) e_capture_logic_flags(b);
+            e_store_guest(b, rd, 0, sf, 0);
+            return TR_OK;
+        }
+    }
+
+    /* 10. Conditional select (CSEL / CSINC / CSINV / CSNEG) */
+    if ((insn & 0x3FE00800u) == 0x1A800000u) {
+        int sf = (int)(insn >> 31), op = (int)((insn >> 30) & 1u), op2 = (int)((insn >> 10) & 1u);
+        int rm = (int)((insn >> 16) & 31u), cond = (int)((insn >> 12) & 0xFu);
+        int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+        uint32_t jz_patch, jmp_patch;
+        EMIT_INC_STEP();
+        e_eval_cond(b, cond);
+        e8(b, 0x85); e8(b, 0xC0); /* test eax, eax */
+        e8(b, 0x0F); e8(b, 0x84); /* jz false_branch */
+        jz_patch = b->pos; e32(b, 0);
+        e_load_guest(b, 0, rn, sf, 0);
+        e8(b, 0xE9);              /* jmp done */
+        jmp_patch = b->pos; e32(b, 0);
+        {
+            int32_t r = (int32_t)b->pos - (int32_t)(jz_patch + 4u);
+            if (!b->oom) memcpy(b->base + jz_patch, &r, 4);
+        }
+        e_load_guest(b, 0, rm, sf, 0);
+        if (op) {
+            if (sf) e8(b, 0x48);
+            e8(b, 0xF7); e8(b, 0xD0); /* not rax/eax */
+        }
+        if (op2) {
+            if (sf) e8(b, 0x48);
+            e8(b, 0xFF); e8(b, 0xC0); /* inc rax/eax */
+        }
+        {
+            int32_t r = (int32_t)b->pos - (int32_t)(jmp_patch + 4u);
+            if (!b->oom) memcpy(b->base + jmp_patch, &r, 4);
+        }
+        e_store_guest(b, rd, 0, sf, 0);
+        return TR_OK;
+    }
+
+    /* 11. MUL / MADD / MSUB (3-source op54 == 00, op31 == 000) */
+    if ((insn & 0x7FE00000u) == 0x1B000000u) {
+        int sf = (int)(insn >> 31), rm = (int)((insn >> 16) & 31u), o0 = (int)((insn >> 15) & 1u);
+        int ra = (int)((insn >> 10) & 31u), rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+        EMIT_INC_STEP();
+        e_load_guest(b, 0, rn, sf, 0);
+        e_load_guest(b, 1, rm, sf, 0);
+        if (sf) e8(b, 0x48);
+        e8(b, 0x0F); e8(b, 0xAF); e8(b, 0xC1); /* imul rax, rcx */
+        if (ra != 31 || o0) {
+            e_load_guest(b, 2, ra, sf, 0);
+            if (o0) {
+                /* rdx = rdx - rax; mov rax, rdx */
+                if (sf) e8(b, 0x48);
+                e8(b, 0x29); e8(b, 0xC2);
+                if (sf) e8(b, 0x48);
+                e8(b, 0x89); e8(b, 0xD0);
+            } else {
+                if (sf) e8(b, 0x48);
+                e8(b, 0x01); e8(b, 0xD0); /* add rax, rdx */
+            }
+        }
+        e_store_guest(b, rd, 0, sf, 0);
+        return TR_OK;
+    }
+
+    /* 12. Variable shifts (LSLV / LSRV / ASRV / RORV) */
+    if ((insn & 0x7FE0F000u) == 0x1AC02000u) {
+        int sf = (int)(insn >> 31), rm = (int)((insn >> 16) & 31u);
+        int op2 = (int)((insn >> 10) & 3u), rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+        uint8_t ext = (op2 == 0) ? 4 : (op2 == 1) ? 5 : (op2 == 2) ? 7 : 1;
+        EMIT_INC_STEP();
+        e_load_guest(b, 0, rn, sf, 0);
+        e_load_guest(b, 1, rm, sf, 0); /* cl holds shift amount (x86 masks to 5 or 6 bits!) */
+        if (sf) e8(b, 0x48);
+        e8(b, 0xD3); e8(b, (uint8_t)(0xC0 | (ext << 3) | 0)); /* shl/shr/sar/ror rax/eax, cl */
+        e_store_guest(b, rd, 0, sf, 0);
+        return TR_OK;
+    }
+
+    /* 13. LDP / STP (integer 32-bit & 64-bit, signed offset / pre-index / post-index) */
+    if ((insn & 0x3A000000u) == 0x28000000u) {
+        int opc = (int)((insn >> 30) & 3u), is_fp = (int)((insn >> 26) & 1u);
+        int mode = (int)((insn >> 23) & 3u), load = (int)((insn >> 22) & 1u);
+        int64_t imm7 = jit_sext((insn >> 15) & 0x7Fu, 7);
+        int rt2 = (int)((insn >> 10) & 31u), rn = (int)((insn >> 5) & 31u), rt = (int)(insn & 31u);
+        if (!is_fp && (opc == 0 || opc == 1 || opc == 2) && (mode == 1 || mode == 2 || mode == 3)) {
+            int sf = (opc == 2);
+            int scale = sf ? 3 : 2;
+            int64_t off = (int64_t)((uint64_t)imm7 << scale);
+            uint8_t sz = (uint8_t)(1u << scale);
+            EMIT_INC_STEP();
+            /* r8 = base; rax = effective address */
+            e_load_guest(b, 8, rn, 1, 1);
+            e8(b, 0x4C); e8(b, 0x89); e8(b, 0xC0); /* mov rax, r8 */
+            if (mode != 1 && off != 0) {
+                e_mov_r64_imm64(b, 1, (uint64_t)off);
+                e8(b, 0x48); e8(b, 0x01); e8(b, 0xC8); /* add rax, rcx */
+            }
+            if (load) {
+                if (opc == 2)      { e8(b, 0x48); e8(b, 0x8B); e8(b, 0x08); } /* mov rcx, [rax] */
+                else if (opc == 1) { e8(b, 0x48); e8(b, 0x63); e8(b, 0x08); } /* movsxd rcx, [rax] */
+                else               { e8(b, 0x8B); e8(b, 0x08); }              /* mov ecx, [rax] */
+                e8(b, 0x48); e8(b, 0x83); e8(b, 0xC0); e8(b, sz);             /* add rax, sz */
+                if (opc == 2)      { e8(b, 0x48); e8(b, 0x8B); e8(b, 0x10); } /* mov rdx, [rax] */
+                else if (opc == 1) { e8(b, 0x48); e8(b, 0x63); e8(b, 0x10); } /* movsxd rdx, [rax] */
+                else               { e8(b, 0x8B); e8(b, 0x10); }              /* mov edx, [rax] */
+                if (mode == 1 || mode == 3) {
+                    e_mov_r64_imm64(b, 9, (uint64_t)off);
+                    e8(b, 0x4D); e8(b, 0x01); e8(b, 0xC8); /* add r8, r9 */
+                    e_store_guest(b, rn, 8, 1, 1);
+                }
+                e_store_guest(b, rt, 1, opc != 0, 0);
+                e_store_guest(b, rt2, 2, opc != 0, 0);
+            } else {
+                e_load_guest(b, 1, rt, sf, 0);
+                e_load_guest(b, 2, rt2, sf, 0);
+                if (sf) { e8(b, 0x48); e8(b, 0x89); e8(b, 0x08); } /* mov [rax], rcx */
+                else    { e8(b, 0x89); e8(b, 0x08); }              /* mov [rax], ecx */
+                e8(b, 0x48); e8(b, 0x83); e8(b, 0xC0); e8(b, sz);
+                if (sf) { e8(b, 0x48); e8(b, 0x89); e8(b, 0x10); } /* mov [rax], rdx */
+                else    { e8(b, 0x89); e8(b, 0x10); }              /* mov [rax], edx */
+                if (mode == 1 || mode == 3) {
+                    e_mov_r64_imm64(b, 9, (uint64_t)off);
+                    e8(b, 0x4D); e8(b, 0x01); e8(b, 0xC8); /* add r8, r9 */
+                    e_store_guest(b, rn, 8, 1, 1);
+                }
+            }
+            return TR_OK;
+        }
+    }
+
+    /* 14. Single-register Load / Store (unsigned imm, unscaled, pre/post index) */
+    if ((insn & 0x3B000000u) == 0x39000000u || (insn & 0x3B200000u) == 0x38000000u) {
+        int size = (int)((insn >> 30) & 3u), is_fp = (int)((insn >> 26) & 1u);
+        int opc = (int)((insn >> 22) & 3u);
+        int rn = (int)((insn >> 5) & 31u), rt = (int)(insn & 31u);
+        int is_uimm = ((insn & 0x3B000000u) == 0x39000000u);
+        int idxm = is_uimm ? 2 : (int)((insn >> 10) & 3u);
+        /* Skip 128-bit Q FP loads/stores and unprivileged LDTR/STTR (idxm==2 on non-uimm) */
+        if (!is_fp && size == 3 && opc == 2) {
+            /* PRFM (prefetch memory hint): architectural NOP */
+            EMIT_INC_STEP();
+            return TR_OK;
+        }
+        if ((!is_fp || (opc <= 1 && (size == 2 || size == 3))) && (is_uimm || idxm != 2)) {
+            int scale = size;
+            int64_t off = is_uimm
+                ? (int64_t)(((uint64_t)(insn >> 10) & 0xFFFu) << scale)
+                : jit_sext((insn >> 12) & 0x1FFu, 9);
+            int wb = (!is_uimm && (idxm == 1 || idxm == 3));
+            EMIT_INC_STEP();
+            e_load_guest(b, 8, rn, 1, 1); /* r8 = base */
+            e8(b, 0x4C); e8(b, 0x89); e8(b, 0xC0); /* mov rax, r8 */
+            if ((is_uimm || idxm != 1) && off != 0) {
+                e_mov_r64_imm64(b, 1, (uint64_t)off);
+                e8(b, 0x48); e8(b, 0x01); e8(b, 0xC8); /* add rax, rcx */
+            }
+            if (is_fp) {
+                int is_double = (size == 3);
+                if (opc == 1) { /* LDR S/D */
+                    /* Clear upper 64 bits of v[rt] */
+                    e_mov_r64_imm64(b, 1, 0);
+                    e_store_m64(b, OFF_VREG(rt) + 8, 1);
+                    if (!is_double) e_store_m64(b, OFF_VREG(rt), 1);
+                    e8(b, is_double ? 0xF2 : 0xF3);
+                    e8(b, 0x0F); e8(b, 0x10); e8(b, 0x00); /* movsd/ss xmm0, [rax] */
+                    e_store_xmm(b, rt, 0, is_double);
+                } else { /* STR S/D */
+                    e_load_xmm(b, 0, rt, is_double);
+                    e8(b, is_double ? 0xF2 : 0xF3);
+                    e8(b, 0x0F); e8(b, 0x11); e8(b, 0x00); /* movsd/ss [rax], xmm0 */
+                }
+            } else {
+                if (opc == 0) { /* STR */
+                    e_load_guest(b, 1, rt, size == 3, 0);
+                    if (size == 0)      { e8(b, 0x88); e8(b, 0x08); }
+                    else if (size == 1) { e8(b, 0x66); e8(b, 0x89); e8(b, 0x08); }
+                    else if (size == 2) { e8(b, 0x89); e8(b, 0x08); }
+                    else                { e8(b, 0x48); e8(b, 0x89); e8(b, 0x08); }
+                } else { /* LDR / LDRS* */
+                    int sign = (opc == 2 || opc == 3);
+                    int sf = (size == 3) || (opc == 2);
+                    if (size == 0) {
+                        if (sign) { e8(b, 0x48); e8(b, 0x0F); e8(b, 0xBE); e8(b, 0x08); }
+                        else      { e8(b, 0x0F); e8(b, 0xB6); e8(b, 0x08); }
+                    } else if (size == 1) {
+                        if (sign) { e8(b, 0x48); e8(b, 0x0F); e8(b, 0xBF); e8(b, 0x08); }
+                        else      { e8(b, 0x0F); e8(b, 0xB7); e8(b, 0x08); }
+                    } else if (size == 2) {
+                        if (sign) { e8(b, 0x48); e8(b, 0x63); e8(b, 0x08); }
+                        else      { e8(b, 0x8B); e8(b, 0x08); }
+                    } else {
+                        e8(b, 0x48); e8(b, 0x8B); e8(b, 0x08);
+                    }
+                    e_store_guest(b, rt, 1, sf, 0);
+                }
+            }
+            if (wb) {
+                e_mov_r64_imm64(b, 9, (uint64_t)off);
+                e8(b, 0x4D); e8(b, 0x01); e8(b, 0xC8); /* add r8, r9 */
+                e_store_guest(b, rn, 8, 1, 1);
+            }
+            return TR_OK;
+        }
+    }
+
+    /* 15. Scalar FP 2-source via native SSE2 (FMUL / FDIV / FADD / FSUB) */
+    if ((insn & 0xFF200C00u) == 0x1E200800u) {
+        int ftype = (int)((insn >> 22) & 3u), rm = (int)((insn >> 16) & 31u);
+        int op = (int)((insn >> 12) & 0xFu), rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+        if ((ftype == 0 || ftype == 1) && op <= 3) {
+            int is_double = (ftype == 1);
+            uint8_t sse_op = (op == 0) ? 0x59 : (op == 1) ? 0x5E : (op == 2) ? 0x58 : 0x5C;
+            EMIT_INC_STEP();
+            e_load_xmm(b, 0, rn, is_double);
+            e_load_xmm(b, 1, rm, is_double);
+            e8(b, is_double ? 0xF2 : 0xF3);
+            e8(b, 0x0F); e8(b, sse_op); e8(b, 0xC1); /* op xmm0, xmm1 */
+            e_store_xmm(b, rd, 0, is_double);
+            return TR_OK;
+        }
+    }
+
+    /* 16. NOP / HINT / PACIASP / AUTIASP / BTI / DMB / DSB / ISB / PRFM */
+    if ((insn & 0xFFFFF01Fu) == 0xD503201Fu || (insn & 0xFFFFF000u) == 0xD5033000u ||
+        (insn & 0xFFC00000u) == 0xF9800000u) {
+        EMIT_INC_STEP();
+        return TR_OK;
+    }
+
+#undef EMIT_INC_STEP
+    return TR_FALLBACK;
+}
+
+static int ensure_slab_unlocked(void) {
+    if (g_slab) return 0;
+    g_slab = (uint8_t *)afw_mem_alloc(JIT_SLAB_SIZE);
+    if (!g_slab) return -1;
+    g_slab_used = 0;
+    g_stats.cache_cap_bytes = JIT_SLAB_SIZE;
+    g_stats.cache_used_bytes = 0;
+    return 0;
+}
+
+void afw_arm64_jit_set_enabled(int enabled) {
+    int32_t val = enabled ? 1 : 0;
+    afw_libs_wrlock();
+    afw_os_atomic_store_i32(&g_jit_enabled, val);
+    g_stats.enabled = (int)val;
+    afw_libs_wrunlock();
+}
+
+void afw_arm64_jit_flush_all(void) {
+    afw_libs_wrlock();
+    memset(g_cache, 0, sizeof g_cache);
+    g_slab_used = 0;
+    g_stats.cache_used_bytes = 0;
+    g_stats.cache_flushes++;
+    afw_libs_wrunlock();
+}
+
+void afw_arm64_jit_record_exec(uint64_t jit_insns, uint64_t interp_insns) {
+    if (jit_insns)
+        __atomic_fetch_add(&g_stats.jit_insns_executed, jit_insns, __ATOMIC_RELAXED);
+    if (interp_insns)
+        __atomic_fetch_add(&g_stats.interp_insns_executed, interp_insns, __ATOMIC_RELAXED);
+}
+
+void afw_arm64_jit_get_stats(afw_arm64_jit_stats *out) {
+    if (!out) return;
+    afw_libs_rdlock();
+    out->enabled = (int)afw_os_atomic_load_i32(&g_jit_enabled);
+    out->blocks_compiled = g_stats.blocks_compiled;
+    out->jit_insns_executed = __atomic_load_n(&g_stats.jit_insns_executed, __ATOMIC_RELAXED);
+    out->interp_insns_executed = __atomic_load_n(&g_stats.interp_insns_executed, __ATOMIC_RELAXED);
+    out->cache_used_bytes = g_slab_used;
+    out->cache_cap_bytes = JIT_SLAB_SIZE;
+    out->cache_flushes = g_stats.cache_flushes;
+    afw_libs_rdunlock();
+}
+
+static int compile_block_locked(uint64_t guest_pc, uint32_t bucket) {
+    uint32_t start_off = 0, block_len = 0;
+    int emit_ok = 0;
+
+    if (g_cache[bucket].guest_pc == guest_pc && g_cache[bucket].fn) return 1;
+    if (ensure_slab_unlocked() != 0) return 0;
+    if (g_slab_used + JIT_MAX_BLOCK_BYTES > JIT_SLAB_SIZE) {
+        memset(g_cache, 0, sizeof g_cache);
+        g_slab_used = 0;
+        g_stats.cache_flushes++;
+    }
+    if (afw_mem_protect(g_slab, JIT_SLAB_SIZE, AFW_PROT_R | AFW_PROT_W) != 0)
+        return 0;
+
+    {
+        x64_buf buf;
+        uint32_t insn_host_off[JIT_MAX_BLOCK_INSN];
+        uint32_t total_cap;
+        int k, translated = 0, terminated = 0;
+
+        start_off = (g_slab_used + 15u) & ~15u;
+        total_cap = (start_off < JIT_SLAB_SIZE) ? (JIT_SLAB_SIZE - start_off) : 0u;
+        if (total_cap > JIT_MAX_BLOCK_BYTES) total_cap = JIT_MAX_BLOCK_BYTES;
+
+        /* Reserve 32 bytes for the block-exit epilogue so rollback can always close cleanly. */
+        buf.base = g_slab + start_off;
+        buf.pos  = 0;
+        buf.cap  = (total_cap > 32u) ? (total_cap - 32u) : 0u;
+        buf.oom  = (total_cap <= 32u) ? 1 : 0;
+
+        /* Prologue: push rbp; mov rbp, rdi; xor r10d, r10d; mov r11d, JIT_LOOP_BUDGET */
+        e8(&buf, 0x55);
+        e8(&buf, 0x48); e8(&buf, 0x89); e8(&buf, 0xFD);
+        e8(&buf, 0x45); e8(&buf, 0x31); e8(&buf, 0xD2);
+        e8(&buf, 0x41); e8(&buf, 0xBB); e32(&buf, JIT_LOOP_BUDGET);
+
+        for (k = 0; k < JIT_MAX_BLOCK_INSN && !buf.oom; k++) {
+            uint64_t cur_pc = guest_pc + (uint64_t)k * 4ULL;
+            uint32_t insn = 0;
+            uint32_t save_pos = buf.pos;
+            int rc;
+            if (cur_pc >= ARM64_SENTINEL_MIN) break;
+            /* Never speculatively read across a 4 KB page boundary into potentially unmapped memory. */
+            if (k > 0 && (cur_pc & ~0xFFFULL) != (guest_pc & ~0xFFFULL)) break;
+            memcpy(&insn, (const void *)(uintptr_t)cur_pc, 4);
+            insn_host_off[k] = buf.pos;
+            rc = translate_insn(&buf, cur_pc, insn, guest_pc, insn_host_off, k);
+            if (buf.oom || rc == TR_FALLBACK) {
+                buf.pos = save_pos;
+                buf.oom = 0;
+                break;
+            }
+            translated++;
+            if (rc == TR_TERM) {
+                terminated = 1;
+                break;
+            }
+        }
+
+        if (translated > 0) {
+            buf.cap = total_cap; /* unlock reserved epilogue headroom */
+            if (!terminated) {
+                e_exit_const(&buf, guest_pc + (uint64_t)translated * 4ULL);
+            }
+            if (!buf.oom) {
+                block_len = buf.pos;
+                emit_ok = 1;
+            }
+        }
+    }
+
+    if (afw_mem_protect(g_slab, JIT_SLAB_SIZE, AFW_PROT_R | AFW_PROT_X) != 0) {
+        /* Never leave cached function pointers targeting non-RX memory. */
+        memset(g_cache, 0, sizeof g_cache);
+        g_slab_used = 0;
+        g_stats.cache_used_bytes = 0;
+        return 0;
+    }
+
+    if (!emit_ok) return 0;
+
+    afw_flush_icache(g_slab + start_off, block_len);
+    g_slab_used = start_off + block_len;
+    g_stats.cache_used_bytes = g_slab_used;
+    g_stats.blocks_compiled++;
+    g_cache[bucket].guest_pc = guest_pc;
+    g_cache[bucket].fn = (afw_arm64_jit_block_fn)(uintptr_t)(g_slab + start_off);
+    return 1;
+}
+
+uint32_t afw_arm64_jit_exec_block(afw_arm64_cpu *cpu) {
+    uint64_t guest_pc;
+    uint32_t bucket;
+    uint32_t executed = 0;
+
+    if (!cpu || !afw_os_atomic_load_i32(&g_jit_enabled)) return 0;
+    guest_pc = cpu->pc;
+    if (guest_pc == 0 || guest_pc >= ARM64_SENTINEL_MIN || (guest_pc & 3ULL) != 0)
+        return 0;
+
+    bucket = pc_hash(guest_pc);
+
+    /* Fast path: execute cached block while holding W^X read lock */
+    afw_libs_rdlock();
+    if (afw_os_atomic_load_i32(&g_jit_enabled) &&
+        g_cache[bucket].guest_pc == guest_pc && g_cache[bucket].fn) {
+        executed = g_cache[bucket].fn(cpu);
+        afw_libs_rdunlock();
+        return executed;
+    }
+    afw_libs_rdunlock();
+
+    /* Slow path: compile under exclusive write lock, then execute under read lock */
+    afw_libs_wrlock();
+    if (!afw_os_atomic_load_i32(&g_jit_enabled) || !compile_block_locked(guest_pc, bucket)) {
+        afw_libs_wrunlock();
+        return 0;
+    }
+    afw_libs_wrunlock();
+
+    afw_libs_rdlock();
+    if (afw_os_atomic_load_i32(&g_jit_enabled) &&
+        g_cache[bucket].guest_pc == guest_pc && g_cache[bucket].fn) {
+        executed = g_cache[bucket].fn(cpu);
+    }
+    afw_libs_rdunlock();
+    return executed;
+}
