@@ -869,7 +869,7 @@ jobs:
           python -I tools\build_sample_apk.py verify-bmp out\sample_screen.bmp
           if errorlevel 1 exit /b 1
           exit /b 0
-      - name: "Real-World Open-Source F-Droid APKs Probe (Vanilla Music, 2048, Fossify Notes, Fossify Music, Markor) (informational)"
+      - name: "Real-World Open-Source F-Droid APKs Probe (10 popular everyday apps) (informational)"
         continue-on-error: true
         timeout-minutes: 8
         shell: cmd

@@ -11,6 +11,7 @@ import java.util.Set;
 public class BaseBundle {
     protected final Map<String, Object> mMap = new HashMap<>();
     protected ClassLoader mClassLoader;
+    protected int mFlags;
 
     public BaseBundle() {}
     public BaseBundle(int capacity) {}

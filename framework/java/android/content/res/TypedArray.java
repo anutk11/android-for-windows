@@ -162,6 +162,11 @@ public class TypedArray implements AutoCloseable {
             if (a.valueType == AfwAxml.TYPE_REFERENCE && mResources != null) {
                 return mResources.getColor(a.valueData);
             }
+            if (a.valueType == TypedValue.TYPE_ATTRIBUTE && mResources != null) {
+                TypedValue tv = new TypedValue();
+                if (mResources.newTheme().resolveAttribute(a.valueData, tv, true)
+                        && tv.type >= 0x1c && tv.type <= 0x1f) return tv.data;
+            }
             if (a.valueType >= 0x1c && a.valueType <= 0x1f) return a.valueData;
         }
         return defValue;
@@ -183,6 +188,12 @@ public class TypedArray implements AutoCloseable {
         AfwAxml.Attr a = mResolved[index];
         if (a == null) return defValue;
         if (a.valueType == AfwAxml.TYPE_DIMENSION) return TypedValue.complexToDimension(a.valueData, metrics());
+        if (a.valueType == TypedValue.TYPE_ATTRIBUTE && mResources != null) {
+            TypedValue tv = new TypedValue();
+            if (mResources.newTheme().resolveAttribute(a.valueData, tv, true) && tv.type == TypedValue.TYPE_DIMENSION) {
+                return TypedValue.complexToDimension(tv.data, metrics());
+            }
+        }
         if (a.valueType == AfwAxml.TYPE_REFERENCE && mResources != null) return mResources.getDimension(a.valueData);
         return defValue;
     }
@@ -192,6 +203,12 @@ public class TypedArray implements AutoCloseable {
         AfwAxml.Attr a = mResolved[index];
         if (a == null) return defValue;
         if (a.valueType == AfwAxml.TYPE_DIMENSION) return TypedValue.complexToDimensionPixelOffset(a.valueData, metrics());
+        if (a.valueType == TypedValue.TYPE_ATTRIBUTE && mResources != null) {
+            TypedValue tv = new TypedValue();
+            if (mResources.newTheme().resolveAttribute(a.valueData, tv, true) && tv.type == TypedValue.TYPE_DIMENSION) {
+                return TypedValue.complexToDimensionPixelOffset(tv.data, metrics());
+            }
+        }
         if (a.valueType == AfwAxml.TYPE_REFERENCE && mResources != null) return mResources.getDimensionPixelOffset(a.valueData);
         return defValue;
     }
@@ -201,6 +218,12 @@ public class TypedArray implements AutoCloseable {
         AfwAxml.Attr a = mResolved[index];
         if (a == null) return defValue;
         if (a.valueType == AfwAxml.TYPE_DIMENSION) return TypedValue.complexToDimensionPixelSize(a.valueData, metrics());
+        if (a.valueType == TypedValue.TYPE_ATTRIBUTE && mResources != null) {
+            TypedValue tv = new TypedValue();
+            if (mResources.newTheme().resolveAttribute(a.valueData, tv, true) && tv.type == TypedValue.TYPE_DIMENSION) {
+                return TypedValue.complexToDimensionPixelSize(tv.data, metrics());
+            }
+        }
         if (a.valueType == AfwAxml.TYPE_REFERENCE && mResources != null) return mResources.getDimensionPixelSize(a.valueData);
         return defValue;
     }
@@ -210,6 +233,12 @@ public class TypedArray implements AutoCloseable {
         AfwAxml.Attr a = mResolved[index];
         if (a == null) return defValue;
         if (a.valueType == AfwAxml.TYPE_DIMENSION) return TypedValue.complexToDimensionPixelSize(a.valueData, metrics());
+        if (a.valueType == TypedValue.TYPE_ATTRIBUTE && mResources != null) {
+            TypedValue tv = new TypedValue();
+            if (mResources.newTheme().resolveAttribute(a.valueData, tv, true) && tv.type == TypedValue.TYPE_DIMENSION) {
+                return TypedValue.complexToDimensionPixelSize(tv.data, metrics());
+            }
+        }
         if (a.valueType == AfwAxml.TYPE_INT_DEC || a.valueType == AfwAxml.TYPE_INT_HEX) return a.valueData;
         return defValue;
     }

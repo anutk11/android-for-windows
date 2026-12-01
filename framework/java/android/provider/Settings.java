@@ -44,12 +44,14 @@ public final class Settings {
         }
 
         public static String getString(ContentResolver cr, String name) { return sValues.get(name); }
+        public static String getStringForUser(ContentResolver cr, String name, int userHandle) { return getString(cr, name); }
         public static boolean putString(ContentResolver cr, String name, String value) { sValues.put(name, value); return true; }
         public static int getInt(ContentResolver cr, String name, int def) {
             String v = sValues.get(name);
             if (v == null) return def;
             try { return Integer.parseInt(v); } catch (Throwable t) { return def; }
         }
+        public static int getIntForUser(ContentResolver cr, String name, int def, int userHandle) { return getInt(cr, name, def); }
         public static int getInt(ContentResolver cr, String name) throws SettingNotFoundException {
             String v = sValues.get(name);
             if (v == null) throw new SettingNotFoundException(name);
@@ -60,6 +62,7 @@ public final class Settings {
             if (v == null) return def;
             try { return Float.parseFloat(v); } catch (Throwable t) { return def; }
         }
+        public static float getFloatForUser(ContentResolver cr, String name, float def, int userHandle) { return getFloat(cr, name, def); }
         public static float getFloat(ContentResolver cr, String name) throws SettingNotFoundException {
             String v = sValues.get(name);
             if (v == null) throw new SettingNotFoundException(name);
@@ -70,6 +73,7 @@ public final class Settings {
             if (v == null) return def;
             try { return Long.parseLong(v); } catch (Throwable t) { return def; }
         }
+        public static long getLongForUser(ContentResolver cr, String name, long def, int userHandle) { return getLong(cr, name, def); }
         public static Uri getUriFor(String name) { return Uri.parse("content://settings/global/" + name); }
     }
 
@@ -93,12 +97,14 @@ public final class Settings {
         }
 
         public static String getString(ContentResolver cr, String name) { return sValues.get(name); }
+        public static String getStringForUser(ContentResolver cr, String name, int userHandle) { return getString(cr, name); }
         public static boolean putString(ContentResolver cr, String name, String value) { sValues.put(name, value); return true; }
         public static int getInt(ContentResolver cr, String name, int def) {
             String v = sValues.get(name);
             if (v == null) return def;
             try { return Integer.parseInt(v); } catch (Throwable t) { return def; }
         }
+        public static int getIntForUser(ContentResolver cr, String name, int def, int userHandle) { return getInt(cr, name, def); }
         public static int getInt(ContentResolver cr, String name) throws SettingNotFoundException {
             String v = sValues.get(name);
             if (v == null) throw new SettingNotFoundException(name);
@@ -109,6 +115,7 @@ public final class Settings {
             if (v == null) return def;
             try { return Float.parseFloat(v); } catch (Throwable t) { return def; }
         }
+        public static float getFloatForUser(ContentResolver cr, String name, float def, int userHandle) { return getFloat(cr, name, def); }
         public static float getFloat(ContentResolver cr, String name) throws SettingNotFoundException {
             String v = sValues.get(name);
             if (v == null) throw new SettingNotFoundException(name);
@@ -119,6 +126,7 @@ public final class Settings {
             if (v == null) return def;
             try { return Long.parseLong(v); } catch (Throwable t) { return def; }
         }
+        public static long getLongForUser(ContentResolver cr, String name, long def, int userHandle) { return getLong(cr, name, def); }
         public static boolean canWrite(android.content.Context context) { return true; }
         public static Uri getUriFor(String name) { return Uri.parse("content://settings/system/" + name); }
     }
@@ -134,22 +142,26 @@ public final class Settings {
         }
 
         public static String getString(ContentResolver cr, String name) { return sValues.get(name); }
+        public static String getStringForUser(ContentResolver cr, String name, int userHandle) { return getString(cr, name); }
         public static boolean putString(ContentResolver cr, String name, String value) { sValues.put(name, value); return true; }
         public static int getInt(ContentResolver cr, String name, int def) {
             String v = sValues.get(name);
             if (v == null) return def;
             try { return Integer.parseInt(v); } catch (Throwable t) { return def; }
         }
+        public static int getIntForUser(ContentResolver cr, String name, int def, int userHandle) { return getInt(cr, name, def); }
         public static float getFloat(ContentResolver cr, String name, float def) {
             String v = sValues.get(name);
             if (v == null) return def;
             try { return Float.parseFloat(v); } catch (Throwable t) { return def; }
         }
+        public static float getFloatForUser(ContentResolver cr, String name, float def, int userHandle) { return getFloat(cr, name, def); }
         public static long getLong(ContentResolver cr, String name, long def) {
             String v = sValues.get(name);
             if (v == null) return def;
             try { return Long.parseLong(v); } catch (Throwable t) { return def; }
         }
+        public static long getLongForUser(ContentResolver cr, String name, long def, int userHandle) { return getLong(cr, name, def); }
         public static Uri getUriFor(String name) { return Uri.parse("content://settings/secure/" + name); }
     }
 

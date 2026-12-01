@@ -134,6 +134,7 @@ public abstract class Context {
         if ("ConnectivityManager".equals(n)) return CONNECTIVITY_SERVICE;
         if ("ActivityManager".equals(n)) return ACTIVITY_SERVICE;
         if ("AccessibilityManager".equals(n)) return ACCESSIBILITY_SERVICE;
+        if ("DisplayManager".equals(n)) return DISPLAY_SERVICE;
         return null;
     }
 

@@ -410,6 +410,11 @@ public class View implements Drawable.Callback {
     }
     public void setForeground(Drawable foreground) { mForeground = foreground; }
     public Drawable getForeground() { return mForeground; }
+    private final ViewTreeObserver mViewTreeObserver = new ViewTreeObserver();
+    private PointerIcon mPointerIcon;
+    public ViewTreeObserver getViewTreeObserver() { return mViewTreeObserver; }
+    public void setPointerIcon(PointerIcon pointerIcon) { mPointerIcon = pointerIcon; }
+    public PointerIcon getPointerIcon() { return mPointerIcon; }
     public int getBaseline() { return -1; }
     @Override public void invalidateDrawable(Drawable drawable) {}
     @Override public void scheduleDrawable(Drawable who, Runnable what, long when) { post(what); }
