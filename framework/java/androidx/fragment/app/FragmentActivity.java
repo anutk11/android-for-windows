@@ -1,9 +1,8 @@
 package androidx.fragment.app;
 
-import android.app.Activity;
-import androidx.lifecycle.LifecycleOwner;
+import androidx.activity.ComponentActivity;
 
-public class FragmentActivity extends Activity implements LifecycleOwner {
+public class FragmentActivity extends ComponentActivity {
     private final FragmentManager mFm = new FragmentManager(this);
 
     public FragmentManager getSupportFragmentManager() { return mFm; }

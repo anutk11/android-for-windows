@@ -46,7 +46,10 @@ public class LayoutInflater {
         View v;
         if ("LinearLayout".equals(tag)) v = new LinearLayout(mContext);
         else if ("FrameLayout".equals(tag)) v = new FrameLayout(mContext);
+        else if ("RelativeLayout".equals(tag)) v = new RelativeLayout(mContext);
         else if ("ScrollView".equals(tag)) v = new ScrollView(mContext);
+        else if ("ListView".equals(tag)) v = new ListView(mContext);
+        else if ("Toolbar".equals(tag)) v = new Toolbar(mContext);
         else if ("Button".equals(tag)) v = new Button(mContext);
         else if ("TextView".equals(tag)) v = new TextView(mContext);
         else if ("EditText".equals(tag)) v = new EditText(mContext);
@@ -54,6 +57,9 @@ public class LayoutInflater {
         else if ("SeekBar".equals(tag)) v = new SeekBar(mContext);
         else if ("ProgressBar".equals(tag)) v = new ProgressBar(mContext);
         else if ("CheckBox".equals(tag)) v = new CheckBox(mContext);
+        else if ("Switch".equals(tag)) v = new Switch(mContext);
+        else if ("WebView".equals(tag)) v = new android.webkit.WebView(mContext);
+        else if ("GLSurfaceView".equals(tag)) v = new android.opengl.GLSurfaceView(mContext);
         else if ("View".equals(tag)) v = new View(mContext);
         else {
             try {

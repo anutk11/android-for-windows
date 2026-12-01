@@ -112,16 +112,32 @@ public final class AfwLauncher {
         }
     }
 
-    private static int extractNativeLibs(ZipFile zip, File libDir, File arm64Dir) {
+    private static int extractNativeAndMultiDex(ZipFile zip, int apkIndex, File libDir, File arm64Dir,
+                                                File dexDir, java.util.List<String> extraDexOut) {
         int count = 0;
         int arm64Count = 0;
         if (!libDir.exists()) libDir.mkdirs();
         if (!arm64Dir.exists()) arm64Dir.mkdirs();
+        if (!dexDir.exists()) dexDir.mkdirs();
+        java.util.TreeMap<Integer, ZipEntry> multiDex = new java.util.TreeMap<>();
+
         Enumeration<? extends ZipEntry> en = zip.entries();
         while (en.hasMoreElements()) {
             ZipEntry e = en.nextElement();
             String name = e.getName();
-            if (e.isDirectory() || !name.endsWith(".so")) continue;
+            if (e.isDirectory()) continue;
+
+            // Detect Multi-DEX entries: classes2.dex, classes3.dex, ...
+            if (name.startsWith("classes") && name.endsWith(".dex") && name.indexOf('/') < 0 && !"classes.dex".equals(name)) {
+                String num = name.substring("classes".length(), name.length() - ".dex".length());
+                try {
+                    int idx = Integer.parseInt(num);
+                    if (idx >= 2) multiDex.put(idx, e);
+                } catch (NumberFormatException ignored) {}
+                continue;
+            }
+
+            if (!name.endsWith(".so")) continue;
             boolean isArm64 = name.startsWith("lib/arm64-v8a/");
             boolean isX64   = name.startsWith("lib/x86_64/");
             if (!isArm64 && !isX64) continue;
@@ -145,33 +161,118 @@ public final class AfwLauncher {
                 System.err.println("[afw] warning: failed extracting " + name + ": " + t);
             }
         }
+
+        for (Map.Entry<Integer, ZipEntry> de : multiDex.entrySet()) {
+            File dexOut = new File(dexDir, "apk" + apkIndex + "_classes" + de.getKey() + ".dex");
+            try (InputStream in = zip.getInputStream(de.getValue());
+                 FileOutputStream fos = new FileOutputStream(dexOut)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                extraDexOut.add(dexOut.getPath());
+                System.out.println("[afw] extracted multi-dex: " + de.getValue().getName() + " -> " + dexOut.getPath());
+            } catch (Throwable t) {
+                System.err.println("[afw] warning: failed extracting " + de.getValue().getName() + ": " + t);
+            }
+        }
         return count + arm64Count;
     }
 
+    private static java.util.List<String> resolveApkBundle(String inputPath, File splitsDir) throws Exception {
+        java.util.List<String> apks = new java.util.ArrayList<>();
+        String lower = inputPath.toLowerCase();
+        if (lower.endsWith(".apks") || lower.endsWith(".xapk")) {
+            if (!splitsDir.exists()) splitsDir.mkdirs();
+            String baseApk = null;
+            java.util.List<String> others = new java.util.ArrayList<>();
+            try (ZipFile bundle = new ZipFile(inputPath)) {
+                Enumeration<? extends ZipEntry> en = bundle.entries();
+                while (en.hasMoreElements()) {
+                    ZipEntry e = en.nextElement();
+                    String name = e.getName();
+                    if (e.isDirectory() || !name.toLowerCase().endsWith(".apk")) continue;
+                    String safe = name.substring(name.lastIndexOf('/') + 1);
+                    File out = new File(splitsDir, safe);
+                    try (InputStream in = bundle.getInputStream(e);
+                         FileOutputStream fos = new FileOutputStream(out)) {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                    }
+                    if ("base.apk".equalsIgnoreCase(safe)) baseApk = out.getPath();
+                    else others.add(out.getPath());
+                }
+            }
+            if (baseApk != null) apks.add(baseApk);
+            apks.addAll(others);
+            System.out.println("[afw] unpacked split bundle: " + apks.size() + " APKs");
+        } else {
+            apks.add(inputPath);
+        }
+        return apks;
+    }
+
+    private static ClassLoader createUnifiedAppClassLoader(java.util.List<String> dexPaths, File libDir) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < dexPaths.size(); i++) {
+            if (i > 0) sb.append(':');
+            sb.append(dexPaths.get(i));
+        }
+        String joined = sb.toString();
+        try {
+            Class<?> pcl = Class.forName("dalvik.system.PathClassLoader");
+            return (ClassLoader) pcl.getConstructor(String.class, String.class, ClassLoader.class)
+                .newInstance(joined, libDir.getPath(), ClassLoader.getSystemClassLoader());
+        } catch (Throwable t) {
+            System.err.println("[afw] PathClassLoader init fallback: " + t);
+            return ClassLoader.getSystemClassLoader();
+        }
+    }
+
     public static int launch(String apkPath, String dataDirPath) {
+        java.util.List<ZipFile> splitZips = new java.util.ArrayList<>();
         try {
             sApkPath = apkPath;
             sDataDir = new File(dataDirPath);
             if (!sDataDir.exists()) sDataDir.mkdirs();
-            File filesDir = new File(sDataDir, "files");
-            File cacheDir = new File(sDataDir, "cache");
-            File prefsDir = new File(sDataDir, "shared_prefs");
-            File libDir   = new File(sDataDir, "lib64");
-            File arm64Dir = new File(sDataDir, "lib_arm64");
-            filesDir.mkdirs(); cacheDir.mkdirs(); prefsDir.mkdirs(); libDir.mkdirs(); arm64Dir.mkdirs();
+            File filesDir  = new File(sDataDir, "files");
+            File cacheDir  = new File(sDataDir, "cache");
+            File prefsDir  = new File(sDataDir, "shared_prefs");
+            File libDir    = new File(sDataDir, "lib64");
+            File arm64Dir  = new File(sDataDir, "lib_arm64");
+            File dexDir    = new File(sDataDir, "dex");
+            File splitsDir = new File(sDataDir, "splits");
+            filesDir.mkdirs(); cacheDir.mkdirs(); prefsDir.mkdirs();
+            libDir.mkdirs(); arm64Dir.mkdirs(); dexDir.mkdirs();
 
-            sApkZip = new ZipFile(apkPath);
-            int nLibs = extractNativeLibs(sApkZip, libDir, arm64Dir);
+            java.util.List<String> apkList = resolveApkBundle(apkPath, splitsDir);
+            if (apkList.isEmpty()) {
+                System.err.println("[afw] FAIL: no APK found in " + apkPath);
+                return 1;
+            }
 
-            byte[] arsc = readZipEntry(sApkZip, "resources.arsc");
-            if (arsc != null) AfwAxml.parseResourcesArscAll(arsc, sResStrings, sResInts);
+            java.util.List<String> dexClassPaths = new java.util.ArrayList<>();
+            int nLibs = 0;
+            int nExtraDex = 0;
+            sApkZip = new ZipFile(apkList.get(0));
+            for (int i = 0; i < apkList.size(); i++) {
+                ZipFile zf = (i == 0) ? sApkZip : new ZipFile(apkList.get(i));
+                if (i > 0) splitZips.add(zf);
+                if (zf.getEntry("classes.dex") != null) dexClassPaths.add(apkList.get(i));
+                java.util.List<String> extras = new java.util.ArrayList<>();
+                nLibs += extractNativeAndMultiDex(zf, i, libDir, arm64Dir, dexDir, extras);
+                nExtraDex += extras.size();
+                dexClassPaths.addAll(extras);
+                byte[] arsc = readZipEntry(zf, "resources.arsc");
+                if (arsc != null) AfwAxml.parseResourcesArscAll(arsc, sResStrings, sResInts);
+            }
 
             byte[] manifestBytes = readZipEntry(sApkZip, "AndroidManifest.xml");
             sManifest = AfwAxml.parseManifest(manifestBytes, sResStrings);
             System.out.println("[afw] APK package:  " + sManifest.packageName);
             System.out.println("[afw] APK label:    " + sManifest.appLabel);
             System.out.println("[afw] APK activity: " + sManifest.mainActivity);
-            System.out.println("[afw] Native libs:  " + nLibs + " (arm64=" + sArm64Libs.size() + ")");
+            System.out.println("[afw] Native libs:  " + nLibs + " (arm64=" + sArm64Libs.size() + ", dex=" + (1 + nExtraDex) + ")");
 
             if (sManifest.mainActivity == null) {
                 System.err.println("[afw] FAIL: no launchable Activity found in AndroidManifest.xml");
@@ -200,7 +301,7 @@ public final class AfwLauncher {
             AssetManager am = new AssetManager(sApkZip);
             Resources res = new Resources(am, dm, sResStrings, sResInts);
 
-            sAppClassLoader = ClassLoader.getSystemClassLoader();
+            sAppClassLoader = createUnifiedAppClassLoader(dexClassPaths, libDir);
             Thread.currentThread().setContextClassLoader(sAppClassLoader);
 
             if (sManifest.applicationClass != null) {
@@ -307,6 +408,9 @@ public final class AfwLauncher {
             t.printStackTrace();
             return 1;
         } finally {
+            for (ZipFile sz : splitZips) {
+                try { sz.close(); } catch (Throwable ignored) {}
+            }
             try { if (sApkZip != null) sApkZip.close(); } catch (Throwable ignored) {}
         }
     }

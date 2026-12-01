@@ -391,6 +391,10 @@ public class PlayerActivity extends AppCompatActivity {
         int prevLaunches = prefs.getInt("launch_count", 0);
         prefs.edit().putInt("launch_count", prevLaunches + 1).apply();
 
+        String multiDexBadge = MultiDexHelper.badge();
+        android.net.ConnectivityManager connMgr = (android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        boolean wifiUp = (connMgr != null && connMgr.getActiveNetworkInfo() != null && connMgr.getActiveNetworkInfo().isConnected());
+
         int pngW = mCoverBmp != null ? mCoverBmp.getWidth() : 0;
         int pngH = mCoverBmp != null ? mCoverBmp.getHeight() : 0;
         Log.i(TAG, "[SAMPLE_APK] BOOT dsp=" + mDspVersion +
@@ -403,6 +407,8 @@ public class PlayerActivity extends AppCompatActivity {
                    " parcel=" + mParcelStatus +
                    " live=" + mLiveStatus +
                    " gms=" + mGmsStatus +
+                   " multidex=" + multiDexBadge +
+                   " wifi=" + wifiUp +
                    " db_rows=" + mDbRows +
                    " music_files=" + mMediaStoreCount +
                    " launches=" + (prevLaunches + 1));

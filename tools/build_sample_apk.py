@@ -173,6 +173,8 @@ def cmd_build(args):
     with zipfile.ZipFile(args.out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("AndroidManifest.xml", axml)
         zf.write(args.dex, "classes.dex")
+        if args.dex2 and os.path.exists(args.dex2):
+            zf.write(args.dex2, "classes2.dex")
         zf.writestr("assets/info.txt", "AFW-Asset-Ready\n")
         zf.writestr("assets/cover.png", make_test_png(32, 32))
         zf.writestr("assets/chime.wav", make_test_wav(44100, 4410))
@@ -212,6 +214,7 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build")
     b.add_argument("--dex", required=True)
+    b.add_argument("--dex2", default="")
     b.add_argument("--lib", default="")
     b.add_argument("--arm64-lib", default="")
     b.add_argument("--out", required=True)

@@ -21,6 +21,15 @@ public class GLES20 {
     public static final int GL_UNSIGNED_SHORT      = 0x1403;
     public static final int GL_FLOAT               = 0x1406;
     public static final int GL_RGBA                = 0x1908;
+    public static final int GL_TEXTURE_2D          = 0x0DE1;
+    public static final int GL_TEXTURE0            = 0x84C0;
+    public static final int GL_TEXTURE_MIN_FILTER  = 0x2801;
+    public static final int GL_TEXTURE_MAG_FILTER  = 0x2800;
+    public static final int GL_TEXTURE_WRAP_S      = 0x2802;
+    public static final int GL_TEXTURE_WRAP_T      = 0x2803;
+    public static final int GL_NEAREST             = 0x2600;
+    public static final int GL_LINEAR              = 0x2601;
+    public static final int GL_CLAMP_TO_EDGE       = 0x812F;
     public static final int GL_ARRAY_BUFFER        = 0x8892;
     public static final int GL_ELEMENT_ARRAY_BUFFER = 0x8893;
     public static final int GL_STATIC_DRAW         = 0x88E4;
@@ -39,6 +48,25 @@ public class GLES20 {
     public static void glEnable(int cap) { AfwGles.enable(cap); }
     public static void glDisable(int cap) { AfwGles.disable(cap); }
     public static void glBlendFunc(int sfactor, int dfactor) {}
+    public static void glActiveTexture(int texture) {}
+    public static void glTexParameteri(int target, int pname, int param) {}
+    public static void glGenTextures(int n, int[] textures, int offset) {
+        if (textures == null) return;
+        for (int i = 0; i < n && offset + i < textures.length; i++) textures[offset + i] = AfwGles.genTexture();
+    }
+    public static void glBindTexture(int target, int texture) { AfwGles.bindTexture(target, texture); }
+    public static void glTexImage2D(int target, int level, int internalformat, int width, int height,
+                                    int border, int format, int type, Buffer pixels) {
+        if (pixels instanceof java.nio.ByteBuffer) {
+            java.nio.ByteBuffer bb = ((java.nio.ByteBuffer) pixels).duplicate();
+            byte[] arr = new byte[bb.remaining()];
+            bb.get(arr);
+            AfwGles.texImage2d(target, width, height, arr);
+        } else {
+            AfwGles.texImage2d(target, width, height, null);
+        }
+    }
+    public static void glUniform1i(int location, int x) {}
 
     public static int glCreateShader(int type) { return AfwGles.createShader(type); }
     public static void glShaderSource(int shader, String string) { AfwGles.shaderSource(shader, string); }

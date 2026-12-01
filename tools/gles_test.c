@@ -66,6 +66,33 @@ int main(void) {
         check("corner pixel matches clear color", ((corner >> 16) & 0xFF) < 40 && (corner & 0xFF) > 60);
         check("center pixel shaded by RGB triangle", center != corner && cr > 40 && cg > 40 && cb > 40);
     }
+    /* Textured quad test: 2x2 RGBA texture (left=red, right=blue) */
+    {
+        uint32_t tex = afw_gles_gen_texture();
+        static const uint8_t px2x2[16] = {
+            255, 0, 0, 255,   0, 0, 255, 255,
+            255, 0, 0, 255,   0, 0, 255, 255
+        };
+        static const float qpos[] = { -1,-1,0,  1,-1,0,  1,1,0,  -1,-1,0,  1,1,0,  -1,1,0 };
+        static const float quv[]  = {  0, 0,    1, 0,    1,1,     0, 0,    1,1,     0,1   };
+        check("gen_texture returns non-zero id", tex > 0);
+        afw_gles_bind_texture(AFW_GL_TEXTURE_2D, tex);
+        afw_gles_tex_image_2d(AFW_GL_TEXTURE_2D, 2, 2, px2x2);
+        afw_gles_bind_buffer(AFW_GL_ARRAY_BUFFER, 0);
+        afw_gles_disable_vertex_attrib(1);
+        afw_gles_uniform4f(0, 1.0f, 1.0f, 1.0f, 1.0f);
+        afw_gles_vertex_attrib_pointer(0, 3, AFW_GL_FLOAT, 0, qpos);
+        afw_gles_vertex_attrib_pointer(2, 2, AFW_GL_FLOAT, 0, quv);
+        afw_gles_enable_vertex_attrib(0);
+        afw_gles_enable_vertex_attrib(2);
+        afw_gles_draw_arrays(AFW_GL_TRIANGLES, 0, 6);
+        afw_gles_read_argb(ctx, fb, 64 * 64);
+        uint32_t left = fb[32 * 64 + 8];
+        uint32_t right = fb[32 * 64 + 56];
+        check("textured quad left pixel is red", ((left >> 16) & 0xFF) > 200 && (left & 0xFF) < 20);
+        check("textured quad right pixel is blue", (right & 0xFF) > 200 && ((right >> 16) & 0xFF) < 20);
+    }
+
     check("glGetError == 0", afw_gles_get_error() == 0);
     check("destroy_surface succeeds", afw_gles_destroy_surface(ctx) == 0);
 

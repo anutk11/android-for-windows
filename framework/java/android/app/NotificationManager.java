@@ -15,6 +15,7 @@ public class NotificationManager {
         Log.i("NotificationManager", "[NOTIFY] tag=" + tag + " id=" + id);
     }
 
+    public void createNotificationChannel(NotificationChannel channel) {}
     public void cancel(int id) {}
     public void cancel(String tag, int id) {}
     public void cancelAll() {}

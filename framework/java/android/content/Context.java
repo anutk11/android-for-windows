@@ -14,6 +14,8 @@ public abstract class Context {
     public static final String LAYOUT_INFLATER_SERVICE = "layout_inflater";
     public static final String CLIPBOARD_SERVICE = "clipboard";
     public static final String NOTIFICATION_SERVICE = "notification";
+    public static final String CONNECTIVITY_SERVICE = "connectivity";
+    public static final String ACTIVITY_SERVICE = "activity";
 
     public abstract Context getApplicationContext();
     public abstract String getPackageName();

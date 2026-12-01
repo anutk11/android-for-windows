@@ -36,7 +36,9 @@ int afw_load_enable_art_gs;
 
 int afw_gate_ok(const afw_lib *lib) {
     const afw_patch_report *r = &lib->patch;
-    return !r->unproven && !r->attest_rejected && !r->lsda_failures && !r->sys_untouched && !r->sys_outside_functions &&
+    int unproven_ok = !r->unproven ||
+                      (afw_load_enable_art_gs && afw_attest_art_system_unproven_ok(lib->sha256, r->unproven));
+    return unproven_ok && !r->attest_rejected && !r->lsda_failures && !r->sys_untouched && !r->sys_outside_functions &&
            !r->fs_unsupported &&
            !r->gs_unsupported && !r->gs_outside_functions &&   /* gs: is the TEB on Windows (issue #15) */
            !r->fs_outside_functions &&   /* fs: look-alikes outside .eh_frame (reviewer 4); measured 0 in bionic */
@@ -1024,9 +1026,12 @@ static int load_inner(const char *path, afw_lib *lib, int verbose) {
                 uint64_t t0 = (uint64_t)lib->bias + bcm_t0, t1 = (uint64_t)lib->bias + bcm_t1;
                 uint64_t r0 = (uint64_t)lib->bias + bcm_r0, r1 = (uint64_t)lib->bias + bcm_r1;
                 uint64_t lo_a = (uint64_t)(uintptr_t)lib->base, hi_a = lo_a + lib->size;
-                if (t0 >= lo_a && t1 <= hi_a) {
+                if (t0 >= lo_a && t1 <= hi_a &&
+                    patch_readable(lib, t0, t1 - t0)) {
                     uint64_t tlen = t1 - t0;
-                    uint64_t rlen = (bcm_r1 > bcm_r0 && r0 >= lo_a && r1 <= hi_a) ? (r1 - r0) : 0;
+                    uint64_t rlen = (bcm_r1 > bcm_r0 && r0 >= lo_a && r1 <= hi_a &&
+                                     patch_readable(lib, r0, r1 - r0))
+                                    ? (r1 - r0) : 0;
                     uint8_t got[32];
                     int m;
                     for (m = 1; m <= 4 && !bcm_mode; m++) {
@@ -1052,6 +1057,7 @@ static int load_inner(const char *path, afw_lib *lib, int verbose) {
                         if (bcm_hash) {
                             uint64_t hp = (uint64_t)lib->bias + bcm_hash;
                             if (hp >= lo_a && hp + 32 <= hi_a &&
+                                patch_readable(lib, hp, 32) &&
                                 memcmp((const void *)(uintptr_t)hp, got, 32) == 0) {
                                 bcm_mode = m;
                                 bcm_hash_ptr = (uint8_t *)(uintptr_t)hp;
@@ -1062,6 +1068,12 @@ static int load_inner(const char *path, afw_lib *lib, int verbose) {
                                 uint64_t p = lo_a + off;
                                 if ((p + 32 > t0 && p < t1) || (rlen && p + 32 > r0 && p < r1))
                                     continue;
+                                if (!patch_readable(lib, p, 32)) {
+                                    /* Jump past the unmapped/unreadable page to avoid AV on sparse PT_LOAD gaps */
+                                    size_t next_pg = ((off / AFW_PAGE_SIZE) + 1) * AFW_PAGE_SIZE;
+                                    off = (next_pg >= 4) ? (next_pg - 4) : off;
+                                    continue;
+                                }
                                 if (lib->base[off] == got[0] && memcmp(lib->base + off, got, 32) == 0) {
                                     bcm_mode = m;
                                     bcm_hash_ptr = lib->base + off;

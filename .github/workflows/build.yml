@@ -170,7 +170,7 @@ jobs:
             -ldl -o out/afw_apk_launcher test/afw_apk_launcher.cpp
           echo "--- afw_apk_launcher DT_NEEDED (must use only system libc/libm/libdl)"
           "$TC/llvm-readelf" -dW out/afw_apk_launcher | grep NEEDED
-          mkdir -p out/fw_cls out/sample_cls out/sample_dex
+          mkdir -p out/fw_cls out/sample_cls out/sample_cls2 out/sample_dex out/sample_dex2
           javac --release 8 -Xlint:-options -d out/fw_cls $(find framework/java -name '*.java')
           "$D8" --min-api 24 --output out/afw-framework.jar $(find out/fw_cls -name '*.class')
           "$TC/clang++" --target=x86_64-linux-android24 -shared -fPIC -O2 -fno-exceptions -fno-rtti -nostdlib++ \
@@ -182,9 +182,11 @@ jobs:
           echo "--- libarm64_jni.so ELF header (must be AArch64)"
           "$TC/llvm-readelf" -h out/libarm64_jni.so | grep -E "Class|Machine"
           "$TC/llvm-readelf" -h out/libarm64_jni.so | grep -q "AArch64" || { echo "libarm64_jni.so is not AArch64"; exit 1; }
-          javac --release 8 -Xlint:-options -cp out/fw_cls -d out/sample_cls $(find test/sample_apk/src -name '*.java')
+          javac --release 8 -Xlint:-options -cp out/fw_cls -d out/sample_cls2 $(find test/sample_apk/multidex -name '*.java')
+          "$D8" --min-api 24 --output out/sample_dex2 $(find out/sample_cls2 -name '*.class')
+          javac --release 8 -Xlint:-options -cp out/fw_cls:out/sample_cls2 -d out/sample_cls $(find test/sample_apk/src -name '*.java')
           "$D8" --min-api 24 --output out/sample_dex $(find out/sample_cls -name '*.class')
-          python3 tools/build_sample_apk.py build --dex out/sample_dex/classes.dex --lib out/libsample_jni.so --arm64-lib out/libarm64_jni.so --out out/sample_music_app.apk
+          python3 tools/build_sample_apk.py build --dex out/sample_dex/classes.dex --dex2 out/sample_dex2/classes.dex --lib out/libsample_jni.so --arm64-lib out/libarm64_jni.so --out out/sample_music_app.apk
           echo "--- G2a/G2b/G3 Gate DT_NEEDED (must dynamically link libc++_shared.so across all DSOs and PIEs)"
           for f in out/libcxx_thrower.so out/libcxx_catcher.so out/libdlopen_cxx.so out/cxx_gate_exe out/libg2b_dlopen_tls.so out/g2b_gate_exe out/g3_art_gate_exe; do
             echo "$f:"
@@ -361,7 +363,7 @@ jobs:
           echo "=== libart.so --patch-report --art-gs summary ===" >> out/art-deps-scan.txt
           out/afw-loader out/artfull/art/lib64/libart.so --patch-report --art-gs 2>&1 | grep -E "^(GATE|PATCH REPORT|  fs:|  \[patch\]|  \[audit\] WARNING)" >> out/art-deps-scan.txt || true
           echo "=== Transitive symbol resolution check (AFW_LIB_PATH=out/artfull:out/artfull/art/lib64) ===" >> out/art-deps-scan.txt
-          AFW_LIB_PATH="out/artfull:out/artfull/art/lib64" out/afw-loader out/artfull/art/lib64/libart.so --with-deps --patch-report --art-gs --allow-unproven 2>&1 | grep -E "(missing|unresolved|error:|GATE|Loaded|== dependency|PATCH REPORT|imports missing)" | head -200 >> out/art-deps-scan.txt || true
+          AFW_LIB_PATH="out/artfull:out/artfull/art/lib64" out/afw-loader out/artfull/art/lib64/libart.so --with-deps --patch-report --art-gs 2>&1 | grep -E "(missing|unresolved|error:|GATE|Loaded|== dependency|PATCH REPORT|imports missing)" | head -200 >> out/art-deps-scan.txt || true
           rm -rf out/artfull
           grep -E "^(===|GATE|PATCH REPORT|  fs:|  \[patch\]|  \[audit\] WARNING|imports missing|error:|unresolved)" out/art-deps-scan.txt | tail -n 80
       - name: "G2-1 / G2-4a Measure: bionic pthread/clone/StaticTlsLayout ABI oracle"
@@ -529,6 +531,11 @@ jobs:
           grep -E "UNPROVEN:|^GATE" out/flow.txt
           test "$(grep -c "\[audit\] UNPROVEN: syscall" out/flow.txt)" -eq 4
           grep -q "would REFUSE" out/flow.txt
+          # Rule 6: --art-gs must NEVER allow unproven sites in unpinned/third-party libraries
+          if out/afw-asan out/libflow_test.so --art-gs > out/flow-artgs.txt 2>&1; then
+            cat out/flow-artgs.txt; echo "unpinned libflow_test.so was not refused under --art-gs"; exit 1
+          fi
+          grep -q "refusing to run" out/flow-artgs.txt
           if out/afw-asan out/libfs_gate_test.so > out/fsgate.txt 2>&1; then cat out/fsgate.txt; echo "fs: gate did not refuse"; exit 1; fi
           grep -q "6 unsupported fs: accesses" out/fsgate.txt
           # gs: is the TEB on Windows and nothing rewrites it yet (issue #15)
@@ -805,7 +812,7 @@ jobs:
         shell: cmd
         run: |
           set AFW_LIB_PATH=out\bionic;out\bionic\art\lib64;out
-          out\afw-loader.exe out\g3_art_gate_exe --art-gs --allow-unproven --with-deps --watchdog=60 --exec out\bionic\art out\g3_java_test.jar > out\g3-art-gate.txt 2>&1
+          out\afw-loader.exe out\g3_art_gate_exe --art-gs --with-deps --watchdog=60 --exec out\bionic\art out\g3_java_test.jar > out\g3-art-gate.txt 2>&1
           set rc=%errorlevel%
           type out\g3-art-gate.txt
           echo g3_art_gate_exe exit code %rc%
@@ -834,7 +841,7 @@ jobs:
           clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Fe:out\arm64_emu_test.exe /Foout\a64obj\ tools\arm64_emu_test.c src\arm64_emu.c
           if errorlevel 1 exit /b 1
           out\arm64_emu_test.exe
-      - name: "G4/G5/G6 Gate: turnkey --apk sample_music_app.apk (AXML, AppCompat, x86_64+ARM64 JNI, GLES2, Winsock2 HTTP, WIC PNG, MediaFoundation, Hebrew TTF, Clipboard, Binder, LiveData, GMS, SQLite, AudioTrack, BMP) (required)"
+      - name: "G4/G5/G6 Gate: turnkey --apk sample_music_app.apk (AXML, Multi-DEX, AppCompat, x86_64+ARM64 JNI, GLES2, Winsock2 HTTP, WIC PNG, MediaFoundation, Hebrew TTF, Clipboard, Binder, LiveData, GMS, SQLite, AudioTrack, BMP) (required)"
         timeout-minutes: 3
         shell: cmd
         run: |
@@ -849,7 +856,8 @@ jobs:
           findstr /c:"[afw] APK activity: com.afw.sample.PlayerActivity" out\g4-apk-gate.txt >nul || (echo missing activity & exit /b 1)
           findstr /c:"[afw] extracted x86_64 lib:" out\g4-apk-gate.txt >nul || (echo missing x86_64 lib extraction & exit /b 1)
           findstr /c:"[afw] extracted arm64-v8a lib:" out\g4-apk-gate.txt >nul || (echo missing arm64-v8a lib extraction & exit /b 1)
-          findstr /c:"[SAMPLE_APK] BOOT dsp=AFW-Native-DSP-1.0 asset=\"AFW-Asset-Ready\" png=32x32 http=AFW-HTTP-OK mf_ms=100 arm64=AFW-ARM64-OK:42 clip=AFW-CLIP-OK parcel=OK live=OK gms=0 db_rows=1" out\g4-apk-gate.txt >nul || (echo missing BOOT subsystem check & exit /b 1)
+          findstr /c:"[afw] extracted multi-dex: classes2.dex" out\g4-apk-gate.txt >nul || (echo missing classes2.dex multi-dex extraction & exit /b 1)
+          findstr /c:"[SAMPLE_APK] BOOT dsp=AFW-Native-DSP-1.0 asset=\"AFW-Asset-Ready\" png=32x32 http=AFW-HTTP-OK mf_ms=100 arm64=AFW-ARM64-OK:42 clip=AFW-CLIP-OK parcel=OK live=OK gms=0 multidex=DEX2-OK wifi=true db_rows=1" out\g4-apk-gate.txt >nul || (echo missing BOOT subsystem check & exit /b 1)
           findstr /c:"[SAMPLE_APK] BUTTON_CLICKED taps=1 note=E4" out\g4-apk-gate.txt >nul || (echo injected click did not fire OnClickListener & exit /b 1)
           findstr /c:"[SAMPLE_APK] SUMMARY dsp=AFW-Native-DSP-1.0 asset=AFW-Asset-Ready taps=1 saved_taps=1 http=AFW-HTTP-OK mf_ms=100 arm64=AFW-ARM64-OK:42 gles=OK" out\g4-apk-gate.txt >nul || (echo summary/GLES2/ARM64/SharedPreferences mismatch & exit /b 1)
           findstr /c:"[afw] clean shutdown" out\g4-apk-gate.txt >nul || (echo missing clean shutdown & exit /b 1)

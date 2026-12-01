@@ -717,14 +717,11 @@ static int run_ie_tests(const afw_lib *lib) {
 
 typedef int (SYSV *art_gs_worker_fn)(uint64_t);
 static art_gs_worker_fn g_art_gs_fn;
-#if defined(_WIN32)
-static DWORD WINAPI art_gs_thread(LPVOID p) {
+static void art_gs_thread(void *p) {
     int *out = (int *)p;
-    if (afw_tls_thread_init() != 0) { *out = -1; return 0; }
+    if (afw_tls_thread_init() != 0) { *out = -1; return; }
     *out = g_art_gs_fn(0xCAFEBABE00000042ULL);
-    return 0;
 }
-#endif
 
 static int run_art_gs_tests(const afw_lib *lib) {
     static const char *names[11] = {
@@ -752,8 +749,9 @@ static int run_art_gs_tests(const afw_lib *lib) {
 #if defined(_WIN32)
     {
         int t_bits = 0;
-        HANDLE t = CreateThread(NULL, 0, art_gs_thread, &t_bits, 0, NULL);
-        if (t) { WaitForSingleObject(t, INFINITE); CloseHandle(t); }
+        afw_os_thread t = 0;
+        if (afw_os_thread_start(art_gs_thread, &t_bits, &t) == 0)
+            afw_os_thread_join(t);
         check("second thread runs all 11 gs: checks with independent ARCH_SET_GS base", t_bits == 0x7FF);
     }
 #endif
@@ -918,7 +916,7 @@ int main(int argc, char **argv) {
     } else if (strncmp(argv[1], "--apk=", 6) == 0) {
         apk_path = argv[1] + 6;
         parse_start = 2;
-    } else if (ends_with_ci(argv[1], ".apk")) {
+    } else if (ends_with_ci(argv[1], ".apk") || ends_with_ci(argv[1], ".apks") || ends_with_ci(argv[1], ".xapk")) {
         apk_path = argv[1];
         parse_start = 2;
     } else {
@@ -931,7 +929,7 @@ int main(int argc, char **argv) {
             if (strcmp(argv[a], "--strict") == 0) strict = 1;
             else if (strcmp(argv[a], "--allow-unproven") == 0) afw_load_allow_unproven = 1;
             else if (strcmp(argv[a], "--attest-dump") == 0) afw_attest_dump = 1;
-            else if (strcmp(argv[a], "--art-gs") == 0) { afw_load_enable_art_gs = 1; afw_crash_enable_probe_veh(); }
+            else if (strcmp(argv[a], "--art-gs") == 0) { afw_load_enable_art_gs = 1; }
             else if (strcmp(argv[a], "--headless") == 0) afw_host_set_headless(1);
             else if (strncmp(argv[a], "--width=", 8) == 0) win_w = atoi(argv[a] + 8);
             else if (strncmp(argv[a], "--height=", 9) == 0) win_h = atoi(argv[a] + 9);
@@ -987,8 +985,6 @@ int main(int argc, char **argv) {
     if (afw_net_init() == 0) afw_syscall_set_net_cb(afw_net_syscall);
     if (apk_path) {
         afw_load_enable_art_gs = 1;
-        afw_load_allow_unproven = 1;
-        afw_crash_enable_probe_veh();
     }
     if (afw_load_enable_art_gs) {
         extern void afw_main_abort_diag(uintptr_t sp);

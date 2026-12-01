@@ -330,7 +330,7 @@ typedef struct {
     uint64_t x[31];
     uint64_t sp;
     uint64_t pc;
-    union { uint64_t u[2]; double d[2]; float s[4]; } v[32];
+    union { uint64_t u[2]; double d[2]; float s[4]; uint8_t b[16]; } v[32];
     int N, Z, C, V;
     uint64_t tpidr;
 } arm64_cpu;
@@ -931,7 +931,105 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
                 cpu.v[rd].u[0] = get_reg_zr(&cpu, rn, sf);
             }
         }
-        /* 22. System / Hints / MRS TPIDR_EL0 */
+        /* 22. Data processing 1-source (RBIT/REV16/REV32/REV/CLZ/CLS) */
+        else if ((insn & 0x5FE00000u) == 0x5AC00000u) {
+            int sf = (int)(insn >> 31), opc = (int)((insn >> 10) & 0x3Fu);
+            int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+            uint64_t a = get_reg_zr(&cpu, rn, sf), r = 0;
+            int w = sf ? 64 : 32;
+            if (opc == 0) { /* RBIT */
+                for (int b = 0; b < w; b++) if ((a >> b) & 1ULL) r |= 1ULL << (w - 1 - b);
+            } else if (opc == 1) { /* REV16 */
+                for (int b = 0; b < w; b += 16) {
+                    uint64_t hi = (a >> (b + 8)) & 0xFFULL, lo = (a >> b) & 0xFFULL;
+                    r |= (lo << (b + 8)) | (hi << b);
+                }
+            } else if (opc == 2) { /* REV32 */
+                for (int b = 0; b < w; b += 32) {
+                    uint32_t v = (uint32_t)(a >> b);
+                    uint32_t rv = ((v & 0xFFu) << 24) | ((v & 0xFF00u) << 8) | ((v >> 8) & 0xFF00u) | ((v >> 24) & 0xFFu);
+                    r |= ((uint64_t)rv) << b;
+                }
+            } else if (opc == 3 && sf) { /* REV (64-bit) */
+                for (int b = 0; b < 8; b++) r |= ((a >> (b * 8)) & 0xFFULL) << ((7 - b) * 8);
+            } else if (opc == 4) { /* CLZ */
+                int cnt = 0;
+                for (int b = w - 1; b >= 0; b--) { if ((a >> b) & 1ULL) break; cnt++; }
+                r = (uint64_t)cnt;
+            } else if (opc == 5) { /* CLS */
+                uint64_t sbit = (a >> (w - 1)) & 1ULL;
+                int cnt = 0;
+                for (int b = w - 2; b >= 0; b--) { if (((a >> b) & 1ULL) != sbit) break; cnt++; }
+                r = (uint64_t)cnt;
+            }
+            set_reg_zr(&cpu, rd, r, sf);
+        }
+        /* 23. Load/Store Exclusive & Acquire/Release (LDXR/STXR/LDAXR/STLXR/LDAR/STLR) */
+        else if ((insn & 0x3F000000u) == 0x08000000u) {
+            int size = (int)((insn >> 30) & 3u), o2 = (int)((insn >> 23) & 1u);
+            int L = (int)((insn >> 22) & 1u), o1 = (int)((insn >> 21) & 1u);
+            int rs = (int)((insn >> 16) & 31u), rn = (int)((insn >> 5) & 31u), rt = (int)(insn & 31u);
+            size_t bytes = (size_t)1u << size;
+            uint64_t addr = get_reg_sp(&cpu, rn, 1);
+            if (!o1) {
+                if (L) { /* LDXR / LDAXR / LDAR */
+                    uint64_t v = 0;
+                    memcpy(&v, (const void *)(uintptr_t)addr, bytes);
+                    set_reg_zr(&cpu, rt, v, size == 3);
+                } else { /* STXR / STLXR / STLR */
+                    uint64_t v = get_reg_zr(&cpu, rt, size == 3);
+                    memcpy((void *)(uintptr_t)addr, &v, bytes);
+                    if (!o2) set_reg_zr(&cpu, rs, 0, 0); /* exclusive store succeeded (status=0) */
+                }
+            }
+        }
+        /* 24. Core 128-bit NEON SIMD (MOVI, ORR/AND/EOR/BIC, ADD/SUB vector) */
+        else if ((insn & 0x9F200400u) == 0x0E200400u) { /* SIMD 3-same (ADD/SUB/AND/ORR/EOR) */
+            int Q = (int)((insn >> 30) & 1u), U = (int)((insn >> 29) & 1u);
+            int size = (int)((insn >> 22) & 3u), rm = (int)((insn >> 16) & 31u);
+            int opc = (int)((insn >> 11) & 0x1Fu), rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+            int nbytes = Q ? 16 : 8;
+            uint8_t out[16] = {0};
+            if (opc == 3) { /* bitwise: AND(U=0,sz=0), BIC(U=0,sz=1), ORR(U=0,sz=2), ORN(U=0,sz=3), EOR(U=1,sz=0) */
+                for (int b = 0; b < nbytes; b++) {
+                    uint8_t a = cpu.v[rn].b[b], c = cpu.v[rm].b[b];
+                    if (!U && size == 0) out[b] = a & c;
+                    else if (!U && size == 1) out[b] = (uint8_t)(a & ~c);
+                    else if (!U && size == 2) out[b] = a | c;
+                    else if (!U && size == 3) out[b] = (uint8_t)(a | ~c);
+                    else if (U && size == 0) out[b] = a ^ c;
+                }
+            } else if (opc == 16) { /* ADD (U=0) / SUB (U=1) */
+                int esz = 1 << size, lanes = nbytes / esz;
+                for (int l = 0; l < lanes; l++) {
+                    uint64_t a = 0, c = 0, r = 0;
+                    memcpy(&a, cpu.v[rn].b + l * esz, (size_t)esz);
+                    memcpy(&c, cpu.v[rm].b + l * esz, (size_t)esz);
+                    r = U ? (a - c) : (a + c);
+                    memcpy(out + l * esz, &r, (size_t)esz);
+                }
+            }
+            memcpy(cpu.v[rd].b, out, 16);
+        }
+        else if ((insn & 0x9FF80C00u) == 0x0F000400u) { /* SIMD Modified Immediate (MOVI) */
+            int Q = (int)((insn >> 30) & 1u), op = (int)((insn >> 29) & 1u);
+            int cmode = (int)((insn >> 12) & 0xFu), rd = (int)(insn & 31u);
+            uint8_t imm8 = (uint8_t)((((insn >> 16) & 7u) << 5) | ((insn >> 5) & 0x1Fu));
+            memset(&cpu.v[rd], 0, 16);
+            if (cmode == 0xE && op == 0) { /* MOVI .8B/.16B */
+                memset(cpu.v[rd].b, imm8, Q ? 16 : 8);
+            } else if (cmode == 0xE && op == 1) { /* MOVI .2D (bitmask per byte) */
+                uint64_t pat = 0;
+                for (int b = 0; b < 8; b++) if ((imm8 >> b) & 1u) pat |= 0xFFULL << (b * 8);
+                cpu.v[rd].u[0] = pat;
+                if (Q) cpu.v[rd].u[1] = pat;
+            } else if ((cmode & 9) == 0) { /* MOVI .2S/.4S with LSL */
+                uint32_t v = (uint32_t)imm8 << (((cmode >> 1) & 3) * 8);
+                int lanes = Q ? 4 : 2;
+                for (int l = 0; l < lanes; l++) memcpy(cpu.v[rd].b + l * 4, &v, 4);
+            }
+        }
+        /* 25. System / Hints / MRS TPIDR_EL0 */
         else if ((insn & 0xFFFFF01Fu) == 0xD503201Fu || (insn & 0xFFFFF000u) == 0xD5033000u) {
             /* NOP / YIELD / HINT / DMB / DSB / ISB */
         }

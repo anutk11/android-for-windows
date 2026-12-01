@@ -31,6 +31,9 @@ public final class AfwGles {
     public static native int genBuffer();
     public static native void bindBuffer(int target, int buffer);
     public static native void bufferDataFloats(int target, float[] data, int count);
+    public static native int genTexture();
+    public static native void bindTexture(int target, int texture);
+    public static native void texImage2d(int target, int width, int height, byte[] rgba);
     public static native void vertexAttribPointer(int idx, int size, int type, int stride, int offsetBytes);
     public static native void enableVertexAttrib(int idx);
     public static native void disableVertexAttrib(int idx);

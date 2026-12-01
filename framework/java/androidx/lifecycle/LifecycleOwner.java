@@ -1,3 +1,5 @@
 package androidx.lifecycle;
 
-public interface LifecycleOwner {}
+public interface LifecycleOwner {
+    Lifecycle getLifecycle();
+}

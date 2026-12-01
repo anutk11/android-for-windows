@@ -27,6 +27,7 @@
 #define AFW_GL_UNSIGNED_BYTE      0x1401
 #define AFW_GL_UNSIGNED_SHORT     0x1403
 #define AFW_GL_RGBA               0x1908
+#define AFW_GL_TEXTURE_2D         0x0DE1
 #define AFW_GL_ARRAY_BUFFER       0x8892
 #define AFW_GL_ELEMENT_ARRAY_BUFFER 0x8893
 #define AFW_GL_FRAGMENT_SHADER    0x8B30
@@ -59,6 +60,9 @@ SYSV void     afw_gles_uniform_matrix4fv(int32_t loc, int32_t count, int32_t tra
 SYSV uint32_t afw_gles_gen_buffer(void);
 SYSV void     afw_gles_bind_buffer(uint32_t target, uint32_t buf);
 SYSV void     afw_gles_buffer_data(uint32_t target, int32_t size, const void *data);
+SYSV uint32_t afw_gles_gen_texture(void);
+SYSV void     afw_gles_bind_texture(uint32_t target, uint32_t tex);
+SYSV void     afw_gles_tex_image_2d(uint32_t target, int32_t width, int32_t height, const uint8_t *rgba);
 SYSV void     afw_gles_vertex_attrib_pointer(uint32_t idx, int32_t size, uint32_t type,
                                              int32_t stride, const void *ptr);
 SYSV void     afw_gles_enable_vertex_attrib(uint32_t idx);

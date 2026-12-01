@@ -12,6 +12,7 @@
 #define MAX_GLES_SHADERS 64
 #define MAX_GLES_PROGS   32
 #define MAX_GLES_BUFS    128
+#define MAX_GLES_TEXS    64
 #define MAX_ATTRIBS      8
 
 typedef struct {
@@ -19,6 +20,12 @@ typedef struct {
     int   size;
     void *data;
 } gles_buf;
+
+typedef struct {
+    int      used;
+    int32_t  w, h;
+    uint8_t *rgba;
+} gles_tex;
 
 typedef struct {
     int      enabled;
@@ -51,9 +58,11 @@ typedef struct {
     uint32_t  cur_prog;
     uint32_t  bound_vbo;
     uint32_t  bound_ibo;
+    uint32_t  bound_tex;
     gles_attrib attribs[MAX_ATTRIBS];
     gles_prog   progs[MAX_GLES_PROGS];
     gles_buf    bufs[MAX_GLES_BUFS];
+    gles_tex    texs[MAX_GLES_TEXS];
     int         next_shader;
     uint32_t    last_err;
 } gles_ctx;
@@ -154,6 +163,7 @@ SYSV int32_t afw_gles_destroy_surface(int32_t ctx) {
     free(c->color_buf);
     free(c->depth_buf);
     for (i = 0; i < MAX_GLES_BUFS; i++) free(c->bufs[i].data);
+    for (i = 0; i < MAX_GLES_TEXS; i++) free(c->texs[i].rgba);
     memset(c, 0, sizeof *c);
     if (g_cur_ctx == ctx) g_cur_ctx = 0;
     return 0;
@@ -358,9 +368,53 @@ SYSV void afw_gles_disable_vertex_attrib(uint32_t idx) {
     if (c && idx < MAX_ATTRIBS) c->attribs[idx].enabled = 0;
 }
 
+SYSV uint32_t afw_gles_gen_texture(void) {
+    gles_ctx *c = cur_ctx();
+    int i;
+    if (!c) return 0;
+    for (i = 0; i < MAX_GLES_TEXS; i++) {
+        if (!c->texs[i].used) {
+            c->texs[i].used = 1;
+            c->texs[i].w = 0;
+            c->texs[i].h = 0;
+            c->texs[i].rgba = NULL;
+            return (uint32_t)(i + 1);
+        }
+    }
+    return 0;
+}
+
+SYSV void afw_gles_bind_texture(uint32_t target, uint32_t tex) {
+    gles_ctx *c = cur_ctx();
+    if (!c || target != AFW_GL_TEXTURE_2D) return;
+    c->bound_tex = tex;
+}
+
+SYSV void afw_gles_tex_image_2d(uint32_t target, int32_t width, int32_t height, const uint8_t *rgba) {
+    gles_ctx *c = cur_ctx();
+    gles_tex *t;
+    size_t sz;
+    uint8_t *nb;
+    if (!c || target != AFW_GL_TEXTURE_2D) return;
+    if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return;
+    if (c->bound_tex == 0 || c->bound_tex > MAX_GLES_TEXS || !c->texs[c->bound_tex - 1].used) return;
+    t = &c->texs[c->bound_tex - 1];
+    sz = (size_t)width * (size_t)height * 4u;
+    nb = (uint8_t *)malloc(sz);
+    if (!nb) return;
+    if (rgba) memcpy(nb, rgba, sz);
+    else memset(nb, 0xFF, sz);
+    free(t->rgba);
+    t->rgba = nb;
+    t->w = width;
+    t->h = height;
+}
+
 typedef struct {
     float sx, sy, sz;
     float r, g, b, a;
+    float u, v;
+    int   has_uv;
 } vtx_out;
 
 static int fetch_attrib_vec4(const gles_ctx *c, int attr_idx, int vert_idx, float out[4]) {
@@ -391,6 +445,7 @@ static vtx_out shade_vertex(const gles_ctx *c, int vidx) {
     float p[4] = { 0, 0, 0, 1 };
     float t[4];
     float col[4] = { 1, 1, 1, 1 };
+    float uv[4] = { 0, 0, 0, 0 };
     const gles_prog *pr = (c->cur_prog > 0 && c->cur_prog <= MAX_GLES_PROGS && c->progs[c->cur_prog - 1].used)
                           ? &c->progs[c->cur_prog - 1] : NULL;
     (void)fetch_attrib_vec4(c, 0, vidx, p);
@@ -417,6 +472,9 @@ static vtx_out shade_vertex(const gles_ctx *c, int vidx) {
     } else {
         v.r = 1.0f; v.g = 1.0f; v.b = 1.0f; v.a = 1.0f;
     }
+    v.has_uv = fetch_attrib_vec4(c, 2, vidx, uv);
+    v.u = uv[0];
+    v.v = uv[1];
     return v;
 }
 
@@ -429,6 +487,13 @@ static void raster_tri(gles_ctx *c, vtx_out v0, vtx_out v1, vtx_out v2) {
     if (fabsf(area) < 1e-4f) return;
     if (area < 0.0f) { vtx_out tmp = v1; v1 = v2; v2 = tmp; area = -area; }
     float inv_area = 1.0f / area;
+
+    const gles_tex *tex = NULL;
+    if (v0.has_uv && c->bound_tex > 0 && c->bound_tex <= MAX_GLES_TEXS &&
+        c->texs[c->bound_tex - 1].used && c->texs[c->bound_tex - 1].rgba &&
+        c->texs[c->bound_tex - 1].w > 0 && c->texs[c->bound_tex - 1].h > 0) {
+        tex = &c->texs[c->bound_tex - 1];
+    }
 
     int x0 = (int)floorf(fminf(v0.sx, fminf(v1.sx, v2.sx)));
     int y0 = (int)floorf(fminf(v0.sy, fminf(v1.sy, v2.sy)));
@@ -454,11 +519,24 @@ static void raster_tri(gles_ctx *c, vtx_out v0, vtx_out v1, vtx_out v2) {
                 if (z >= c->depth_buf[row + x]) continue;
                 c->depth_buf[row + x] = z;
             }
-            uint32_t col = rgba_to_argb(
-                w0 * v0.r + w1 * v1.r + w2 * v2.r,
-                w0 * v0.g + w1 * v1.g + w2 * v2.g,
-                w0 * v0.b + w1 * v1.b + w2 * v2.b,
-                w0 * v0.a + w1 * v1.a + w2 * v2.a);
+            float cr = w0 * v0.r + w1 * v1.r + w2 * v2.r;
+            float cg = w0 * v0.g + w1 * v1.g + w2 * v2.g;
+            float cb = w0 * v0.b + w1 * v1.b + w2 * v2.b;
+            float ca = w0 * v0.a + w1 * v1.a + w2 * v2.a;
+            if (tex) {
+                float fu = w0 * v0.u + w1 * v1.u + w2 * v2.u;
+                float fv = w0 * v0.v + w1 * v1.v + w2 * v2.v;
+                if (fu < 0.0f) fu = 0.0f; else if (fu > 1.0f) fu = 1.0f;
+                if (fv < 0.0f) fv = 0.0f; else if (fv > 1.0f) fv = 1.0f;
+                int tx = (int)(fu * (float)(tex->w - 1) + 0.5f);
+                int ty = (int)(fv * (float)(tex->h - 1) + 0.5f);
+                const uint8_t *tp = tex->rgba + ((size_t)ty * (size_t)tex->w + (size_t)tx) * 4u;
+                cr *= (float)tp[0] * (1.0f / 255.0f);
+                cg *= (float)tp[1] * (1.0f / 255.0f);
+                cb *= (float)tp[2] * (1.0f / 255.0f);
+                ca *= (float)tp[3] * (1.0f / 255.0f);
+            }
+            uint32_t col = rgba_to_argb(cr, cg, cb, ca);
             c->color_buf[row + x] = c->blend ? blend_argb(c->color_buf[row + x], col) : col;
         }
     }
@@ -490,19 +568,24 @@ SYSV void afw_gles_draw_arrays(uint32_t mode, int32_t first, int32_t count) {
 SYSV void afw_gles_draw_elements(uint32_t mode, int32_t count, uint32_t type, const void *indices) {
     gles_ctx *c = cur_ctx();
     const uint8_t *base = NULL;
-    int off = 0;
+    int off = 0, avail = 0x7fffffff;
+    int esz = (type == AFW_GL_UNSIGNED_SHORT) ? 2 : 1;
     if (!c || count <= 0) return;
     if (c->bound_ibo > 0 && c->bound_ibo <= MAX_GLES_BUFS && c->bufs[c->bound_ibo - 1].data) {
         base = (const uint8_t *)c->bufs[c->bound_ibo - 1].data;
         off = (int)(uintptr_t)indices;
+        avail = c->bufs[c->bound_ibo - 1].size;
     } else if (indices) {
         base = (const uint8_t *)indices;
     } else {
         return;
     }
+    if (off < 0) return;
     if (mode == AFW_GL_TRIANGLES) {
         for (int32_t i = 0; i + 2 < count; i += 3) {
             int i0, i1, i2;
+            int need = off + (i + 3) * esz;
+            if (need < 0 || need > avail) break;
             if (type == AFW_GL_UNSIGNED_SHORT) {
                 uint16_t s0, s1, s2;
                 memcpy(&s0, base + off + (i + 0) * 2, 2);

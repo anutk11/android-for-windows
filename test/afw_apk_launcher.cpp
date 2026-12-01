@@ -71,6 +71,9 @@ typedef void     (*fn_gles_uniform_mat4fv)(int32_t, int32_t, int32_t, const floa
 typedef uint32_t (*fn_gles_gen_buffer)(void);
 typedef void     (*fn_gles_bind_buffer)(uint32_t, uint32_t);
 typedef void     (*fn_gles_buffer_data)(uint32_t, int32_t, const void *);
+typedef uint32_t (*fn_gles_gen_texture)(void);
+typedef void     (*fn_gles_bind_texture)(uint32_t, uint32_t);
+typedef void     (*fn_gles_tex_image_2d)(uint32_t, int32_t, int32_t, const uint8_t *);
 typedef void     (*fn_gles_vertex_attrib_ptr)(uint32_t, int32_t, uint32_t, int32_t, const void *);
 typedef void     (*fn_gles_enable_va)(uint32_t);
 typedef void     (*fn_gles_disable_va)(uint32_t);
@@ -127,6 +130,9 @@ static fn_gles_uniform_mat4fv  g_gles_uniform_mat4fv = nullptr;
 static fn_gles_gen_buffer      g_gles_gen_buffer = nullptr;
 static fn_gles_bind_buffer     g_gles_bind_buffer = nullptr;
 static fn_gles_buffer_data     g_gles_buffer_data = nullptr;
+static fn_gles_gen_texture     g_gles_gen_texture = nullptr;
+static fn_gles_bind_texture    g_gles_bind_texture = nullptr;
+static fn_gles_tex_image_2d    g_gles_tex_image_2d = nullptr;
 static fn_gles_vertex_attrib_ptr g_gles_vertex_attrib_ptr = nullptr;
 static fn_gles_enable_va       g_gles_enable_va = nullptr;
 static fn_gles_disable_va      g_gles_disable_va = nullptr;
@@ -181,6 +187,9 @@ static bool resolve_host_shims() {
     g_gles_gen_buffer      = reinterpret_cast<fn_gles_gen_buffer>(dlsym(RTLD_DEFAULT, "__afw_gles_gen_buffer"));
     g_gles_bind_buffer     = reinterpret_cast<fn_gles_bind_buffer>(dlsym(RTLD_DEFAULT, "__afw_gles_bind_buffer"));
     g_gles_buffer_data     = reinterpret_cast<fn_gles_buffer_data>(dlsym(RTLD_DEFAULT, "__afw_gles_buffer_data"));
+    g_gles_gen_texture     = reinterpret_cast<fn_gles_gen_texture>(dlsym(RTLD_DEFAULT, "__afw_gles_gen_texture"));
+    g_gles_bind_texture    = reinterpret_cast<fn_gles_bind_texture>(dlsym(RTLD_DEFAULT, "__afw_gles_bind_texture"));
+    g_gles_tex_image_2d    = reinterpret_cast<fn_gles_tex_image_2d>(dlsym(RTLD_DEFAULT, "__afw_gles_tex_image_2d"));
     g_gles_vertex_attrib_ptr = reinterpret_cast<fn_gles_vertex_attrib_ptr>(dlsym(RTLD_DEFAULT, "__afw_gles_vertex_attrib_pointer"));
     g_gles_enable_va       = reinterpret_cast<fn_gles_enable_va>(dlsym(RTLD_DEFAULT, "__afw_gles_enable_vertex_attrib"));
     g_gles_disable_va      = reinterpret_cast<fn_gles_disable_va>(dlsym(RTLD_DEFAULT, "__afw_gles_disable_vertex_attrib"));
@@ -462,6 +471,22 @@ static void JNICALL jni_gles_buffer_data_floats(JNIEnv *env, jclass, jint target
     g_gles_buffer_data(static_cast<uint32_t>(target), count * static_cast<int32_t>(sizeof(float)), ptr);
     env->ReleaseFloatArrayElements(jdata, ptr, JNI_ABORT);
 }
+static jint JNICALL jni_gles_gen_texture(JNIEnv *, jclass) {
+    return g_gles_gen_texture ? static_cast<jint>(g_gles_gen_texture()) : 0;
+}
+static void JNICALL jni_gles_bind_texture(JNIEnv *, jclass, jint target, jint tex) {
+    if (g_gles_bind_texture) g_gles_bind_texture(static_cast<uint32_t>(target), static_cast<uint32_t>(tex));
+}
+static void JNICALL jni_gles_tex_image_2d(JNIEnv *env, jclass, jint target, jint w, jint h, jbyteArray jrgba) {
+    if (!g_gles_tex_image_2d || w <= 0 || h <= 0) return;
+    if (!jrgba) { g_gles_tex_image_2d(static_cast<uint32_t>(target), w, h, nullptr); return; }
+    jsize len = env->GetArrayLength(jrgba);
+    if (static_cast<int64_t>(len) < static_cast<int64_t>(w) * static_cast<int64_t>(h) * 4) return;
+    jbyte *ptr = env->GetByteArrayElements(jrgba, nullptr);
+    if (!ptr) return;
+    g_gles_tex_image_2d(static_cast<uint32_t>(target), w, h, reinterpret_cast<const uint8_t *>(ptr));
+    env->ReleaseByteArrayElements(jrgba, ptr, JNI_ABORT);
+}
 static void JNICALL jni_gles_vertex_attrib_ptr(JNIEnv *, jclass, jint idx, jint size, jint type, jint stride, jint offBytes) {
     if (g_gles_vertex_attrib_ptr) {
         g_gles_vertex_attrib_ptr(static_cast<uint32_t>(idx), size, static_cast<uint32_t>(type),
@@ -689,7 +714,9 @@ int main(int argc, char **argv) {
         javalib + "/okhttp.jar:" +
         javalib + "/conscrypt.jar:" +
         fw_jar;
-    std::string cp = "-Djava.class.path=" + apk_path;
+    /* Leave system classpath empty so AfwLauncher loads classes.dex + classes2..N.dex
+     * + split APKs together in a single unified dalvik.system.PathClassLoader. */
+    std::string cp = "-Djava.class.path=";
     std::string lp = "-Djava.library.path=" + app_lib_dir + ":" + lib64;
 
     std::vector<std::string> opt_strs = {
@@ -793,6 +820,9 @@ int main(int argc, char **argv) {
             { const_cast<char *>("genBuffer"),          const_cast<char *>("()I"),                     reinterpret_cast<void *>(jni_gles_gen_buffer) },
             { const_cast<char *>("bindBuffer"),         const_cast<char *>("(II)V"),                   reinterpret_cast<void *>(jni_gles_bind_buffer) },
             { const_cast<char *>("bufferDataFloats"),   const_cast<char *>("(I[FI)V"),                 reinterpret_cast<void *>(jni_gles_buffer_data_floats) },
+            { const_cast<char *>("genTexture"),         const_cast<char *>("()I"),                     reinterpret_cast<void *>(jni_gles_gen_texture) },
+            { const_cast<char *>("bindTexture"),        const_cast<char *>("(II)V"),                   reinterpret_cast<void *>(jni_gles_bind_texture) },
+            { const_cast<char *>("texImage2d"),         const_cast<char *>("(III[B)V"),                reinterpret_cast<void *>(jni_gles_tex_image_2d) },
             { const_cast<char *>("vertexAttribPointer"),const_cast<char *>("(IIIII)V"),                reinterpret_cast<void *>(jni_gles_vertex_attrib_ptr) },
             { const_cast<char *>("enableVertexAttrib"), const_cast<char *>("(I)V"),                    reinterpret_cast<void *>(jni_gles_enable_va) },
             { const_cast<char *>("disableVertexAttrib"),const_cast<char *>("(I)V"),                    reinterpret_cast<void *>(jni_gles_disable_va) },
