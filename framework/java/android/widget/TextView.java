@@ -64,6 +64,7 @@ public class TextView extends View {
 
     public void setText(CharSequence text) {
         mText = (text != null) ? text : "";
+        requestLayout();
     }
     public void setText(CharSequence text, BufferType type) { setText(text); }
     public void setText(char[] text, int start, int len) {

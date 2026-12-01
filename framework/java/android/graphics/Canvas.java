@@ -241,20 +241,112 @@ public class Canvas {
     }
 
     public void drawPath(Path path, Paint p) {
-        if (path == null || p == null) return;
-        float cx = 0f, cy = 0f, sx = 0f, sy = 0f;
-        boolean has = false;
-        for (int i = 0; i < path.mCmds.size(); i++) {
-            int cmd = path.mCmds.get(i)[0];
-            float[] pt = path.mPts.get(i);
-            if (cmd == Path.CMD_MOVE) {
-                cx = sx = pt[0]; cy = sy = pt[1]; has = true;
-            } else if (cmd == Path.CMD_LINE && has) {
-                drawLine(cx, cy, pt[0], pt[1], p);
-                cx = pt[0]; cy = pt[1];
-            } else if (cmd == Path.CMD_CLOSE && has) {
-                drawLine(cx, cy, sx, sy, p);
-                cx = sx; cy = sy;
+        if (mPixels == null || path == null || p == null || path.mCmds.isEmpty()) return;
+        int color = p.getColor();
+        if (((color >>> 24) & 0xFF) == 0) return;
+
+        Paint.Style style = p.getStyle();
+        if (style != Paint.Style.STROKE) {
+            // Collect polygon edges in screen space across all subpaths and scanline-fill (even-odd)
+            int maxEdges = path.mCmds.size() + 4;
+            float[] ex0 = new float[maxEdges];
+            float[] ey0 = new float[maxEdges];
+            float[] ex1 = new float[maxEdges];
+            float[] ey1 = new float[maxEdges];
+            int nEdges = 0;
+            float minY = Float.POSITIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
+            float cx = 0f, cy = 0f, sx = 0f, sy = 0f;
+            boolean has = false;
+            for (int i = 0; i < path.mCmds.size(); i++) {
+                int cmd = path.mCmds.get(i)[0];
+                float[] pt = path.mPts.get(i);
+                if (cmd == Path.CMD_MOVE) {
+                    if (has && (cx != sx || cy != sy) && nEdges < maxEdges) {
+                        ex0[nEdges] = cx + mTx; ey0[nEdges] = cy + mTy;
+                        ex1[nEdges] = sx + mTx; ey1[nEdges] = sy + mTy;
+                        minY = Math.min(minY, Math.min(ey0[nEdges], ey1[nEdges]));
+                        maxY = Math.max(maxY, Math.max(ey0[nEdges], ey1[nEdges]));
+                        nEdges++;
+                    }
+                    cx = sx = pt[0]; cy = sy = pt[1]; has = true;
+                } else if (cmd == Path.CMD_LINE && has) {
+                    if ((cx != pt[0] || cy != pt[1]) && nEdges < maxEdges) {
+                        ex0[nEdges] = cx + mTx; ey0[nEdges] = cy + mTy;
+                        ex1[nEdges] = pt[0] + mTx; ey1[nEdges] = pt[1] + mTy;
+                        minY = Math.min(minY, Math.min(ey0[nEdges], ey1[nEdges]));
+                        maxY = Math.max(maxY, Math.max(ey0[nEdges], ey1[nEdges]));
+                        nEdges++;
+                    }
+                    cx = pt[0]; cy = pt[1];
+                } else if (cmd == Path.CMD_CLOSE && has) {
+                    if ((cx != sx || cy != sy) && nEdges < maxEdges) {
+                        ex0[nEdges] = cx + mTx; ey0[nEdges] = cy + mTy;
+                        ex1[nEdges] = sx + mTx; ey1[nEdges] = sy + mTy;
+                        minY = Math.min(minY, Math.min(ey0[nEdges], ey1[nEdges]));
+                        maxY = Math.max(maxY, Math.max(ey0[nEdges], ey1[nEdges]));
+                        nEdges++;
+                    }
+                    cx = sx; cy = sy;
+                }
+            }
+            if (has && (cx != sx || cy != sy) && nEdges < maxEdges) {
+                ex0[nEdges] = cx + mTx; ey0[nEdges] = cy + mTy;
+                ex1[nEdges] = sx + mTx; ey1[nEdges] = sy + mTy;
+                minY = Math.min(minY, Math.min(ey0[nEdges], ey1[nEdges]));
+                maxY = Math.max(maxY, Math.max(ey0[nEdges], ey1[nEdges]));
+                nEdges++;
+            }
+            if (nEdges >= 3 && minY < maxY) {
+                int yStart = Math.max(Math.max(0, mClipT), (int) Math.floor(minY));
+                int yEnd = Math.min(Math.min(mH, mClipB), (int) Math.ceil(maxY));
+                int xClipL = Math.max(0, mClipL);
+                int xClipR = Math.min(mW, mClipR);
+                float[] xs = new float[nEdges];
+                int a = (color >>> 24) & 0xFF;
+                for (int y = yStart; y < yEnd; y++) {
+                    float fy = y + 0.5f;
+                    int nx = 0;
+                    for (int e = 0; e < nEdges; e++) {
+                        float y0 = ey0[e], y1 = ey1[e];
+                        if ((y0 <= fy && y1 > fy) || (y1 <= fy && y0 > fy)) {
+                            xs[nx++] = ex0[e] + (fy - y0) * (ex1[e] - ex0[e]) / (y1 - y0);
+                        }
+                    }
+                    if (nx < 2) continue;
+                    // Insertion sort small intersection array
+                    for (int k = 1; k < nx; k++) {
+                        float v = xs[k];
+                        int j = k - 1;
+                        while (j >= 0 && xs[j] > v) { xs[j + 1] = xs[j]; j--; }
+                        xs[j + 1] = v;
+                    }
+                    int row = y * mW;
+                    for (int k = 0; k + 1 < nx; k += 2) {
+                        int x0 = Math.max(xClipL, (int) Math.ceil(xs[k] - 0.5f));
+                        int x1 = Math.min(xClipR, (int) Math.floor(xs[k + 1] + 0.5f));
+                        if (x0 >= x1) continue;
+                        if (a == 255) Arrays.fill(mPixels, row + x0, row + x1, color);
+                        else for (int x = x0; x < x1; x++) mPixels[row + x] = AfwFont.blend(mPixels[row + x], color);
+                    }
+                }
+            }
+        }
+
+        if (style == Paint.Style.STROKE || style == Paint.Style.FILL_AND_STROKE) {
+            float cx = 0f, cy = 0f, sx = 0f, sy = 0f;
+            boolean has = false;
+            for (int i = 0; i < path.mCmds.size(); i++) {
+                int cmd = path.mCmds.get(i)[0];
+                float[] pt = path.mPts.get(i);
+                if (cmd == Path.CMD_MOVE) {
+                    cx = sx = pt[0]; cy = sy = pt[1]; has = true;
+                } else if (cmd == Path.CMD_LINE && has) {
+                    drawLine(cx, cy, pt[0], pt[1], p);
+                    cx = pt[0]; cy = pt[1];
+                } else if (cmd == Path.CMD_CLOSE && has) {
+                    drawLine(cx, cy, sx, sy, p);
+                    cx = sx; cy = sy;
+                }
             }
         }
     }

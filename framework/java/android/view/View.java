@@ -117,6 +117,7 @@ public class View implements Drawable.Callback {
     protected boolean mSelected = false;
     protected boolean mActivated = false;
     protected boolean mLaidOut = false;
+    protected boolean mLayoutRequested = true;
     protected boolean mWillNotDraw = false;
     protected boolean mNestedScrollingEnabled = false;
     private boolean mSaveEnabled = true;
@@ -188,7 +189,7 @@ public class View implements Drawable.Callback {
     public int getWindowVisibility() { return mVisibility; }
     public boolean isAttachedToWindow() { return mParent != null; }
     public boolean isLaidOut() { return mLaidOut; }
-    public boolean isLayoutRequested() { return false; }
+    public boolean isLayoutRequested() { return mLayoutRequested; }
     public boolean isShown() { return mVisibility == VISIBLE; }
     public boolean isInEditMode() { return false; }
     public void setSaveEnabled(boolean enabled) { mSaveEnabled = enabled; }
@@ -233,7 +234,12 @@ public class View implements Drawable.Callback {
     public void setContentDescription(CharSequence contentDescription) { mContentDescription = contentDescription; }
 
     public int getVisibility() { return mVisibility; }
-    public void setVisibility(int v) { mVisibility = v; }
+    public void setVisibility(int v) {
+        if (mVisibility != v) {
+            mVisibility = v;
+            requestLayout();
+        }
+    }
     public boolean isEnabled() { return mEnabled; }
     public void setEnabled(boolean e) { mEnabled = e; }
     public boolean isClickable() { return mClickable; }
@@ -493,7 +499,10 @@ public class View implements Drawable.Callback {
     public boolean getDefaultFocusHighlightEnabled() { return mDefaultFocusHighlightEnabled; }
 
     public ViewGroup.LayoutParams getLayoutParams() { return mLayoutParams; }
-    public void setLayoutParams(ViewGroup.LayoutParams lp) { mLayoutParams = lp; }
+    public void setLayoutParams(ViewGroup.LayoutParams lp) {
+        mLayoutParams = lp;
+        requestLayout();
+    }
 
     public void setOnClickListener(OnClickListener l) {
         mOnClickListener = l;
@@ -538,8 +547,13 @@ public class View implements Drawable.Callback {
     public void invalidate(Rect dirty) {}
     public void postInvalidate() {}
     public void postInvalidateOnAnimation() {}
-    public void requestLayout() {}
-    public void forceLayout() {}
+    public void requestLayout() {
+        mLayoutRequested = true;
+        if (mParent != null && !mParent.isLayoutRequested()) {
+            mParent.requestLayout();
+        }
+    }
+    public void forceLayout() { mLayoutRequested = true; }
 
     public boolean post(Runnable r) {
         return new Handler(Looper.getMainLooper()).post(r);
@@ -646,6 +660,7 @@ public class View implements Drawable.Callback {
         mLaidOut = true;
         if (getWidth() != oldW || getHeight() != oldH) onSizeChanged(getWidth(), getHeight(), oldW, oldH);
         onLayout(changed, l, t, r, b);
+        mLayoutRequested = false;
         if (changed && mLayoutChangeListeners != null) {
             for (OnLayoutChangeListener lcl : mLayoutChangeListeners) {
                 lcl.onLayoutChange(this, l, t, r, b, oldL, oldT, oldR, oldB);

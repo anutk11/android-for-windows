@@ -130,7 +130,23 @@ public class Path {
         }
     }
     public void addPath(Path src) { addPath(src, 0f, 0f); }
-    public void addPath(Path src, Matrix matrix) { addPath(src, 0f, 0f); }
+    public void addPath(Path src, Matrix matrix) {
+        if (src == null) return;
+        if (matrix == null || matrix.isIdentity()) { addPath(src, 0f, 0f); return; }
+        float[] pt = new float[2];
+        for (int i = 0; i < src.mCmds.size(); i++) {
+            int cmd = src.mCmds.get(i)[0];
+            float[] p = src.mPts.get(i);
+            if (cmd == CMD_CLOSE) {
+                close();
+            } else {
+                pt[0] = p[0]; pt[1] = p[1];
+                matrix.mapPoints(pt);
+                if (cmd == CMD_MOVE) moveTo(pt[0], pt[1]);
+                else lineTo(pt[0], pt[1]);
+            }
+        }
+    }
 
     public void offset(float dx, float dy, Path dst) {
         Path target = dst != null ? dst : this;

@@ -464,19 +464,27 @@ public final class AfwLauncher {
                 if (t != null && t.length() > 0) stats[2]++;
             }
         }
-        if (sample.length() < 420 && depth <= 5) {
+        if (sample.length() < 700 && depth <= 8 && (depth <= 5 || visSized)) {
             if (sample.length() > 0) sample.append(" | ");
             sample.append(v.getClass().getSimpleName())
                   .append('[').append(v.getWidth()).append('x').append(v.getHeight())
                   .append('@').append(ax).append(',').append(ay);
             if (v.getVisibility() != View.VISIBLE) sample.append(v.getVisibility() == View.GONE ? ":G" : ":I");
-            if (v.getBackground() != null) sample.append(":bg");
+            if (v.getBackground() != null) {
+                android.graphics.drawable.Drawable bg = v.getBackground();
+                if (bg instanceof android.graphics.drawable.ColorDrawable) {
+                    sample.append(":bg#").append(Integer.toHexString(((android.graphics.drawable.ColorDrawable) bg).getColor()));
+                } else {
+                    sample.append(":bg(").append(bg.getClass().getSimpleName()).append(')');
+                }
+            }
             if (v instanceof android.widget.TextView) {
-                CharSequence t = ((android.widget.TextView) v).getText();
+                android.widget.TextView tv = (android.widget.TextView) v;
+                CharSequence t = tv.getText();
                 if (t != null && t.length() > 0) {
                     String ts = t.toString().replace('\n', ' ');
                     if (ts.length() > 14) ts = ts.substring(0, 14);
-                    sample.append("=\"").append(ts).append('"');
+                    sample.append("=\"").append(ts).append("\"(#").append(Integer.toHexString(tv.getCurrentTextColor())).append(')');
                 }
             }
             sample.append(']');
