@@ -161,4 +161,54 @@ public class PackageManager {
     public void setComponentEnabledSetting(ComponentName componentName, int newState, int flags) {}
     public boolean hasSystemFeature(String name) { return false; }
     public boolean hasSystemFeature(String name, int version) { return false; }
+
+    public static final class PackageInfoFlags {
+        private final long mValue;
+        private PackageInfoFlags(long v) { mValue = v; }
+        public static PackageInfoFlags of(long value) { return new PackageInfoFlags(value); }
+        public long getValue() { return mValue; }
+    }
+    public static final class ApplicationInfoFlags {
+        private final long mValue;
+        private ApplicationInfoFlags(long v) { mValue = v; }
+        public static ApplicationInfoFlags of(long value) { return new ApplicationInfoFlags(value); }
+        public long getValue() { return mValue; }
+    }
+    public static final class ComponentInfoFlags {
+        private final long mValue;
+        private ComponentInfoFlags(long v) { mValue = v; }
+        public static ComponentInfoFlags of(long value) { return new ComponentInfoFlags(value); }
+        public long getValue() { return mValue; }
+    }
+    public static final class ResolveInfoFlags {
+        private final long mValue;
+        private ResolveInfoFlags(long v) { mValue = v; }
+        public static ResolveInfoFlags of(long value) { return new ResolveInfoFlags(value); }
+        public long getValue() { return mValue; }
+    }
+
+    public PackageInfo getPackageInfo(String pkg, PackageInfoFlags flags) throws NameNotFoundException {
+        return getPackageInfo(pkg, (int) flags.getValue());
+    }
+    public ApplicationInfo getApplicationInfo(String pkg, ApplicationInfoFlags flags) {
+        return getApplicationInfo(pkg, (int) flags.getValue());
+    }
+    public ActivityInfo getActivityInfo(ComponentName c, ComponentInfoFlags flags) throws NameNotFoundException {
+        return getActivityInfo(c, (int) flags.getValue());
+    }
+    public ServiceInfo getServiceInfo(ComponentName c, ComponentInfoFlags flags) throws NameNotFoundException {
+        return getServiceInfo(c, (int) flags.getValue());
+    }
+    public ProviderInfo getProviderInfo(ComponentName c, ComponentInfoFlags flags) throws NameNotFoundException {
+        return getProviderInfo(c, (int) flags.getValue());
+    }
+    public ResolveInfo resolveActivity(Intent intent, ResolveInfoFlags flags) {
+        return resolveActivity(intent, (int) flags.getValue());
+    }
+    public List<ResolveInfo> queryIntentActivities(Intent intent, ResolveInfoFlags flags) {
+        return queryIntentActivities(intent, (int) flags.getValue());
+    }
+    public List<ResolveInfo> queryIntentServices(Intent intent, ResolveInfoFlags flags) {
+        return queryIntentServices(intent, (int) flags.getValue());
+    }
 }

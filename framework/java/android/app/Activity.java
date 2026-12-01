@@ -162,6 +162,12 @@ public class Activity extends ContextThemeWrapper
     public Object onRetainNonConfigurationInstance() { return null; }
     public void reportFullyDrawn() {}
 
+    private final android.window.OnBackInvokedDispatcher mBackDispatcher = new android.window.OnBackInvokedDispatcher() {
+        @Override public void registerOnBackInvokedCallback(int priority, android.window.OnBackInvokedCallback callback) {}
+        @Override public void unregisterOnBackInvokedCallback(android.window.OnBackInvokedCallback callback) {}
+    };
+    public android.window.OnBackInvokedDispatcher getOnBackInvokedDispatcher() { return mBackDispatcher; }
+
     public void onBackPressed() { finish(); }
     public boolean requestWindowFeature(int featureId) { return mWindow.requestFeature(featureId); }
 

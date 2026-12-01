@@ -150,24 +150,44 @@ public class LayoutInflater {
             try { v = mFactory.onCreateView(tag, mContext, attrs); } catch (Throwable ignored) {}
         }
 
+        if ("view".equals(tag)) {
+            String clsAttr = node.attrString("class");
+            if (clsAttr != null && !clsAttr.isEmpty()) tag = clsAttr;
+        }
+
         if (v == null) {
             if ("LinearLayout".equals(tag)) v = new LinearLayout(mContext, attrs);
             else if ("FrameLayout".equals(tag)) v = new FrameLayout(mContext, attrs);
             else if ("RelativeLayout".equals(tag)) v = new RelativeLayout(mContext, attrs);
             else if ("ScrollView".equals(tag)) v = new ScrollView(mContext, attrs);
+            else if ("HorizontalScrollView".equals(tag)) v = new HorizontalScrollView(mContext, attrs);
             else if ("ListView".equals(tag)) v = new ListView(mContext, attrs);
+            else if ("ExpandableListView".equals(tag)) v = new ExpandableListView(mContext, attrs);
+            else if ("GridView".equals(tag)) v = new GridView(mContext, attrs);
+            else if ("TableLayout".equals(tag)) v = new TableLayout(mContext, attrs);
+            else if ("TableRow".equals(tag)) v = new TableRow(mContext, attrs);
             else if ("Toolbar".equals(tag)) v = new Toolbar(mContext, attrs);
             else if ("Button".equals(tag)) v = new Button(mContext, attrs);
             else if ("TextView".equals(tag)) v = new TextView(mContext, attrs);
+            else if ("CheckedTextView".equals(tag)) v = new CheckedTextView(mContext, attrs);
+            else if ("Chronometer".equals(tag)) v = new Chronometer(mContext, attrs);
             else if ("EditText".equals(tag)) v = new EditText(mContext, attrs);
-            else if ("ImageView".equals(tag) || "ImageButton".equals(tag)) v = new ImageView(mContext, attrs);
+            else if ("ImageView".equals(tag)) v = new ImageView(mContext, attrs);
+            else if ("ImageButton".equals(tag)) v = new ImageButton(mContext, attrs);
             else if ("SeekBar".equals(tag)) v = new SeekBar(mContext, attrs);
+            else if ("RatingBar".equals(tag)) v = new RatingBar(mContext, attrs);
             else if ("ProgressBar".equals(tag)) v = new ProgressBar(mContext, attrs);
             else if ("CheckBox".equals(tag)) v = new CheckBox(mContext, attrs);
+            else if ("RadioButton".equals(tag)) v = new RadioButton(mContext, attrs);
+            else if ("RadioGroup".equals(tag)) v = new RadioGroup(mContext, attrs);
             else if ("Switch".equals(tag)) v = new Switch(mContext, attrs);
+            else if ("Spinner".equals(tag)) v = new Spinner(mContext, attrs);
+            else if ("SearchView".equals(tag)) v = new SearchView(mContext, attrs);
+            else if ("Space".equals(tag)) v = new Space(mContext, attrs);
+            else if ("ViewStub".equals(tag)) v = new ViewStub(mContext, attrs);
             else if ("WebView".equals(tag)) v = new android.webkit.WebView(mContext, attrs);
             else if ("GLSurfaceView".equals(tag)) v = new android.opengl.GLSurfaceView(mContext, attrs);
-            else if ("View".equals(tag) || "Space".equals(tag) || "ViewStub".equals(tag)) v = new View(mContext, attrs);
+            else if ("View".equals(tag)) v = new View(mContext, attrs);
             else {
                 try {
                     Class<?> c = Class.forName(tag, true, com.afw.AfwLauncher.getAppClassLoader());

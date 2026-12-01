@@ -184,6 +184,14 @@ public final class Parcel {
         return null;
     }
 
+    public <T> T readParcelable(ClassLoader loader, Class<T> clazz) {
+        readString();
+        return null;
+    }
+
+    public java.io.Serializable readSerializable() { return null; }
+    public <T> T readSerializable(ClassLoader loader, Class<T> clazz) { return null; }
+
     public void writeValue(Object v) {
         if (v == null) writeInt(0);
         else if (v instanceof String) { writeInt(1); writeString((String) v); }

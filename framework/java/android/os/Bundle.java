@@ -126,16 +126,36 @@ public final class Bundle implements Parcelable, Cloneable {
         Object o = mMap.get(k);
         return (o instanceof Parcelable) ? (T) o : null;
     }
+    public <T> T getParcelable(String k, Class<T> clazz) {
+        Object o = mMap.get(k);
+        return (clazz != null && clazz.isInstance(o)) ? clazz.cast(o) : null;
+    }
 
     public void putParcelableArray(String k, Parcelable[] v) { mMap.put(k, v); }
     public Parcelable[] getParcelableArray(String k) {
         Object o = mMap.get(k);
         return (o instanceof Parcelable[]) ? (Parcelable[]) o : null;
     }
+    @SuppressWarnings("unchecked")
+    public <T> T[] getParcelableArray(String k, Class<T> clazz) {
+        Object o = mMap.get(k);
+        if (o instanceof Object[] && clazz != null) {
+            Object[] arr = (Object[]) o;
+            T[] out = (T[]) java.lang.reflect.Array.newInstance(clazz, arr.length);
+            for (int i = 0; i < arr.length; i++) out[i] = clazz.isInstance(arr[i]) ? clazz.cast(arr[i]) : null;
+            return out;
+        }
+        return null;
+    }
 
     public void putParcelableArrayList(String k, ArrayList<? extends Parcelable> v) { mMap.put(k, v); }
     @SuppressWarnings("unchecked")
     public <T extends Parcelable> ArrayList<T> getParcelableArrayList(String k) {
+        Object o = mMap.get(k);
+        return (o instanceof ArrayList) ? (ArrayList<T>) o : null;
+    }
+    @SuppressWarnings("unchecked")
+    public <T> ArrayList<T> getParcelableArrayList(String k, Class<? extends T> clazz) {
         Object o = mMap.get(k);
         return (o instanceof ArrayList) ? (ArrayList<T>) o : null;
     }
@@ -146,11 +166,20 @@ public final class Bundle implements Parcelable, Cloneable {
         Object o = mMap.get(k);
         return (o instanceof SparseArray) ? (SparseArray<T>) o : null;
     }
+    @SuppressWarnings("unchecked")
+    public <T> SparseArray<T> getSparseParcelableArray(String k, Class<? extends T> clazz) {
+        Object o = mMap.get(k);
+        return (o instanceof SparseArray) ? (SparseArray<T>) o : null;
+    }
 
     public void putSerializable(String k, Serializable v) { mMap.put(k, v); }
     public Serializable getSerializable(String k) {
         Object o = mMap.get(k);
         return (o instanceof Serializable) ? (Serializable) o : null;
+    }
+    public <T extends Serializable> T getSerializable(String k, Class<T> clazz) {
+        Object o = mMap.get(k);
+        return (clazz != null && clazz.isInstance(o)) ? clazz.cast(o) : null;
     }
 
     public void putBinder(String k, IBinder v) { mMap.put(k, v); }

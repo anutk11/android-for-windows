@@ -141,7 +141,15 @@ public class Intent implements Parcelable, Cloneable {
     public String[] getStringArrayExtra(String k) { return mExtras.getStringArray(k); }
     public Bundle getBundleExtra(String k) { return mExtras.getBundle(k); }
     public <T extends Parcelable> T getParcelableExtra(String k) { return mExtras.getParcelable(k); }
+    public <T> T getParcelableExtra(String k, Class<T> clazz) { return mExtras.getParcelable(k, clazz); }
+    public <T> T[] getParcelableArrayExtra(String k, Class<T> clazz) { return mExtras.getParcelableArray(k, clazz); }
+    public <T> java.util.ArrayList<T> getParcelableArrayListExtra(String k, Class<? extends T> clazz) {
+        return mExtras.getParcelableArrayList(k, clazz);
+    }
     public Serializable getSerializableExtra(String k) { return mExtras.getSerializable(k); }
+    public <T extends Serializable> T getSerializableExtra(String k, Class<T> clazz) {
+        return mExtras.getSerializable(k, clazz);
+    }
     public Bundle getExtras() { return mExtras; }
 
     @Override public int describeContents() { return 0; }
