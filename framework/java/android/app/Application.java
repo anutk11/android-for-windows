@@ -43,9 +43,33 @@ public class Application extends ContextWrapper {
         mAssets = am;
     }
 
+    public interface ActivityLifecycleCallbacks {
+        void onActivityCreated(Activity activity, android.os.Bundle savedInstanceState);
+        void onActivityStarted(Activity activity);
+        void onActivityResumed(Activity activity);
+        void onActivityPaused(Activity activity);
+        void onActivityStopped(Activity activity);
+        void onActivitySaveInstanceState(Activity activity, android.os.Bundle outState);
+        void onActivityDestroyed(Activity activity);
+    }
+
+    private final java.util.List<ActivityLifecycleCallbacks> mActivityLifecycleCallbacks = new java.util.ArrayList<>();
+
+    public void registerActivityLifecycleCallbacks(ActivityLifecycleCallbacks callback) {
+        if (callback != null && !mActivityLifecycleCallbacks.contains(callback)) {
+            mActivityLifecycleCallbacks.add(callback);
+        }
+    }
+
+    public void unregisterActivityLifecycleCallbacks(ActivityLifecycleCallbacks callback) {
+        mActivityLifecycleCallbacks.remove(callback);
+    }
+
     public void onCreate() {}
     public void onTerminate() {}
     public void onLowMemory() {}
+    public void onTrimMemory(int level) {}
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {}
 
     @Override public Context getApplicationContext() { return this; }
     @Override public String getPackageName() { return mPackageName; }

@@ -230,6 +230,10 @@ public final class AfwLauncher {
     }
 
     public static int launch(String apkPath, String dataDirPath) {
+        return launch(apkPath, dataDirPath, null);
+    }
+
+    public static int launch(String apkPath, String dataDirPath, String compatJarPath) {
         java.util.List<ZipFile> splitZips = new java.util.ArrayList<>();
         try {
             sApkPath = apkPath;
@@ -265,6 +269,11 @@ public final class AfwLauncher {
                 dexClassPaths.addAll(extras);
                 byte[] arsc = readZipEntry(zf, "resources.arsc");
                 if (arsc != null) AfwAxml.parseResourcesArscAll(arsc, sResStrings, sResInts);
+            }
+            // Append afw-compat.jar LAST so real APKs always resolve their own bundled
+            // androidx.* / com.google.android.material.* first, while minimal APKs still work.
+            if (compatJarPath != null && !compatJarPath.isEmpty() && new File(compatJarPath).isFile()) {
+                dexClassPaths.add(compatJarPath);
             }
 
             byte[] manifestBytes = readZipEntry(sApkZip, "AndroidManifest.xml");

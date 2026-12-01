@@ -1,17 +1,70 @@
 package android.content.res;
 
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.util.AttributeSet;
 import android.util.DisplayMetrics;
+import android.util.TypedValue;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashMap;
 import java.util.Map;
 
 public class Resources {
+    private static Resources sSystem;
+
     private final AssetManager mAssets;
     private final DisplayMetrics mMetrics;
     private final Configuration mConfig = new Configuration();
     private final Map<Integer, String> mStrings;
     private final Map<Integer, Integer> mInts;
+
+    public static class NotFoundException extends RuntimeException {
+        public NotFoundException() {}
+        public NotFoundException(String name) { super(name); }
+        public NotFoundException(String name, Exception cause) { super(name, cause); }
+    }
+
+    public final class Theme {
+        private int mStyleResId;
+
+        public Theme() {}
+        public Theme(Resources ignored) {}
+
+        public void applyStyle(int resId, boolean force) {
+            if (force || mStyleResId == 0) mStyleResId = resId;
+        }
+
+        public void setTo(Theme other) {
+            if (other != null) mStyleResId = other.mStyleResId;
+        }
+
+        public TypedArray obtainStyledAttributes(int[] attrs) {
+            return new TypedArray(Resources.this, attrs);
+        }
+
+        public TypedArray obtainStyledAttributes(int resid, int[] attrs) throws NotFoundException {
+            return new TypedArray(Resources.this, attrs);
+        }
+
+        public TypedArray obtainStyledAttributes(AttributeSet set, int[] attrs, int defStyleAttr, int defStyleRes) {
+            return new TypedArray(Resources.this, attrs);
+        }
+
+        public boolean resolveAttribute(int resid, TypedValue outValue, boolean resolveRefs) {
+            if (outValue != null) {
+                outValue.type = TypedValue.TYPE_NULL;
+                outValue.data = 0;
+                outValue.resourceId = 0;
+                outValue.string = null;
+            }
+            return false;
+        }
+
+        public Resources getResources() { return Resources.this; }
+        public void rebase() {}
+        public Drawable getDrawable(int id) { return Resources.this.getDrawable(id, this); }
+    }
 
     public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings) {
         this(assets, metrics, strings, null);
@@ -22,11 +75,35 @@ public class Resources {
         mMetrics = (metrics != null) ? metrics : new DisplayMetrics();
         mStrings = (strings != null) ? strings : new HashMap<>();
         mInts = (ints != null) ? ints : new HashMap<>();
+        if (sSystem == null) sSystem = this;
     }
+
+    public Resources(AssetManager assets, DisplayMetrics metrics, Configuration config) {
+        this(assets, metrics, null, null);
+        if (config != null) mConfig.setTo(config);
+    }
+
+    public static Resources getSystem() {
+        if (sSystem == null) {
+            sSystem = new Resources(new AssetManager(null), new DisplayMetrics(), null, null);
+        }
+        return sSystem;
+    }
+
+    public final Theme newTheme() { return new Theme(); }
 
     public DisplayMetrics getDisplayMetrics() { return mMetrics; }
     public Configuration getConfiguration() { return mConfig; }
     public AssetManager getAssets() { return mAssets; }
+    public void updateConfiguration(Configuration config, DisplayMetrics metrics) {
+        if (config != null) mConfig.setTo(config);
+    }
+
+    public CharSequence getText(int id) { return getString(id); }
+    public CharSequence getText(int id, CharSequence def) {
+        String s = mStrings.get(id);
+        return s != null ? s : def;
+    }
 
     public String getString(int id) {
         String s = mStrings.get(id);
@@ -38,9 +115,20 @@ public class Resources {
         try { return String.format(s, formatArgs); } catch (Throwable t) { return s; }
     }
 
+    public String[] getStringArray(int id) { return new String[0]; }
+    public CharSequence[] getTextArray(int id) { return new CharSequence[0]; }
+    public int[] getIntArray(int id) { return new int[0]; }
+    public TypedArray obtainTypedArray(int id) { return new TypedArray(this, new int[0]); }
+
     public String getResourceEntryPath(int id) {
         return mStrings.get(id);
     }
+
+    public String getResourceName(int resid) { return "res/0x" + Integer.toHexString(resid); }
+    public String getResourcePackageName(int resid) { return "android"; }
+    public String getResourceTypeName(int resid) { return "id"; }
+    public String getResourceEntryName(int resid) { return "id_" + Integer.toHexString(resid); }
+    public int getIdentifier(String name, String defType, String defPackage) { return 0; }
 
     public InputStream openRawResource(int id) throws IOException {
         String p = mStrings.get(id);
@@ -52,14 +140,80 @@ public class Resources {
         Integer v = mInts.get(id);
         return v != null ? v : 0xFFFFFFFF;
     }
+
+    public int getColor(int id, Theme theme) {
+        return getColor(id);
+    }
+
+    public ColorStateList getColorStateList(int id) {
+        return ColorStateList.valueOf(getColor(id));
+    }
+
+    public ColorStateList getColorStateList(int id, Theme theme) {
+        return ColorStateList.valueOf(getColor(id));
+    }
+
+    public Drawable getDrawable(int id) {
+        return new ColorDrawable(getColor(id));
+    }
+
+    public Drawable getDrawable(int id, Theme theme) {
+        return getDrawable(id);
+    }
+
+    public Drawable getDrawableForDensity(int id, int density) {
+        return getDrawable(id);
+    }
+
+    public Drawable getDrawableForDensity(int id, int density, Theme theme) {
+        return getDrawable(id);
+    }
+
     public int getInteger(int id) {
         Integer v = mInts.get(id);
         return v != null ? v : 0;
     }
+
     public boolean getBoolean(int id) {
         Integer v = mInts.get(id);
         return v != null && v != 0;
     }
-    public float getDimension(int id) { return 0f; }
-    public int getDimensionPixelSize(int id) { return 0; }
+
+    public float getDimension(int id) {
+        Integer v = mInts.get(id);
+        return v != null ? (float) v : 0f;
+    }
+
+    public int getDimensionPixelSize(int id) {
+        Integer v = mInts.get(id);
+        return v != null ? v : 0;
+    }
+
+    public int getDimensionPixelOffset(int id) {
+        return getDimensionPixelSize(id);
+    }
+
+    public void getValue(int id, TypedValue outValue, boolean resolveRefs) {
+        if (outValue == null) return;
+        String s = mStrings.get(id);
+        if (s != null) {
+            outValue.type = TypedValue.TYPE_STRING;
+            outValue.string = s;
+            outValue.resourceId = id;
+            return;
+        }
+        Integer v = mInts.get(id);
+        if (v != null) {
+            outValue.type = TypedValue.TYPE_INT_DEC;
+            outValue.data = v;
+            outValue.resourceId = id;
+            return;
+        }
+        outValue.type = TypedValue.TYPE_NULL;
+        outValue.data = 0;
+    }
+
+    public void getValueForDensity(int id, int density, TypedValue outValue, boolean resolveRefs) {
+        getValue(id, outValue, resolveRefs);
+    }
 }

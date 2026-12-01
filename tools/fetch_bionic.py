@@ -231,6 +231,24 @@ def extract_art_full(system, out):
                 pass
         os.remove(pimg)
 
+    # Also extract Android 14 /system/framework SDK JARs into art/javalib as bootclasspath
+    # fallback AFTER afw-framework.jar (so pure-Java android.* SDK classes work automatically).
+    sys_jars = (
+        "framework.jar",
+        "framework-graphics.jar",
+        "ext.jar",
+        "org.apache.http.legacy.jar",
+    )
+    for jname in sys_jars:
+        try:
+            ino = system.lookup("/system/framework/" + jname)
+            d = system.data(ino)
+            with open(os.path.join(jar_dir, jname), "wb") as jf:
+                jf.write(d)
+            print("== jar %-24s %9d bytes (system/framework)" % (jname, len(d)))
+        except (FileNotFoundError, IOError, ValueError):
+            pass
+
     # Write minimal headless public.libraries.txt for libnativeloader.so
     # (Android's full /system/etc/public.libraries.txt requires GUI/framework libs like libandroid.so/libvulkan.so)
     etc_dir = os.path.join(out, "art", "etc")

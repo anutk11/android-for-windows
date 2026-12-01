@@ -1,10 +1,10 @@
 package android.app;
 
-import android.content.ContextWrapper;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.ContextThemeWrapper;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
@@ -13,14 +13,14 @@ import android.view.Window;
 import android.view.WindowManager;
 import com.afw.AfwLauncher;
 
-public class Activity extends ContextWrapper {
+public class Activity extends ContextThemeWrapper {
     private Application mApplication;
     private Intent mIntent;
     private Window mWindow;
     private CharSequence mTitle = "Android App";
     private boolean mFinishing = false;
 
-    public Activity() { super(null); }
+    public Activity() { super(); }
 
     public final void attachAfw(Application app, Intent intent) {
         attachBaseContext(app);

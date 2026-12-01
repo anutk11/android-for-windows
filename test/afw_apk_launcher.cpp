@@ -714,6 +714,19 @@ int main(int argc, char **argv) {
         javalib + "/okhttp.jar:" +
         javalib + "/conscrypt.jar:" +
         fw_jar;
+    const char *sys_jars[] = {
+        "framework.jar",
+        "framework-graphics.jar",
+        "ext.jar",
+        "org.apache.http.legacy.jar"
+    };
+    for (const char *sj : sys_jars) {
+        std::string p = javalib + "/" + sj;
+        struct stat st{};
+        if (stat(p.c_str(), &st) == 0 && st.st_size > 0) {
+            bcp += ":" + p;
+        }
+    }
     /* Leave system classpath empty so AfwLauncher loads classes.dex + classes2..N.dex
      * + split APKs together in a single unified dalvik.system.PathClassLoader. */
     std::string cp = "-Djava.class.path=";
@@ -727,7 +740,7 @@ int main(int argc, char **argv) {
         "-Xusejit:false",
         "-Xint",
         "-Xms16m",
-        "-Xmx128m",
+        "-Xmx256m",
         "-Xnorelocate",
         "-Xverify:none"
     };
@@ -863,17 +876,35 @@ int main(int argc, char **argv) {
         vm->DestroyJavaVM();
         return 1;
     }
-    jmethodID launch_mid = env->GetStaticMethodID(launcher_cls, "launch", "(Ljava/lang/String;Ljava/lang/String;)I");
-    if (!launch_mid) {
-        if (env->ExceptionCheck()) env->ExceptionDescribe();
-        std::fprintf(stderr, "[afw] FAIL: GetStaticMethodID(AfwLauncher.launch) failed\n");
-        vm->DestroyJavaVM();
-        return 1;
+    std::string compat_jar;
+    {
+        size_t sl = fw_jar.find_last_of('/');
+        std::string fw_dir = (sl == std::string::npos) ? "." : fw_jar.substr(0, sl);
+        std::string cand = fw_dir + "/afw-compat.jar";
+        struct stat st{};
+        if (stat(cand.c_str(), &st) == 0 && st.st_size > 0) {
+            compat_jar = cand;
+        }
     }
 
+    jmethodID launch_mid3 = env->GetStaticMethodID(launcher_cls, "launch", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I");
+    jint exit_rc = 1;
     jstring japk  = env->NewStringUTF(apk_path.c_str());
     jstring jdata = env->NewStringUTF(data_dir.c_str());
-    jint exit_rc = env->CallStaticIntMethod(launcher_cls, launch_mid, japk, jdata);
+    if (launch_mid3) {
+        jstring jcompat = compat_jar.empty() ? nullptr : env->NewStringUTF(compat_jar.c_str());
+        exit_rc = env->CallStaticIntMethod(launcher_cls, launch_mid3, japk, jdata, jcompat);
+    } else {
+        env->ExceptionClear();
+        jmethodID launch_mid = env->GetStaticMethodID(launcher_cls, "launch", "(Ljava/lang/String;Ljava/lang/String;)I");
+        if (!launch_mid) {
+            if (env->ExceptionCheck()) env->ExceptionDescribe();
+            std::fprintf(stderr, "[afw] FAIL: GetStaticMethodID(AfwLauncher.launch) failed\n");
+            vm->DestroyJavaVM();
+            return 1;
+        }
+        exit_rc = env->CallStaticIntMethod(launcher_cls, launch_mid, japk, jdata);
+    }
     if (env->ExceptionCheck()) {
         env->ExceptionDescribe();
         env->ExceptionClear();

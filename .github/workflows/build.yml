@@ -170,9 +170,11 @@ jobs:
             -ldl -o out/afw_apk_launcher test/afw_apk_launcher.cpp
           echo "--- afw_apk_launcher DT_NEEDED (must use only system libc/libm/libdl)"
           "$TC/llvm-readelf" -dW out/afw_apk_launcher | grep NEEDED
-          mkdir -p out/fw_cls out/sample_cls out/sample_cls2 out/sample_dex out/sample_dex2
-          javac --release 8 -Xlint:-options -d out/fw_cls $(find framework/java -name '*.java')
+          mkdir -p out/fw_cls out/compat_cls out/sample_cls out/sample_cls2 out/sample_dex out/sample_dex2
+          javac --release 8 -Xlint:-options -d out/fw_cls $(find framework/java/com/afw framework/java/android framework/java/javax -name '*.java')
           "$D8" --min-api 24 --output out/afw-framework.jar $(find out/fw_cls -name '*.class')
+          javac --release 8 -Xlint:-options -cp out/fw_cls -d out/compat_cls $(find framework/java/androidx framework/java/com/google -name '*.java')
+          "$D8" --min-api 24 --output out/afw-compat.jar $(find out/compat_cls -name '*.class')
           "$TC/clang++" --target=x86_64-linux-android24 -shared -fPIC -O2 -fno-exceptions -fno-rtti -nostdlib++ \
             -Wl,--pack-dyn-relocs=none -Wl,-soname,libsample_jni.so \
             -lm -o out/libsample_jni.so test/sample_apk/jni/sample_jni.cpp
@@ -182,9 +184,9 @@ jobs:
           echo "--- libarm64_jni.so ELF header (must be AArch64)"
           "$TC/llvm-readelf" -h out/libarm64_jni.so | grep -E "Class|Machine"
           "$TC/llvm-readelf" -h out/libarm64_jni.so | grep -q "AArch64" || { echo "libarm64_jni.so is not AArch64"; exit 1; }
-          javac --release 8 -Xlint:-options -cp out/fw_cls -d out/sample_cls2 $(find test/sample_apk/multidex -name '*.java')
+          javac --release 8 -Xlint:-options -cp out/fw_cls:out/compat_cls -d out/sample_cls2 $(find test/sample_apk/multidex -name '*.java')
           "$D8" --min-api 24 --output out/sample_dex2 $(find out/sample_cls2 -name '*.class')
-          javac --release 8 -Xlint:-options -cp out/fw_cls:out/sample_cls2 -d out/sample_cls $(find test/sample_apk/src -name '*.java')
+          javac --release 8 -Xlint:-options -cp out/fw_cls:out/compat_cls:out/sample_cls2 -d out/sample_cls $(find test/sample_apk/src -name '*.java')
           "$D8" --min-api 24 --output out/sample_dex $(find out/sample_cls -name '*.class')
           python3 tools/build_sample_apk.py build --dex out/sample_dex/classes.dex --dex2 out/sample_dex2/classes.dex --lib out/libsample_jni.so --arm64-lib out/libarm64_jni.so --out out/sample_music_app.apk
           echo "--- G2a/G2b/G3 Gate DT_NEEDED (must dynamically link libc++_shared.so across all DSOs and PIEs)"
@@ -211,6 +213,7 @@ jobs:
             out/g3_java_test.jar
             out/afw_apk_launcher
             out/afw-framework.jar
+            out/afw-compat.jar
             out/sample_music_app.apk
 
   # Gate G1 experiment: static scan of the real bionic libc.so.
@@ -864,6 +867,14 @@ jobs:
           python -I tools\build_sample_apk.py verify-bmp out\sample_screen.bmp
           if errorlevel 1 exit /b 1
           exit /b 0
+      - name: "Real-World Open-Source F-Droid APKs Probe (Vanilla Music, 2048, Fossify Notes, Fossify Music, Markor) (informational)"
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: cmd
+        run: |
+          python -I tools\probe_real_apks.py
+          if exist out\real_apks rmdir /s /q out\real_apks
+          exit /b 0
       - name: "G2-1 Probe (Items 2-5): Windows stack / NT_TIB / VEH / ExitThread probe (informational)"
         continue-on-error: true
         timeout-minutes: 2
@@ -887,11 +898,13 @@ jobs:
       - name: Package
         shell: cmd
         run: |
+          if exist out\real_apks rmdir /s /q out\real_apks
           mkdir pkg
           mkdir pkg\tools
           copy out\afw-loader.exe pkg\
           copy out\afw_apk_launcher pkg\
           copy out\afw-framework.jar pkg\
+          copy out\afw-compat.jar pkg\
           copy out\sample_music_app.apk pkg\
           copy tools\setup_runtime.bat pkg\
           copy tools\run_apk.bat pkg\

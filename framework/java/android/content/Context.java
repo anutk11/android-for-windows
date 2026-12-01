@@ -3,12 +3,28 @@ package android.content;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.content.res.Resources;
+import android.content.res.TypedArray;
+import android.graphics.drawable.Drawable;
+import android.os.Bundle;
+import android.os.Handler;
 import android.os.Looper;
+import android.util.AttributeSet;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.util.concurrent.Executor;
 
 public abstract class Context {
     public static final int MODE_PRIVATE = 0;
+    public static final int MODE_APPEND = 32768;
+    public static final int BIND_AUTO_CREATE = 1;
+    public static final int RECEIVER_EXPORTED = 2;
+    public static final int RECEIVER_NOT_EXPORTED = 4;
+
     public static final String AUDIO_SERVICE = "audio";
     public static final String WINDOW_SERVICE = "window";
     public static final String LAYOUT_INFLATER_SERVICE = "layout_inflater";
@@ -16,6 +32,25 @@ public abstract class Context {
     public static final String NOTIFICATION_SERVICE = "notification";
     public static final String CONNECTIVITY_SERVICE = "connectivity";
     public static final String ACTIVITY_SERVICE = "activity";
+    public static final String POWER_SERVICE = "power";
+    public static final String INPUT_METHOD_SERVICE = "input_method";
+    public static final String ALARM_SERVICE = "alarm";
+    public static final String DISPLAY_SERVICE = "display";
+    public static final String STORAGE_SERVICE = "storage";
+    public static final String TELEPHONY_SERVICE = "phone";
+    public static final String WIFI_SERVICE = "wifi";
+    public static final String UI_MODE_SERVICE = "uimode";
+    public static final String JOB_SCHEDULER_SERVICE = "jobscheduler";
+    public static final String KEYGUARD_SERVICE = "keyguard";
+    public static final String SENSOR_SERVICE = "sensor";
+    public static final String VIBRATOR_SERVICE = "vibrator";
+    public static final String SEARCH_SERVICE = "search";
+    public static final String DOWNLOAD_SERVICE = "download";
+    public static final String ACCESSIBILITY_SERVICE = "accessibility";
+    public static final String MEDIA_SESSION_SERVICE = "media_session";
+    public static final String USER_SERVICE = "user";
+    public static final String LOCALE_SERVICE = "locale";
+    public static final String APP_OPS_SERVICE = "appops";
 
     public abstract Context getApplicationContext();
     public abstract String getPackageName();
@@ -32,6 +67,36 @@ public abstract class Context {
     public abstract Looper getMainLooper();
     public abstract ClassLoader getClassLoader();
 
+    public String getOpPackageName() { return getPackageName(); }
+    public String getAttributionTag() { return null; }
+
+    public Resources.Theme getTheme() {
+        Resources r = getResources();
+        return (r != null ? r : Resources.getSystem()).newTheme();
+    }
+
+    public void setTheme(int resid) {}
+
+    public final TypedArray obtainStyledAttributes(int[] attrs) {
+        return getTheme().obtainStyledAttributes(attrs);
+    }
+
+    public final TypedArray obtainStyledAttributes(int resid, int[] attrs) throws Resources.NotFoundException {
+        return getTheme().obtainStyledAttributes(resid, attrs);
+    }
+
+    public final TypedArray obtainStyledAttributes(AttributeSet set, int[] attrs) {
+        return getTheme().obtainStyledAttributes(set, attrs, 0, 0);
+    }
+
+    public final TypedArray obtainStyledAttributes(AttributeSet set, int[] attrs, int defStyleAttr, int defStyleRes) {
+        return getTheme().obtainStyledAttributes(set, attrs, defStyleAttr, defStyleRes);
+    }
+
+    public final CharSequence getText(int resId) {
+        return getResources().getText(resId);
+    }
+
     public final String getString(int resId) {
         return getResources().getString(resId);
     }
@@ -40,9 +105,110 @@ public abstract class Context {
         return getResources().getString(resId, formatArgs);
     }
 
+    public final int getColor(int id) {
+        return getResources().getColor(id, getTheme());
+    }
+
+    public final ColorStateList getColorStateList(int id) {
+        return getResources().getColorStateList(id, getTheme());
+    }
+
+    public final Drawable getDrawable(int id) {
+        return getResources().getDrawable(id, getTheme());
+    }
+
+    public String getSystemServiceName(Class<?> serviceClass) {
+        if (serviceClass == null) return null;
+        String n = serviceClass.getSimpleName();
+        if ("AudioManager".equals(n)) return AUDIO_SERVICE;
+        if ("WindowManager".equals(n)) return WINDOW_SERVICE;
+        if ("LayoutInflater".equals(n)) return LAYOUT_INFLATER_SERVICE;
+        if ("ClipboardManager".equals(n)) return CLIPBOARD_SERVICE;
+        if ("NotificationManager".equals(n)) return NOTIFICATION_SERVICE;
+        if ("ConnectivityManager".equals(n)) return CONNECTIVITY_SERVICE;
+        if ("ActivityManager".equals(n)) return ACTIVITY_SERVICE;
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    public final <T> T getSystemService(Class<T> serviceClass) {
+        String name = getSystemServiceName(serviceClass);
+        return name != null ? (T) getSystemService(name) : null;
+    }
+
+    public File getNoBackupFilesDir() { return getFilesDir(); }
+    public File getCodeCacheDir() { return getCacheDir(); }
+    public File getExternalCacheDir() { return getCacheDir(); }
+    public File[] getExternalFilesDirs(String type) { return new File[] { getExternalFilesDir(type) }; }
+    public File[] getExternalCacheDirs() { return new File[] { getExternalCacheDir() }; }
+    public File getDataDir() {
+        File f = getFilesDir().getParentFile();
+        return f != null ? f : getFilesDir();
+    }
+    public File getDir(String name, int mode) {
+        File d = new File(getDataDir(), "app_" + name);
+        d.mkdirs();
+        return d;
+    }
+    public File getDatabasePath(String name) {
+        File dir = new File(getDataDir(), "databases");
+        dir.mkdirs();
+        return new File(dir, name);
+    }
+    public File getFileStreamPath(String name) { return new File(getFilesDir(), name); }
+    public FileInputStream openFileInput(String name) throws FileNotFoundException {
+        return new FileInputStream(getFileStreamPath(name));
+    }
+    public FileOutputStream openFileOutput(String name, int mode) throws FileNotFoundException {
+        return new FileOutputStream(getFileStreamPath(name), (mode & MODE_APPEND) != 0);
+    }
+    public boolean deleteFile(String name) { return getFileStreamPath(name).delete(); }
+    public String[] fileList() {
+        String[] list = getFilesDir().list();
+        return list != null ? list : new String[0];
+    }
+
+    public String getPackageCodePath() { return com.afw.AfwLauncher.getApkPath(); }
+    public String getPackageResourcePath() { return com.afw.AfwLauncher.getApkPath(); }
+
     public int checkSelfPermission(String permission) {
+        return PackageManager.PERMISSION_GRANTED;
+    }
+    public int checkPermission(String permission, int pid, int uid) {
+        return PackageManager.PERMISSION_GRANTED;
+    }
+    public int checkCallingOrSelfPermission(String permission) {
         return PackageManager.PERMISSION_GRANTED;
     }
 
     public void startActivity(Intent intent) {}
+    public void startActivity(Intent intent, Bundle options) { startActivity(intent); }
+    public ComponentName startService(Intent service) { return null; }
+    public ComponentName startForegroundService(Intent service) { return startService(service); }
+    public boolean stopService(Intent service) { return false; }
+    public boolean bindService(Intent service, Object conn, int flags) { return false; }
+    public void unbindService(Object conn) {}
+
+    public Intent registerReceiver(BroadcastReceiver receiver, Object filter) { return null; }
+    public Intent registerReceiver(BroadcastReceiver receiver, Object filter, int flags) { return null; }
+    public Intent registerReceiver(BroadcastReceiver receiver, Object filter, String broadcastPermission, Handler scheduler) { return null; }
+    public Intent registerReceiver(BroadcastReceiver receiver, Object filter, String broadcastPermission, Handler scheduler, int flags) { return null; }
+    public void unregisterReceiver(BroadcastReceiver receiver) {}
+    public void sendBroadcast(Intent intent) {}
+    public void sendBroadcast(Intent intent, String receiverPermission) {}
+
+    public Context createConfigurationContext(Configuration overrideConfiguration) { return this; }
+    public Context createDeviceProtectedStorageContext() { return this; }
+    public boolean isDeviceProtectedStorage() { return false; }
+    public boolean isRestricted() { return false; }
+
+    public Executor getMainExecutor() {
+        final Handler h = new Handler(getMainLooper());
+        return new Executor() {
+            @Override public void execute(Runnable command) { h.post(command); }
+        };
+    }
+
+    public void registerComponentCallbacks(Object callback) {}
+    public void unregisterComponentCallbacks(Object callback) {}
 }
