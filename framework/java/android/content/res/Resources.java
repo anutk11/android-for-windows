@@ -53,19 +53,56 @@ public class Resources {
         }
 
         public boolean resolveAttribute(int resid, TypedValue outValue, boolean resolveRefs) {
-            if (outValue != null) {
-                if (resid != 0) {
-                    outValue.type = TypedValue.TYPE_INT_COLOR_ARGB8;
-                    outValue.data = 0xFF6200EE;
-                    outValue.resourceId = resid;
-                    outValue.string = null;
-                    return true;
-                }
+            if (outValue == null || resid == 0) return false;
+            String name = mNames.get(resid);
+            // Return false for motionEasing* / motionDuration* so Material 3 uses built-in defaults
+            if (name != null && (name.startsWith("motionEasing") || name.startsWith("motionDuration"))) {
                 outValue.type = TypedValue.TYPE_NULL;
                 outValue.data = 0;
                 outValue.resourceId = 0;
                 outValue.string = null;
+                return false;
             }
+            if (resid == 0x01010056 || "windowNoTitle".equals(name)
+                    || "isLightTheme".equals(name) || "isMaterialTheme".equals(name) || "isMaterial3Theme".equals(name)) {
+                outValue.type = TypedValue.TYPE_INT_BOOLEAN;
+                outValue.data = 1;
+                outValue.resourceId = resid;
+                outValue.string = null;
+                return true;
+            }
+            if ("windowActionBar".equals(name)) {
+                outValue.type = TypedValue.TYPE_INT_BOOLEAN;
+                outValue.data = 0;
+                outValue.resourceId = resid;
+                outValue.string = null;
+                return true;
+            }
+            if (resid == 0x010102eb || "actionBarSize".equals(name)) {
+                outValue.type = TypedValue.TYPE_DIMENSION;
+                outValue.data = (56 << TypedValue.COMPLEX_MANTISSA_SHIFT) | TypedValue.COMPLEX_UNIT_DIP;
+                outValue.resourceId = resid;
+                outValue.string = null;
+                return true;
+            }
+            boolean isColorAttr = (resid == 0x01010030 || resid == 0x01010031 || resid == 0x01010036
+                || resid == 0x01010038 || resid == 0x01010039 || resid == 0x01010054
+                || resid == 0x01010429 || resid == 0x0101042a || resid == 0x0101042c
+                || resid == 0x01010433 || resid == 0x01010434 || resid == 0x01010435)
+                || (name != null && (name.startsWith("color") || name.startsWith("textColor")
+                    || name.endsWith("Color") || name.endsWith("Background")));
+            if (isColorAttr) {
+                outValue.type = TypedValue.TYPE_INT_COLOR_ARGB8;
+                outValue.data = (name != null && (name.contains("Surface") || name.contains("Background")))
+                    ? 0xFF1E1E24 : 0xFF6200EE;
+                outValue.resourceId = resid;
+                outValue.string = null;
+                return true;
+            }
+            outValue.type = TypedValue.TYPE_NULL;
+            outValue.data = 0;
+            outValue.resourceId = 0;
+            outValue.string = null;
             return false;
         }
 

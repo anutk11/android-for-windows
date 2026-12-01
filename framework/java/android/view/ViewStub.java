@@ -32,7 +32,8 @@ public final class ViewStub extends View {
 
     public View inflate() {
         LayoutInflater inf = mInflater != null ? mInflater : LayoutInflater.from(mContext);
-        ViewGroup parent = getParent();
+        ViewParent vp = getParent();
+        ViewGroup parent = (vp instanceof ViewGroup) ? (ViewGroup) vp : null;
         View v = (mLayoutResource != 0) ? inf.inflate(mLayoutResource, parent, false) : new FrameLayout(mContext);
         if (mInflatedId != NO_ID) v.setId(mInflatedId);
         if (parent != null) {

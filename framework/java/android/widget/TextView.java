@@ -74,6 +74,8 @@ public class TextView extends View {
     }
     public void setText(int resId, BufferType type) { setText(resId); }
     public CharSequence getText() { return mText; }
+    public void setEditableFactory(android.text.Editable.Factory factory) {}
+    public void setSpannableFactory(android.text.Spannable.Factory factory) {}
     public int length() { return mText != null ? mText.length() : 0; }
     public void append(CharSequence text) {
         if (text != null) mText = mText.toString() + text.toString();

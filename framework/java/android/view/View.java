@@ -39,6 +39,39 @@ public class View implements Drawable.Callback {
     public static final int MEASURED_STATE_MASK = 0xff000000;
     public static final int MEASURED_STATE_TOO_SMALL = 0x01000000;
 
+    protected static final int[] EMPTY_STATE_SET = {};
+    protected static final int[] ENABLED_STATE_SET = { 0x0101009e };
+    protected static final int[] FOCUSED_STATE_SET = { 0x0101009c };
+    protected static final int[] SELECTED_STATE_SET = { 0x010100a1 };
+    protected static final int[] PRESSED_STATE_SET = { 0x010100a7 };
+    protected static final int[] WINDOW_FOCUSED_STATE_SET = { 0x0101009d };
+    protected static final int[] ENABLED_FOCUSED_STATE_SET = { 0x0101009e, 0x0101009c };
+    protected static final int[] ENABLED_SELECTED_STATE_SET = { 0x0101009e, 0x010100a1 };
+    protected static final int[] ENABLED_WINDOW_FOCUSED_STATE_SET = { 0x0101009e, 0x0101009d };
+    protected static final int[] FOCUSED_SELECTED_STATE_SET = { 0x0101009c, 0x010100a1 };
+    protected static final int[] FOCUSED_WINDOW_FOCUSED_STATE_SET = { 0x0101009c, 0x0101009d };
+    protected static final int[] SELECTED_WINDOW_FOCUSED_STATE_SET = { 0x010100a1, 0x0101009d };
+    protected static final int[] ENABLED_FOCUSED_SELECTED_STATE_SET = { 0x0101009e, 0x0101009c, 0x010100a1 };
+    protected static final int[] ENABLED_FOCUSED_WINDOW_FOCUSED_STATE_SET = { 0x0101009e, 0x0101009c, 0x0101009d };
+    protected static final int[] ENABLED_SELECTED_WINDOW_FOCUSED_STATE_SET = { 0x0101009e, 0x010100a1, 0x0101009d };
+    protected static final int[] FOCUSED_SELECTED_WINDOW_FOCUSED_STATE_SET = { 0x0101009c, 0x010100a1, 0x0101009d };
+    protected static final int[] ENABLED_FOCUSED_SELECTED_WINDOW_FOCUSED_STATE_SET = { 0x0101009e, 0x0101009c, 0x010100a1, 0x0101009d };
+    protected static final int[] PRESSED_ENABLED_STATE_SET = { 0x010100a7, 0x0101009e };
+    protected static final int[] PRESSED_FOCUSED_STATE_SET = { 0x010100a7, 0x0101009c };
+    protected static final int[] PRESSED_SELECTED_STATE_SET = { 0x010100a7, 0x010100a1 };
+    protected static final int[] PRESSED_WINDOW_FOCUSED_STATE_SET = { 0x010100a7, 0x0101009d };
+    protected static final int[] PRESSED_ENABLED_FOCUSED_STATE_SET = { 0x010100a7, 0x0101009e, 0x0101009c };
+    protected static final int[] PRESSED_ENABLED_SELECTED_STATE_SET = { 0x010100a7, 0x0101009e, 0x010100a1 };
+    protected static final int[] PRESSED_ENABLED_WINDOW_FOCUSED_STATE_SET = { 0x010100a7, 0x0101009e, 0x0101009d };
+    protected static final int[] PRESSED_FOCUSED_SELECTED_STATE_SET = { 0x010100a7, 0x0101009c, 0x010100a1 };
+    protected static final int[] PRESSED_FOCUSED_WINDOW_FOCUSED_STATE_SET = { 0x010100a7, 0x0101009c, 0x0101009d };
+    protected static final int[] PRESSED_SELECTED_WINDOW_FOCUSED_STATE_SET = { 0x010100a7, 0x010100a1, 0x0101009d };
+    protected static final int[] PRESSED_ENABLED_FOCUSED_SELECTED_STATE_SET = { 0x010100a7, 0x0101009e, 0x0101009c, 0x010100a1 };
+    protected static final int[] PRESSED_ENABLED_FOCUSED_WINDOW_FOCUSED_STATE_SET = { 0x010100a7, 0x0101009e, 0x0101009c, 0x0101009d };
+    protected static final int[] PRESSED_ENABLED_SELECTED_WINDOW_FOCUSED_STATE_SET = { 0x010100a7, 0x0101009e, 0x010100a1, 0x0101009d };
+    protected static final int[] PRESSED_FOCUSED_SELECTED_WINDOW_FOCUSED_STATE_SET = { 0x010100a7, 0x0101009c, 0x010100a1, 0x0101009d };
+    protected static final int[] PRESSED_ENABLED_FOCUSED_SELECTED_WINDOW_FOCUSED_STATE_SET = { 0x010100a7, 0x0101009e, 0x0101009c, 0x010100a1, 0x0101009d };
+
     public interface OnClickListener { void onClick(View v); }
     public interface OnLongClickListener { boolean onLongClick(View v); }
     public interface OnTouchListener { boolean onTouch(View v, MotionEvent event); }
@@ -86,6 +119,9 @@ public class View implements Drawable.Callback {
     protected boolean mLaidOut = false;
     protected boolean mWillNotDraw = false;
     protected boolean mNestedScrollingEnabled = false;
+    private boolean mSaveEnabled = true;
+    private boolean mSaveFromParentEnabled = true;
+    private boolean mDuplicateParentState = false;
     protected int mLayoutDirection = LAYOUT_DIRECTION_LTR;
     protected int mSystemUiVisibility = 0;
     protected int mImportantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO;
@@ -120,12 +156,27 @@ public class View implements Drawable.Callback {
     public static int resolveSizeAndState(int size, int measureSpec, int childMeasuredState) {
         return resolveSize(size, measureSpec) | (childMeasuredState & MEASURED_STATE_MASK);
     }
+    public static int getDefaultSize(int size, int measureSpec) {
+        int specMode = MeasureSpec.getMode(measureSpec);
+        int specSize = MeasureSpec.getSize(measureSpec);
+        if (specMode == MeasureSpec.AT_MOST || specMode == MeasureSpec.EXACTLY) return specSize;
+        return size;
+    }
+    protected static int[] mergeDrawableStates(int[] baseState, int[] additionalState) {
+        if (baseState == null) return additionalState != null ? additionalState : EMPTY_STATE_SET;
+        if (additionalState == null) return baseState;
+        int i = baseState.length - 1;
+        while (i >= 0 && baseState[i] == 0) i--;
+        System.arraycopy(additionalState, 0, baseState, i + 1, Math.min(additionalState.length, baseState.length - (i + 1)));
+        return baseState;
+    }
 
     public Context getContext() { return mContext; }
     public Resources getResources() {
         return mContext != null ? mContext.getResources() : Resources.getSystem();
     }
-    public ViewGroup getParent() { return mParent; }
+    public final ViewParent getParent() { return mParent; }
+    public final ViewParent getParentForAccessibility() { return mParent; }
     public View getRootView() {
         View cur = this;
         while (cur.mParent != null) cur = cur.mParent;
@@ -137,8 +188,34 @@ public class View implements Drawable.Callback {
     public int getWindowVisibility() { return mVisibility; }
     public boolean isAttachedToWindow() { return mParent != null; }
     public boolean isLaidOut() { return mLaidOut; }
+    public boolean isLayoutRequested() { return false; }
     public boolean isShown() { return mVisibility == VISIBLE; }
     public boolean isInEditMode() { return false; }
+    public void setSaveEnabled(boolean enabled) { mSaveEnabled = enabled; }
+    public boolean isSaveEnabled() { return mSaveEnabled; }
+    public void setSaveFromParentEnabled(boolean enabled) { mSaveFromParentEnabled = enabled; }
+    public boolean isSaveFromParentEnabled() { return mSaveFromParentEnabled; }
+    public void setDuplicateParentStateEnabled(boolean enabled) { mDuplicateParentState = enabled; }
+    public boolean isDuplicateParentStateEnabled() { return mDuplicateParentState; }
+    public void setHapticFeedbackEnabled(boolean hapticFeedbackEnabled) {}
+    public boolean isHapticFeedbackEnabled() { return false; }
+    public void setSoundEffectsEnabled(boolean soundEffectsEnabled) {}
+    public boolean isSoundEffectsEnabled() { return false; }
+    public boolean canResolveLayoutDirection() { return true; }
+    public boolean isLayoutDirectionResolved() { return true; }
+    public boolean canResolveTextDirection() { return true; }
+    public boolean isTextDirectionResolved() { return true; }
+    public int getTextDirection() { return 0; }
+    public boolean canResolveTextAlignment() { return true; }
+    public boolean isTextAlignmentResolved() { return true; }
+    public int getTextAlignment() { return 0; }
+    protected int[] onCreateDrawableState(int extraSpace) {
+        int[] base = mEnabled ? ENABLED_STATE_SET : EMPTY_STATE_SET;
+        if (extraSpace == 0) return base;
+        int[] out = new int[base.length + extraSpace];
+        System.arraycopy(base, 0, out, 0, base.length);
+        return out;
+    }
 
     public int getId() { return mId; }
     public void setId(int id) { mId = id; }

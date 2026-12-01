@@ -78,6 +78,7 @@ public class ViewConfiguration {
     public static long getGlobalActionKeyTimeout() { return 500L; }
     public static float getScrollFriction() { return 0.015f; }
     public static long getDefaultActionModeHideDuration() { return 2000L; }
+    public static float getAmbiguousGestureMultiplier() { return 2.0f; }
     public float getScaledAmbiguousGestureMultiplier() { return 2.0f; }
     public boolean hasPermanentMenuKey() { return true; }
     public boolean shouldShowMenuShortcutsWhenKeyboardPresent() { return true; }

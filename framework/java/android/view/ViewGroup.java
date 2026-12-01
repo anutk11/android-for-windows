@@ -6,7 +6,7 @@ import android.util.AttributeSet;
 import java.util.ArrayList;
 import java.util.List;
 
-public abstract class ViewGroup extends View {
+public abstract class ViewGroup extends View implements ViewParent {
     public static class LayoutParams {
         public static final int MATCH_PARENT = -1;
         public static final int FILL_PARENT  = -1;
@@ -260,4 +260,34 @@ public abstract class ViewGroup extends View {
         }
         return false;
     }
+
+    // ViewParent implementation
+    @Override public void requestTransparentRegion(View child) {}
+    @Override public void invalidateChild(View child, android.graphics.Rect r) { invalidate(); }
+    @Override public ViewParent invalidateChildInParent(int[] location, android.graphics.Rect r) { return mParent; }
+    @Override public void requestChildFocus(View child, View focused) {}
+    @Override public void recomputeViewAttributes(View child) {}
+    @Override public void clearChildFocus(View child) {}
+    @Override public boolean getChildVisibleRect(View child, android.graphics.Rect r, android.graphics.Point offset) { return true; }
+    @Override public View keyboardNavigationClusterSearch(View currentCluster, int direction) { return null; }
+    @Override public void focusableViewAvailable(View v) {}
+    @Override public boolean showContextMenuForChild(View originalView) { return false; }
+    @Override public boolean showContextMenuForChild(View originalView, float x, float y) { return false; }
+    @Override public void createContextMenu(ContextMenu menu) {}
+    @Override public ActionMode startActionModeForChild(View originalView, ActionMode.Callback callback) { return null; }
+    @Override public ActionMode startActionModeForChild(View originalView, ActionMode.Callback callback, int type) { return null; }
+    @Override public void childDrawableStateChanged(View child) {}
+    @Override public boolean requestChildRectangleOnScreen(View child, android.graphics.Rect rectangle, boolean immediate) { return false; }
+    @Override public boolean requestSendAccessibilityEvent(View child, android.view.accessibility.AccessibilityEvent event) { return false; }
+    @Override public void childHasTransientStateChanged(View child, boolean hasTransientState) {}
+    @Override public void requestFitSystemWindows() {}
+    @Override public void notifySubtreeAccessibilityStateChanged(View child, View source, int changeType) {}
+    @Override public boolean onStartNestedScroll(View child, View target, int nestedScrollAxes) { return false; }
+    @Override public void onNestedScrollAccepted(View child, View target, int nestedScrollAxes) {}
+    @Override public void onStopNestedScroll(View target) {}
+    @Override public void onNestedScroll(View target, int dxConsumed, int dyConsumed, int dxUnconsumed, int dyUnconsumed) {}
+    @Override public void onNestedPreScroll(View target, int dx, int dy, int[] consumed) {}
+    @Override public boolean onNestedFling(View target, float velocityX, float velocityY, boolean consumed) { return false; }
+    @Override public boolean onNestedPreFling(View target, float velocityX, float velocityY) { return false; }
+    @Override public boolean onNestedPrePerformAccessibilityAction(View target, int action, android.os.Bundle arguments) { return false; }
 }
