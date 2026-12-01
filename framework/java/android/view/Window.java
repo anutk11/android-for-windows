@@ -143,12 +143,40 @@ public class Window {
     public void setBackgroundDrawableResource(int resId) {
         if (mContext != null) mDecor.setBackground(mContext.getDrawable(resId));
     }
+    private boolean mStatusBarContrastEnforced = false;
+    private boolean mNavBarContrastEnforced = false;
+    private int mNavBarDividerColor = 0;
+    private int mSystemBarsAppearance = 0;
+    private int mSystemBarsBehavior = 0;
+
+    private final WindowInsetsController mInsetsController = new WindowInsetsController() {
+        @Override public void show(int types) {}
+        @Override public void hide(int types) {}
+        @Override public void controlWindowInsetsAnimation(int types, long durationMillis,
+                android.view.animation.Interpolator interpolator, android.os.CancellationSignal cancellationSignal,
+                WindowInsetsAnimationControlListener listener) {}
+        @Override public void setSystemBarsAppearance(int appearance, int mask) {
+            mSystemBarsAppearance = (mSystemBarsAppearance & ~mask) | (appearance & mask);
+        }
+        @Override public int getSystemBarsAppearance() { return mSystemBarsAppearance; }
+        @Override public void setSystemBarsBehavior(int behavior) { mSystemBarsBehavior = behavior; }
+        @Override public int getSystemBarsBehavior() { return mSystemBarsBehavior; }
+        @Override public void addOnControllableInsetsChangedListener(OnControllableInsetsChangedListener listener) {}
+        @Override public void removeOnControllableInsetsChangedListener(OnControllableInsetsChangedListener listener) {}
+    };
+
     public void setStatusBarColor(int color) { mStatusBarColor = color; }
     public int getStatusBarColor() { return mStatusBarColor; }
     public void setNavigationBarColor(int color) { mNavBarColor = color; }
     public int getNavigationBarColor() { return mNavBarColor; }
+    public void setStatusBarContrastEnforced(boolean ensureContrast) { mStatusBarContrastEnforced = ensureContrast; }
+    public boolean isStatusBarContrastEnforced() { return mStatusBarContrastEnforced; }
+    public void setNavigationBarContrastEnforced(boolean enforceContrast) { mNavBarContrastEnforced = enforceContrast; }
+    public boolean isNavigationBarContrastEnforced() { return mNavBarContrastEnforced; }
+    public void setNavigationBarDividerColor(int dividerColor) { mNavBarDividerColor = dividerColor; }
+    public int getNavigationBarDividerColor() { return mNavBarDividerColor; }
     public void setDecorFitsSystemWindows(boolean decorFitsSystemWindows) {}
-    public WindowInsetsController getInsetsController() { return null; }
+    public WindowInsetsController getInsetsController() { return mInsetsController; }
     public boolean superDispatchKeyEvent(KeyEvent event) { return mDecor.dispatchKeyEvent(event); }
     public boolean superDispatchTouchEvent(MotionEvent event) { return mDecor.dispatchTouchEvent(event); }
     public void invalidatePanelMenu(int featureId) {}

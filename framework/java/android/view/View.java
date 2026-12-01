@@ -288,6 +288,27 @@ public class View {
     public void setForeground(Drawable foreground) {}
     public Drawable getForeground() { return null; }
 
+    public static final int LAYER_TYPE_NONE = 0;
+    public static final int LAYER_TYPE_SOFTWARE = 1;
+    public static final int LAYER_TYPE_HARDWARE = 2;
+
+    private ViewOutlineProvider mOutlineProvider = ViewOutlineProvider.BACKGROUND;
+    private boolean mClipToOutline = false;
+    private int mLayerType = LAYER_TYPE_NONE;
+
+    public ViewOutlineProvider getOutlineProvider() { return mOutlineProvider; }
+    public void setOutlineProvider(ViewOutlineProvider provider) {
+        mOutlineProvider = provider != null ? provider : ViewOutlineProvider.BACKGROUND;
+    }
+    public void setClipToOutline(boolean clipToOutline) { mClipToOutline = clipToOutline; }
+    public boolean getClipToOutline() { return mClipToOutline; }
+    public void invalidateOutline() {}
+    public void setScrollContainer(boolean isScrollContainer) {}
+    public void setLayerType(int layerType, android.graphics.Paint paint) { mLayerType = layerType; }
+    public int getLayerType() { return mLayerType; }
+    public final void saveAttributeDataForStyleable(Context context, int[] styleable, AttributeSet attrs,
+            android.content.res.TypedArray t, int defStyleAttr, int defStyleRes) {}
+
     public int getMinimumWidth() { return mMinWidth; }
     public int getMinimumHeight() { return mMinHeight; }
     public void setMinimumWidth(int w) { mMinWidth = w; }
