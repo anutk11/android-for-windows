@@ -92,8 +92,32 @@ public class ContentResolver {
     public void unregisterContentObserver(android.database.ContentObserver observer) {}
     public void notifyChange(Uri uri, android.database.ContentObserver observer) {}
 
+    public int getUserId() { return 0; }
+    public String getPackageName() {
+        android.app.Application app = com.afw.AfwLauncher.getApplication();
+        return app != null ? app.getPackageName() : "com.afw.app";
+    }
+
     public InputStream openInputStream(Uri uri) throws IOException {
         if (uri == null) throw new IOException("Null URI");
-        return new FileInputStream(uri.getPath());
+        if ("android.resource".equals(uri.getScheme())) {
+            android.content.res.Resources res = android.content.res.Resources.getSystem();
+            java.util.List<String> segs = uri.getPathSegments();
+            if (segs != null && !segs.isEmpty()) {
+                if (segs.size() == 1) {
+                    try {
+                        int id = Integer.parseInt(segs.get(0));
+                        return res.openRawResource(id);
+                    } catch (NumberFormatException ignored) {}
+                } else if (segs.size() >= 2) {
+                    int id = res.getIdentifier(segs.get(1), segs.get(0), uri.getAuthority());
+                    if (id != 0) return res.openRawResource(id);
+                }
+            }
+            throw new IOException("Resource not found: " + uri);
+        }
+        String p = uri.getPath();
+        if (p == null) throw new IOException("No path in URI: " + uri);
+        return new FileInputStream(p);
     }
 }

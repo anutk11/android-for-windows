@@ -214,8 +214,20 @@ public class Resources {
         String n = mNames.get(resid);
         return n != null ? ("app:res/" + n) : ("res/0x" + Integer.toHexString(resid));
     }
-    public String getResourcePackageName(int resid) { return "android"; }
-    public String getResourceTypeName(int resid) { return "id"; }
+    public String getResourcePackageName(int resid) {
+        if ((resid >>> 24) == 0x01) return "android";
+        android.app.Application app = com.afw.AfwLauncher.getApplication();
+        return app != null ? app.getPackageName() : "com.afw.app";
+    }
+    public String getResourceTypeName(int resid) {
+        String p = mStrings.get(resid);
+        if (p != null) {
+            if (p.endsWith(".png") || p.endsWith(".jpg") || p.endsWith(".webp") || p.endsWith(".gif")) return "drawable";
+            if (p.contains("/raw/")) return "raw";
+            if (p.contains("/layout/")) return "layout";
+        }
+        return "drawable";
+    }
     public String getResourceEntryName(int resid) {
         String n = mNames.get(resid);
         return n != null ? n : ("id_" + Integer.toHexString(resid));

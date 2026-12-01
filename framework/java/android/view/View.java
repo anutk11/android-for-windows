@@ -459,7 +459,15 @@ public class View implements Drawable.Callback {
     public PorterDuff.Mode getBackgroundTintMode() { return mBackgroundTintMode; }
     protected void drawableStateChanged() {}
     public void refreshDrawableState() { drawableStateChanged(); }
-    public int[] getDrawableState() { return new int[0]; }
+    public int[] getDrawableState() { return onCreateDrawableState(0); }
+    public void jumpDrawablesToCurrentState() {
+        if (mBackground != null) mBackground.jumpToCurrentState();
+    }
+    private boolean mDefaultFocusHighlightEnabled = true;
+    public void setDefaultFocusHighlightEnabled(boolean defaultFocusHighlightEnabled) {
+        mDefaultFocusHighlightEnabled = defaultFocusHighlightEnabled;
+    }
+    public boolean getDefaultFocusHighlightEnabled() { return mDefaultFocusHighlightEnabled; }
 
     public ViewGroup.LayoutParams getLayoutParams() { return mLayoutParams; }
     public void setLayoutParams(ViewGroup.LayoutParams lp) { mLayoutParams = lp; }

@@ -8,13 +8,47 @@ import android.view.ViewGroup;
 
 public class FrameLayout extends ViewGroup {
     public static class LayoutParams extends MarginLayoutParams {
-        public int gravity = Gravity.NO_GRAVITY;
+        public static final int UNSPECIFIED_GRAVITY = -1;
+        public int gravity = UNSPECIFIED_GRAVITY;
+        public LayoutParams(Context c, AttributeSet attrs) {
+            super(c, attrs);
+            if (attrs != null) {
+                gravity = attrs.getAttributeIntValue(null, "layout_gravity", UNSPECIFIED_GRAVITY);
+            }
+        }
         public LayoutParams(int w, int h) { super(w, h); }
         public LayoutParams(int w, int h, int grav) { super(w, h); gravity = grav; }
+        public LayoutParams(ViewGroup.LayoutParams src) { super(src); }
+        public LayoutParams(MarginLayoutParams src) { super(src); }
+        public LayoutParams(LayoutParams src) {
+            super(src);
+            if (src != null) gravity = src.gravity;
+        }
     }
 
     public FrameLayout(Context ctx) { super(ctx); }
     public FrameLayout(Context ctx, AttributeSet attrs) { super(ctx, attrs); }
+    public FrameLayout(Context ctx, AttributeSet attrs, int defStyleAttr) { super(ctx, attrs, defStyleAttr); }
+    public FrameLayout(Context ctx, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
+        super(ctx, attrs, defStyleAttr, defStyleRes);
+    }
+
+    @Override
+    protected boolean checkLayoutParams(ViewGroup.LayoutParams p) {
+        return p instanceof LayoutParams;
+    }
+
+    @Override
+    public LayoutParams generateLayoutParams(AttributeSet attrs) {
+        return new LayoutParams(getContext(), attrs);
+    }
+
+    @Override
+    protected ViewGroup.LayoutParams generateLayoutParams(ViewGroup.LayoutParams lp) {
+        if (lp instanceof LayoutParams) return new LayoutParams((LayoutParams) lp);
+        if (lp instanceof MarginLayoutParams) return new LayoutParams((MarginLayoutParams) lp);
+        return new LayoutParams(lp);
+    }
 
     @Override
     protected LayoutParams generateDefaultLayoutParams() {
@@ -57,8 +91,10 @@ public class FrameLayout extends ViewGroup {
                 MarginLayoutParams mlp = (MarginLayoutParams) lp;
                 lm = mlp.leftMargin; tm = mlp.topMargin; rm = mlp.rightMargin; bm = mlp.bottomMargin;
             }
-            if (lp instanceof LayoutParams && ((LayoutParams) lp).gravity != Gravity.NO_GRAVITY)
-                grav = ((LayoutParams) lp).gravity;
+            if (lp instanceof LayoutParams) {
+                int lg = ((LayoutParams) lp).gravity;
+                if (lg != LayoutParams.UNSPECIFIED_GRAVITY && lg != Gravity.NO_GRAVITY) grav = lg;
+            }
             int cw = c.getMeasuredWidth();
             int ch = c.getMeasuredHeight();
             int cx = mPadLeft + lm;

@@ -133,6 +133,7 @@ public abstract class Context {
         if ("NotificationManager".equals(n)) return NOTIFICATION_SERVICE;
         if ("ConnectivityManager".equals(n)) return CONNECTIVITY_SERVICE;
         if ("ActivityManager".equals(n)) return ACTIVITY_SERVICE;
+        if ("AccessibilityManager".equals(n)) return ACCESSIBILITY_SERVICE;
         return null;
     }
 

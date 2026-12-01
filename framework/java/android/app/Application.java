@@ -28,6 +28,8 @@ public class Application extends ContextWrapper {
     private final NotificationManager mNotificationManager = new NotificationManager();
     private final android.net.ConnectivityManager mConnectivityManager = new android.net.ConnectivityManager();
     private final ActivityManager mActivityManager = new ActivityManager();
+    private final android.view.accessibility.AccessibilityManager mAccessibilityManager =
+        new android.view.accessibility.AccessibilityManager();
     private final WindowManager mWindowManager = new WindowManager() {
         private final Display mDisplay = new Display();
         @Override public Display getDefaultDisplay() { return mDisplay; }
@@ -119,6 +121,7 @@ public class Application extends ContextWrapper {
         if (NOTIFICATION_SERVICE.equals(name)) return mNotificationManager;
         if (CONNECTIVITY_SERVICE.equals(name)) return mConnectivityManager;
         if (ACTIVITY_SERVICE.equals(name)) return mActivityManager;
+        if (ACCESSIBILITY_SERVICE.equals(name)) return mAccessibilityManager;
         return null;
     }
 }
