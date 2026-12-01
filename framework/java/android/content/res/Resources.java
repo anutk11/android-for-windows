@@ -19,6 +19,7 @@ public class Resources {
     private final Map<Integer, String> mStrings;
     private final Map<Integer, Integer> mInts;
     private final Map<Integer, String> mNames;
+    private final Map<Integer, Integer> mTypes;
 
     public static class NotFoundException extends RuntimeException {
         public NotFoundException() {}
@@ -112,20 +113,26 @@ public class Resources {
     }
 
     public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings) {
-        this(assets, metrics, strings, null, null);
+        this(assets, metrics, strings, null, null, null);
     }
 
     public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings, Map<Integer, Integer> ints) {
-        this(assets, metrics, strings, ints, null);
+        this(assets, metrics, strings, ints, null, null);
     }
 
     public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings,
                      Map<Integer, Integer> ints, Map<Integer, String> names) {
+        this(assets, metrics, strings, ints, names, null);
+    }
+
+    public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings,
+                     Map<Integer, Integer> ints, Map<Integer, String> names, Map<Integer, Integer> types) {
         mAssets = assets;
         mMetrics = (metrics != null) ? metrics : new DisplayMetrics();
         mStrings = (strings != null) ? strings : new HashMap<>();
         mInts = (ints != null) ? ints : new HashMap<>();
         mNames = (names != null) ? names : new HashMap<>();
+        mTypes = (types != null) ? types : new HashMap<>();
         mConfig.setToDefaults();
         mConfig.orientation = Configuration.ORIENTATION_PORTRAIT;
         mConfig.densityDpi = 160;
@@ -138,13 +145,13 @@ public class Resources {
     }
 
     public Resources(AssetManager assets, DisplayMetrics metrics, Configuration config) {
-        this(assets, metrics, null, null, null);
+        this(assets, metrics, null, null, null, null);
         if (config != null) mConfig.setTo(config);
     }
 
     public static Resources getSystem() {
         if (sSystem == null) {
-            sSystem = new Resources(new AssetManager(null), new DisplayMetrics(), null, null, null);
+            sSystem = new Resources(new AssetManager(null), new DisplayMetrics(), null, null, null, null);
         }
         return sSystem;
     }
@@ -321,8 +328,16 @@ public class Resources {
                                 if ("solid".equals(ch.tag)) {
                                     com.afw.AfwAxml.Attr ca = ch.attr("color");
                                     if (ca != null) {
-                                        int c = (ca.valueType == com.afw.AfwAxml.TYPE_REFERENCE)
-                                            ? getColor(ca.valueData) : ca.valueData;
+                                        int c;
+                                        if (ca.valueType == com.afw.AfwAxml.TYPE_REFERENCE) {
+                                            c = getColor(ca.valueData);
+                                        } else if (ca.valueType == TypedValue.TYPE_ATTRIBUTE) {
+                                            TypedValue tv = new TypedValue();
+                                            c = (newTheme().resolveAttribute(ca.valueData, tv, true)
+                                                && tv.type >= 0x1c && tv.type <= 0x1f) ? tv.data : 0xFF6200EE;
+                                        } else {
+                                            c = ca.valueData;
+                                        }
                                         gd.setColor(c);
                                     }
                                 }
@@ -357,6 +372,15 @@ public class Resources {
         return v != null ? v : 0;
     }
 
+    public float getFloat(int id) {
+        Integer v = mInts.get(id);
+        if (v == null) return 0f;
+        Integer t = mTypes.get(id);
+        if (t != null && t == TypedValue.TYPE_FLOAT) return Float.intBitsToFloat(v);
+        if (t != null && t == TypedValue.TYPE_DIMENSION) return TypedValue.complexToDimension(v, mMetrics);
+        return (float) v;
+    }
+
     public boolean getBoolean(int id) {
         Integer v = mInts.get(id);
         return v != null && v != 0;
@@ -364,16 +388,41 @@ public class Resources {
 
     public float getDimension(int id) {
         Integer v = mInts.get(id);
-        return v != null ? (float) v : 0f;
+        if (v == null) return 0f;
+        Integer t = mTypes.get(id);
+        if (t != null && t == TypedValue.TYPE_DIMENSION) {
+            return TypedValue.complexToDimension(v, mMetrics);
+        }
+        if (t != null && t == TypedValue.TYPE_FLOAT) {
+            return Float.intBitsToFloat(v);
+        }
+        return (float) v;
     }
 
     public int getDimensionPixelSize(int id) {
         Integer v = mInts.get(id);
-        return v != null ? v : 0;
+        if (v == null) return 0;
+        Integer t = mTypes.get(id);
+        if (t != null && t == TypedValue.TYPE_DIMENSION) {
+            return TypedValue.complexToDimensionPixelSize(v, mMetrics);
+        }
+        if (t != null && t == TypedValue.TYPE_FLOAT) {
+            return Math.round(Float.intBitsToFloat(v));
+        }
+        return v;
     }
 
     public int getDimensionPixelOffset(int id) {
-        return getDimensionPixelSize(id);
+        Integer v = mInts.get(id);
+        if (v == null) return 0;
+        Integer t = mTypes.get(id);
+        if (t != null && t == TypedValue.TYPE_DIMENSION) {
+            return TypedValue.complexToDimensionPixelOffset(v, mMetrics);
+        }
+        if (t != null && t == TypedValue.TYPE_FLOAT) {
+            return (int) Float.intBitsToFloat(v);
+        }
+        return v;
     }
 
     public void getValue(int id, TypedValue outValue, boolean resolveRefs) {
@@ -387,13 +436,16 @@ public class Resources {
         }
         Integer v = mInts.get(id);
         if (v != null) {
-            outValue.type = TypedValue.TYPE_INT_DEC;
+            Integer t = mTypes.get(id);
+            outValue.type = (t != null) ? t : TypedValue.TYPE_INT_DEC;
             outValue.data = v;
             outValue.resourceId = id;
+            outValue.string = null;
             return;
         }
         outValue.type = TypedValue.TYPE_NULL;
         outValue.data = 0;
+        outValue.string = null;
     }
 
     public void getValueForDensity(int id, int density, TypedValue outValue, boolean resolveRefs) {

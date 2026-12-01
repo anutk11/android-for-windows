@@ -203,10 +203,18 @@ public final class AfwAxml {
     /** Parse resources.arsc into string values, raw ints, and resource entry names (keyStrings). */
     public static void parseResourcesArscAll(byte[] data, Map<Integer, String> stringsOut,
                                              Map<Integer, Integer> intsOut, Map<Integer, String> namesOut) {
+        parseResourcesArscAll(data, stringsOut, intsOut, namesOut, null);
+    }
+
+    /** Parse resources.arsc into strings, raw ints/dimensions/floats/colors, entry names, and Res_value types. */
+    public static void parseResourcesArscAll(byte[] data, Map<Integer, String> stringsOut,
+                                             Map<Integer, Integer> intsOut, Map<Integer, String> namesOut,
+                                             Map<Integer, Integer> typesOut) {
         if (data == null || data.length < 12) return;
         if (u16(data, 0) != 0x0002) return; // RES_TABLE_TYPE
         int pos = u16(data, 2);
         String[] globalStrings = new String[0];
+        Map<Integer, Integer> refs = new HashMap<>();
 
         while (pos + 8 <= data.length) {
             int type = u16(data, pos);
@@ -260,19 +268,33 @@ public final class AfwAxml {
                             if (ep + 8 > sub + ss) continue;
                             int eSize = u16(data, ep);
                             int eFlags = u16(data, ep + 2);
-                            int keyIdx = u32(data, ep + 4);
                             int resId = (pkgId << 24) | (typeId << 16) | (entryIdx & 0xFFFF);
+                            int keyIdx;
+                            int valType = -1;
+                            int valData = 0;
+                            if ((eFlags & 0x0008) != 0) { // FLAG_COMPACT (Android 12+ aapt2)
+                                keyIdx = eSize;
+                                valType = (eFlags >>> 8) & 0xFF;
+                                valData = u32(data, ep + 4);
+                            } else {
+                                keyIdx = u32(data, ep + 4);
+                                if ((eFlags & 1) == 0 && ep + eSize + 8 <= sub + ss) { // non-complex
+                                    valType = data[ep + eSize + 3] & 0xFF;
+                                    valData = u32(data, ep + eSize + 4);
+                                }
+                            }
                             if (namesOut != null && keyIdx >= 0 && keyIdx < keyStrings.length) {
                                 namesOut.putIfAbsent(resId, keyStrings[keyIdx]);
                             }
-                            if ((eFlags & 1) == 0 && ep + eSize + 8 <= sub + ss) { // non-complex
-                                int valType = data[ep + eSize + 3] & 0xFF;
-                                int valData = u32(data, ep + eSize + 4);
-                                if (valType == TYPE_STRING && valData >= 0 && valData < globalStrings.length) {
-                                    if (stringsOut != null) stringsOut.putIfAbsent(resId, globalStrings[valData]);
-                                } else if (intsOut != null && valType >= 0x10 && valType <= 0x1f) {
-                                    intsOut.putIfAbsent(resId, valData);
-                                }
+                            if (valType == TYPE_STRING && valData >= 0 && valData < globalStrings.length) {
+                                if (stringsOut != null) stringsOut.putIfAbsent(resId, globalStrings[valData]);
+                                if (typesOut != null) typesOut.putIfAbsent(resId, valType);
+                            } else if (valType == TYPE_REFERENCE && valData != 0) {
+                                refs.putIfAbsent(resId, valData);
+                            } else if (valType == TYPE_FLOAT || valType == TYPE_DIMENSION || valType == 0x06
+                                    || (valType >= 0x10 && valType <= 0x1f)) {
+                                if (intsOut != null) intsOut.putIfAbsent(resId, valData);
+                                if (typesOut != null) typesOut.putIfAbsent(resId, valType);
                             }
                         }
                     }
@@ -280,6 +302,27 @@ public final class AfwAxml {
                 }
             }
             pos += chunkSize;
+        }
+
+        // Resolve transitive TYPE_REFERENCE aliases (e.g., @color/color_primary -> @color/md_green_900,
+        // @dimen/foo -> @dimen/bar, @drawable/alias -> res/drawable/real.xml)
+        for (Map.Entry<Integer, Integer> e : refs.entrySet()) {
+            int resId = e.getKey();
+            int target = e.getValue();
+            for (int depth = 0; depth < 8 && refs.containsKey(target); depth++) {
+                int next = refs.get(target);
+                if (next == target || next == resId) break;
+                target = next;
+            }
+            if (stringsOut != null && !stringsOut.containsKey(resId) && stringsOut.containsKey(target)) {
+                stringsOut.put(resId, stringsOut.get(target));
+            }
+            if (intsOut != null && !intsOut.containsKey(resId) && intsOut.containsKey(target)) {
+                intsOut.put(resId, intsOut.get(target));
+            }
+            if (typesOut != null && !typesOut.containsKey(resId) && typesOut.containsKey(target)) {
+                typesOut.put(resId, typesOut.get(target));
+            }
         }
     }
 

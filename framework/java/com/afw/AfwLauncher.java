@@ -41,6 +41,7 @@ public final class AfwLauncher {
     private static Map<Integer, String> sResStrings = new HashMap<>();
     private static Map<Integer, Integer> sResInts = new HashMap<>();
     private static Map<Integer, String> sResNames = new HashMap<>();
+    private static Map<Integer, Integer> sResTypes = new HashMap<>();
     private static final Map<String, String> sArm64Libs = new HashMap<>();
     private static Application sApplication;
     private static final Deque<Activity> sActivityStack = new ArrayDeque<>();
@@ -283,7 +284,7 @@ public final class AfwLauncher {
                 nExtraDex += extras.size();
                 dexClassPaths.addAll(extras);
                 byte[] arsc = readZipEntry(zf, "resources.arsc");
-                if (arsc != null) AfwAxml.parseResourcesArscAll(arsc, sResStrings, sResInts, sResNames);
+                if (arsc != null) AfwAxml.parseResourcesArscAll(arsc, sResStrings, sResInts, sResNames, sResTypes);
             }
             // Append afw-compat.jar LAST so real APKs always resolve their own bundled
             // androidx.* / com.google.android.material.* first, while minimal APKs still work.
@@ -323,7 +324,7 @@ public final class AfwLauncher {
             dm.ydpi = 160f;
 
             AssetManager am = new AssetManager(sApkZip);
-            Resources res = new Resources(am, dm, sResStrings, sResInts, sResNames);
+            Resources res = new Resources(am, dm, sResStrings, sResInts, sResNames, sResTypes);
 
             sAppClassLoader = createUnifiedAppClassLoader(dexClassPaths, libDir);
             Thread.currentThread().setContextClassLoader(sAppClassLoader);
@@ -422,9 +423,11 @@ public final class AfwLauncher {
             Activity topEnd = sActivityStack.isEmpty() ? null : sActivityStack.peek();
             if (topEnd != null && topEnd.getWindow() != null && topEnd.getWindow().getDecorView() != null) {
                 int[] stats = new int[3]; // [total, visibleNonZero, textViewsWithText]
-                countViews(topEnd.getWindow().getDecorView(), stats);
+                StringBuilder sample = new StringBuilder();
+                countViews(topEnd.getWindow().getDecorView(), stats, sample, 0, 0, 0);
                 System.out.println("[afw] ui summary: top=" + topEnd.getClass().getSimpleName() +
                     " views=" + stats[0] + " visibleSized=" + stats[1] + " texts=" + stats[2]);
+                if (sample.length() > 0) System.out.println("[afw] ui tree: " + sample);
             }
             while (!sActivityStack.isEmpty()) {
                 Activity a = sActivityStack.pop();
@@ -448,19 +451,41 @@ public final class AfwLauncher {
         }
     }
 
-    private static void countViews(View v, int[] stats) {
+    private static void countViews(View v, int[] stats, StringBuilder sample, int ox, int oy, int depth) {
         if (v == null) return;
         stats[0]++;
-        if (v.getVisibility() == View.VISIBLE && v.getWidth() > 0 && v.getHeight() > 0) {
+        int ax = ox + v.getLeft();
+        int ay = oy + v.getTop();
+        boolean visSized = (v.getVisibility() == View.VISIBLE && v.getWidth() > 0 && v.getHeight() > 0);
+        if (visSized) {
             stats[1]++;
             if (v instanceof android.widget.TextView) {
                 CharSequence t = ((android.widget.TextView) v).getText();
                 if (t != null && t.length() > 0) stats[2]++;
             }
         }
+        if (sample.length() < 420 && depth <= 5) {
+            if (sample.length() > 0) sample.append(" | ");
+            sample.append(v.getClass().getSimpleName())
+                  .append('[').append(v.getWidth()).append('x').append(v.getHeight())
+                  .append('@').append(ax).append(',').append(ay);
+            if (v.getVisibility() != View.VISIBLE) sample.append(v.getVisibility() == View.GONE ? ":G" : ":I");
+            if (v.getBackground() != null) sample.append(":bg");
+            if (v instanceof android.widget.TextView) {
+                CharSequence t = ((android.widget.TextView) v).getText();
+                if (t != null && t.length() > 0) {
+                    String ts = t.toString().replace('\n', ' ');
+                    if (ts.length() > 14) ts = ts.substring(0, 14);
+                    sample.append("=\"").append(ts).append('"');
+                }
+            }
+            sample.append(']');
+        }
         if (v instanceof android.view.ViewGroup) {
             android.view.ViewGroup vg = (android.view.ViewGroup) v;
-            for (int i = 0; i < vg.getChildCount(); i++) countViews(vg.getChildAt(i), stats);
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                countViews(vg.getChildAt(i), stats, sample, ax, ay, depth + 1);
+            }
         }
     }
 }

@@ -228,21 +228,16 @@ public abstract class ViewGroup extends View implements ViewParent {
         if (params != null) child.setLayoutParams(params);
         if (index < 0 || index >= mChildren.size()) mChildren.add(child);
         else mChildren.add(index, child);
-        onViewAdded(child);
     }
 
     protected void detachViewFromParent(View child) {
-        if (child != null && mChildren.remove(child)) {
-            child.mParent = null;
-            onViewRemoved(child);
-        }
+        if (child != null && mChildren.remove(child)) child.mParent = null;
     }
 
     protected void detachViewFromParent(int index) {
         if (index >= 0 && index < mChildren.size()) {
             View c = mChildren.remove(index);
             c.mParent = null;
-            onViewRemoved(c);
         }
     }
 
@@ -253,12 +248,8 @@ public abstract class ViewGroup extends View implements ViewParent {
     }
 
     protected void detachAllViewsFromParent() {
-        List<View> old = new ArrayList<>(mChildren);
+        for (View c : mChildren) c.mParent = null;
         mChildren.clear();
-        for (View c : old) {
-            c.mParent = null;
-            onViewRemoved(c);
-        }
     }
 
     protected void removeDetachedView(View child, boolean animate) {
