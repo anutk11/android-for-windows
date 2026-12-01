@@ -51,7 +51,8 @@ def main():
                 if r.stdout:
                     print("--- stdout ---\n" + r.stdout[-3500:], flush=True)
                 if r.stderr:
-                    print("--- stderr ---\n" + r.stderr[-3500:], flush=True)
+                    err_lines = [l for l in r.stderr.splitlines() if "UNPROVEN-DETAIL" not in l and "[audit] UNPROVEN:" not in l]
+                    print("--- stderr ---\n" + "\n".join(err_lines)[-4000:], flush=True)
                 bmp_ok = False
                 if os.path.exists(bmp):
                     v = subprocess.run(

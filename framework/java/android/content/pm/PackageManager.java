@@ -70,6 +70,19 @@ public class PackageManager {
     }
 
     public ServiceInfo getServiceInfo(ComponentName component, int flags) throws NameNotFoundException {
+        AfwAxml.ManifestInfo mi = AfwLauncher.getManifest();
+        if (component != null && mi != null) {
+            for (AfwAxml.ServiceEntry se : mi.services) {
+                if (se.name.equals(component.getClassName())) {
+                    ServiceInfo si = new ServiceInfo();
+                    si.packageName = mi.packageName;
+                    si.name = se.name;
+                    si.applicationInfo = getApplicationInfo(mi.packageName, 0);
+                    si.metaData = new Bundle();
+                    return si;
+                }
+            }
+        }
         throw new NameNotFoundException(component != null ? component.flattenToShortString() : "null");
     }
 
@@ -86,7 +99,35 @@ public class PackageManager {
     public List<ResolveInfo> queryIntentActivities(Intent intent, int flags) { return Collections.emptyList(); }
     public List<ResolveInfo> queryIntentActivityOptions(ComponentName caller, Intent[] specifics, Intent intent, int flags) { return Collections.emptyList(); }
     public List<ResolveInfo> queryBroadcastReceivers(Intent intent, int flags) { return Collections.emptyList(); }
-    public List<ResolveInfo> queryIntentServices(Intent intent, int flags) { return Collections.emptyList(); }
+
+    public List<ResolveInfo> queryIntentServices(Intent intent, int flags) {
+        AfwAxml.ManifestInfo mi = AfwLauncher.getManifest();
+        if (intent == null || mi == null || mi.services.isEmpty()) return Collections.emptyList();
+        String wantAction = intent.getAction();
+        ComponentName wantComp = intent.getComponent();
+        String wantCls = wantComp != null ? wantComp.getClassName() : intent.getClassName();
+        java.util.List<ResolveInfo> out = new java.util.ArrayList<>();
+        for (AfwAxml.ServiceEntry se : mi.services) {
+            boolean match = false;
+            if (wantCls != null && wantCls.equals(se.name)) {
+                match = (wantAction == null || se.actions.contains(wantAction));
+            } else if (wantCls == null && wantAction != null && se.actions.contains(wantAction)) {
+                match = true;
+            }
+            if (match) {
+                ResolveInfo ri = new ResolveInfo();
+                ServiceInfo si = new ServiceInfo();
+                si.packageName = mi.packageName;
+                si.name = se.name;
+                si.applicationInfo = getApplicationInfo(mi.packageName, 0);
+                si.metaData = new Bundle();
+                ri.serviceInfo = si;
+                out.add(ri);
+            }
+        }
+        return out;
+    }
+
     public List<ResolveInfo> queryIntentContentProviders(Intent intent, int flags) { return Collections.emptyList(); }
 
     public Intent getLaunchIntentForPackage(String packageName) {

@@ -75,6 +75,14 @@ public class Resources {
         mMetrics = (metrics != null) ? metrics : new DisplayMetrics();
         mStrings = (strings != null) ? strings : new HashMap<>();
         mInts = (ints != null) ? ints : new HashMap<>();
+        mConfig.setToDefaults();
+        mConfig.orientation = Configuration.ORIENTATION_PORTRAIT;
+        mConfig.densityDpi = 160;
+        mConfig.screenWidthDp = 420;
+        mConfig.screenHeightDp = 740;
+        mConfig.smallestScreenWidthDp = 420;
+        mConfig.uiMode = Configuration.UI_MODE_TYPE_NORMAL | Configuration.UI_MODE_NIGHT_NO;
+        mConfig.setLocale(java.util.Locale.US);
         if (sSystem == null) sSystem = this;
     }
 
@@ -114,6 +122,13 @@ public class Resources {
         String s = getString(id);
         try { return String.format(s, formatArgs); } catch (Throwable t) { return s; }
     }
+
+    public CharSequence getQuantityText(int id, int quantity) { return getString(id); }
+    public String getQuantityString(int id, int quantity) { return getString(id); }
+    public String getQuantityString(int id, int quantity, Object... formatArgs) { return getString(id, formatArgs); }
+    public float getFraction(int id, int base, int pbase) { return 0f; }
+    public TypedArray obtainAttributes(AttributeSet set, int[] attrs) { return new TypedArray(this, attrs); }
+    public InputStream openRawResource(int id, TypedValue value) throws IOException { return openRawResource(id); }
 
     public String[] getStringArray(int id) { return new String[0]; }
     public CharSequence[] getTextArray(int id) { return new CharSequence[0]; }

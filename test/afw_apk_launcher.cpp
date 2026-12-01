@@ -10,6 +10,7 @@
 #include <dlfcn.h>
 #include <jni.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <cstddef>
 #include <cstdarg>
 #include <cstdint>
@@ -918,6 +919,10 @@ int main(int argc, char **argv) {
         exit_rc = 1;
     }
 
-    vm->DestroyJavaVM();
-    return static_cast<int>(exit_rc);
+    /* Real Android apps spawn non-daemon HandlerThread / ExecutorService workers;
+     * DestroyJavaVM() waits indefinitely for them (WaitForOtherNonDaemonThreadsToExit).
+     * Flush stdio and terminate cleanly just like Android's Process.killProcess. */
+    std::fflush(stdout);
+    std::fflush(stderr);
+    _exit(static_cast<int>(exit_rc));
 }

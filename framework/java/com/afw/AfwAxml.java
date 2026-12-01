@@ -65,6 +65,12 @@ public final class AfwAxml {
         }
     }
 
+    public static final class ServiceEntry {
+        public final String name;
+        public final List<String> actions = new ArrayList<>();
+        public ServiceEntry(String name) { this.name = name; }
+    }
+
     public static final class ManifestInfo {
         public String packageName = "com.afw.app";
         public String appLabel = "Android App";
@@ -73,6 +79,7 @@ public final class AfwAxml {
         public String mainActivity = null;
         public int versionCode = 1;
         public String versionName = "1.0";
+        public final List<ServiceEntry> services = new ArrayList<>();
     }
 
     private static int u16(byte[] b, int off) {
@@ -281,6 +288,23 @@ public final class AfwAxml {
                 info.applicationClass = resolveClassName(info.packageName, appCls);
             }
             for (Node comp : child.children) {
+                if ("service".equals(comp.tag)) {
+                    String sname = resolveClassName(info.packageName, comp.attrString("name"));
+                    if (sname != null) {
+                        ServiceEntry se = new ServiceEntry(sname);
+                        for (Node f : comp.children) {
+                            if (!"intent-filter".equals(f.tag)) continue;
+                            for (Node item : f.children) {
+                                String n = item.attrString("name");
+                                if ("action".equals(item.tag) && n != null && !n.isEmpty()) {
+                                    se.actions.add(n);
+                                }
+                            }
+                        }
+                        info.services.add(se);
+                    }
+                    continue;
+                }
                 if (!"activity".equals(comp.tag) && !"activity-alias".equals(comp.tag)) continue;
                 String name = comp.attrString("activity-alias".equals(comp.tag) ? "targetActivity" : "name");
                 String full = resolveClassName(info.packageName, name);
@@ -294,9 +318,8 @@ public final class AfwAxml {
                         if ("category".equals(item.tag) && "android.intent.category.LAUNCHER".equals(n)) hasLauncher = true;
                     }
                 }
-                if (hasMain && hasLauncher && full != null) {
+                if (info.mainActivity == null && hasMain && hasLauncher && full != null) {
                     info.mainActivity = full;
-                    break;
                 }
             }
         }
