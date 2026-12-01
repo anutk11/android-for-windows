@@ -19,7 +19,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-public class View {
+public class View implements Drawable.Callback {
     public static final int VISIBLE   = 0x00000000;
     public static final int INVISIBLE = 0x00000004;
     public static final int GONE      = 0x00000008;
@@ -281,12 +281,47 @@ public class View {
     public CharSequence getTooltipText() { return mTooltipText; }
     public void setStateListAnimator(android.animation.StateListAnimator sla) { mStateListAnimator = sla; }
     public android.animation.StateListAnimator getStateListAnimator() { return mStateListAnimator; }
+    public static class AccessibilityDelegate {
+        public void sendAccessibilityEvent(View host, int eventType) {}
+        public boolean performAccessibilityAction(View host, int action, android.os.Bundle args) { return false; }
+        public void sendAccessibilityEventUnchecked(View host, android.view.accessibility.AccessibilityEvent event) {}
+        public boolean dispatchPopulateAccessibilityEvent(View host, android.view.accessibility.AccessibilityEvent event) { return false; }
+        public void onPopulateAccessibilityEvent(View host, android.view.accessibility.AccessibilityEvent event) {}
+        public void onInitializeAccessibilityEvent(View host, android.view.accessibility.AccessibilityEvent event) {}
+        public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {}
+        public void addExtraDataToAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info,
+                String extraDataKey, android.os.Bundle arguments) {}
+        public boolean onRequestSendAccessibilityEvent(ViewGroup host, View child,
+                android.view.accessibility.AccessibilityEvent event) { return true; }
+        public android.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider(View host) { return null; }
+    }
+
+    private AccessibilityDelegate mAccessibilityDelegate;
+    private Drawable mForeground;
+
     public void setAutofillHints(String... autofillHints) {}
     public void setImportantForAutofill(int mode) {}
     public int getImportantForAutofill() { return 0; }
-    public void setAccessibilityDelegate(Object delegate) {}
-    public void setForeground(Drawable foreground) {}
-    public Drawable getForeground() { return null; }
+    public void setAccessibilityDelegate(AccessibilityDelegate delegate) { mAccessibilityDelegate = delegate; }
+    public AccessibilityDelegate getAccessibilityDelegate() { return mAccessibilityDelegate; }
+    public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcher() {
+        Context c = mContext;
+        while (c instanceof android.content.ContextWrapper) {
+            if (c instanceof android.app.Activity) {
+                return ((android.app.Activity) c).getOnBackInvokedDispatcher();
+            }
+            c = ((android.content.ContextWrapper) c).getBaseContext();
+        }
+        return new android.window.OnBackInvokedDispatcher() {
+            @Override public void registerOnBackInvokedCallback(int priority, android.window.OnBackInvokedCallback callback) {}
+            @Override public void unregisterOnBackInvokedCallback(android.window.OnBackInvokedCallback callback) {}
+        };
+    }
+    public void setForeground(Drawable foreground) { mForeground = foreground; }
+    public Drawable getForeground() { return mForeground; }
+    @Override public void invalidateDrawable(Drawable drawable) { invalidate(); }
+    @Override public void scheduleDrawable(Drawable who, Runnable what, long when) { post(what); }
+    @Override public void unscheduleDrawable(Drawable who, Runnable what) { removeCallbacks(what); }
 
     public static final int LAYER_TYPE_NONE = 0;
     public static final int LAYER_TYPE_SOFTWARE = 1;

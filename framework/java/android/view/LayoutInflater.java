@@ -83,9 +83,10 @@ public class LayoutInflater {
         }
     }
 
-    private static final class AfwAttrSet implements AttributeSet {
+    private static final class AfwAttrSet implements AttributeSet, com.afw.AfwNodeHolder {
         private final AfwAxml.Node mNode;
         AfwAttrSet(AfwAxml.Node node) { mNode = node; }
+        @Override public AfwAxml.Node getAfwNode() { return mNode; }
         @Override public int getAttributeCount() { return mNode != null ? mNode.attrs.size() : 0; }
         @Override public String getAttributeName(int index) { return mNode.attrs.get(index).name; }
         @Override public String getAttributeValue(int index) { return mNode.attrs.get(index).stringValue; }

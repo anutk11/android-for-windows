@@ -41,15 +41,15 @@ public class Resources {
         }
 
         public TypedArray obtainStyledAttributes(int[] attrs) {
-            return new TypedArray(Resources.this, attrs);
+            return new TypedArray(Resources.this, null, attrs);
         }
 
         public TypedArray obtainStyledAttributes(int resid, int[] attrs) throws NotFoundException {
-            return new TypedArray(Resources.this, attrs);
+            return new TypedArray(Resources.this, null, attrs);
         }
 
         public TypedArray obtainStyledAttributes(AttributeSet set, int[] attrs, int defStyleAttr, int defStyleRes) {
-            return new TypedArray(Resources.this, attrs);
+            return new TypedArray(Resources.this, set, attrs);
         }
 
         public boolean resolveAttribute(int resid, TypedValue outValue, boolean resolveRefs) {
@@ -141,13 +141,33 @@ public class Resources {
     public String getQuantityString(int id, int quantity) { return getString(id); }
     public String getQuantityString(int id, int quantity, Object... formatArgs) { return getString(id, formatArgs); }
     public float getFraction(int id, int base, int pbase) { return 0f; }
-    public TypedArray obtainAttributes(AttributeSet set, int[] attrs) { return new TypedArray(this, attrs); }
+    public TypedArray obtainAttributes(AttributeSet set, int[] attrs) { return new TypedArray(this, set, attrs); }
     public InputStream openRawResource(int id, TypedValue value) throws IOException { return openRawResource(id); }
+
+    public XmlResourceParser getXml(int id) throws NotFoundException {
+        try {
+            String path = mStrings.get(id);
+            if (path != null && mAssets != null) {
+                try (InputStream in = mAssets.openRawPath(path);
+                     java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    com.afw.AfwAxml.Node root = com.afw.AfwAxml.parseXml(out.toByteArray());
+                    return new com.afw.AfwXmlResourceParser(root);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return new com.afw.AfwXmlResourceParser(null);
+    }
+
+    public XmlResourceParser getLayout(int id) throws NotFoundException { return getXml(id); }
+    public XmlResourceParser getAnimation(int id) throws NotFoundException { return getXml(id); }
 
     public String[] getStringArray(int id) { return new String[0]; }
     public CharSequence[] getTextArray(int id) { return new CharSequence[0]; }
     public int[] getIntArray(int id) { return new int[0]; }
-    public TypedArray obtainTypedArray(int id) { return new TypedArray(this, new int[0]); }
+    public TypedArray obtainTypedArray(int id) { return new TypedArray(this, null, new int[0]); }
 
     public String getResourceEntryPath(int id) {
         return mStrings.get(id);

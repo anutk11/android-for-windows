@@ -56,8 +56,14 @@ public abstract class ViewGroup extends View {
     public static final int FOCUS_AFTER_DESCENDANTS = 0x40000;
     public static final int FOCUS_BLOCK_DESCENDANTS = 0x60000;
 
+    public interface OnHierarchyChangeListener {
+        void onChildViewAdded(View parent, View child);
+        void onChildViewRemoved(View parent, View child);
+    }
+
     protected final List<View> mChildren = new ArrayList<>();
     private View mTouchTarget;
+    private OnHierarchyChangeListener mOnHierarchyChangeListener;
     private boolean mClipToPadding = true;
     private boolean mClipChildren = true;
     private int mDescendantFocusability = FOCUS_BEFORE_DESCENDANTS;
@@ -68,6 +74,10 @@ public abstract class ViewGroup extends View {
     public ViewGroup(Context context, AttributeSet attrs, int defStyle) { super(context, attrs, defStyle); }
     public ViewGroup(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
         super(context, attrs, defStyleAttr, defStyleRes);
+    }
+
+    public void setOnHierarchyChangeListener(OnHierarchyChangeListener listener) {
+        mOnHierarchyChangeListener = listener;
     }
 
     public int getDescendantFocusability() { return mDescendantFocusability; }
@@ -113,12 +123,14 @@ public abstract class ViewGroup extends View {
         if (index < 0 || index >= mChildren.size()) mChildren.add(child);
         else mChildren.add(index, child);
         child.onAttachedToWindow();
+        if (mOnHierarchyChangeListener != null) mOnHierarchyChangeListener.onChildViewAdded(this, child);
     }
 
     public void removeView(View child) {
         if (mChildren.remove(child)) {
             child.mParent = null;
             child.onDetachedFromWindow();
+            if (mOnHierarchyChangeListener != null) mOnHierarchyChangeListener.onChildViewRemoved(this, child);
         }
     }
 
@@ -127,15 +139,18 @@ public abstract class ViewGroup extends View {
             View c = mChildren.remove(index);
             c.mParent = null;
             c.onDetachedFromWindow();
+            if (mOnHierarchyChangeListener != null) mOnHierarchyChangeListener.onChildViewRemoved(this, c);
         }
     }
 
     public void removeAllViews() {
-        for (View c : mChildren) {
+        List<View> old = new ArrayList<>(mChildren);
+        mChildren.clear();
+        for (View c : old) {
             c.mParent = null;
             c.onDetachedFromWindow();
+            if (mOnHierarchyChangeListener != null) mOnHierarchyChangeListener.onChildViewRemoved(this, c);
         }
-        mChildren.clear();
     }
 
     public void bringChildToFront(View child) {

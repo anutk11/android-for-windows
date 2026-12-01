@@ -59,6 +59,7 @@ public class ViewConfiguration {
     public int getScaledHoverSlop() { return (int) (TOUCH_SLOP * mDensity + 0.5f); }
     public int getScaledDoubleTapTouchSlop() { return (int) (TOUCH_SLOP * mDensity + 0.5f); }
     public int getScaledPagingTouchSlop() { return (int) (PAGING_TOUCH_SLOP * mDensity + 0.5f); }
+    public static int getDoubleTapSlop() { return DOUBLE_TAP_SLOP; }
     public int getScaledDoubleTapSlop() { return (int) (DOUBLE_TAP_SLOP * mDensity + 0.5f); }
     public static int getWindowTouchSlop() { return WINDOW_TOUCH_SLOP; }
     public int getScaledWindowTouchSlop() { return (int) (WINDOW_TOUCH_SLOP * mDensity + 0.5f); }

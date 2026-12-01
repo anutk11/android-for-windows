@@ -1,18 +1,57 @@
 package android.widget;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.text.InputFilter;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.text.method.MovementMethod;
+import android.text.method.TransformationMethod;
 import android.util.AttributeSet;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
+import java.util.ArrayList;
+import java.util.List;
 
 public class TextView extends View {
+    public enum BufferType { NORMAL, SPANNABLE, EDITABLE }
+
+    public interface OnEditorActionListener {
+        boolean onEditorAction(TextView v, int actionId, KeyEvent event);
+    }
+
     protected CharSequence mText = "";
+    protected CharSequence mHint;
     protected final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     protected int mGravity = Gravity.LEFT | Gravity.CENTER_VERTICAL;
+    private ColorStateList mTextColor = ColorStateList.valueOf(Color.WHITE);
+    private ColorStateList mHintTextColor = ColorStateList.valueOf(0xFF9E9E9E);
+    private ColorStateList mLinkTextColor = ColorStateList.valueOf(0xFF448AFF);
+    private TransformationMethod mTransformationMethod;
+    private MovementMethod mMovementMethod;
+    private TextUtils.TruncateAt mEllipsize;
+    private int mMaxLines = Integer.MAX_VALUE;
+    private int mMinLines = 0;
+    private int mMarqueeRepeatLimit = 3;
+    private int mInputType = 0;
+    private int mImeOptions = 0;
+    private int mCompoundDrawablePadding = 0;
+    private float mLineSpacingExtra = 0f;
+    private float mLineSpacingMultiplier = 1.0f;
+    private boolean mIncludeFontPadding = true;
+    private boolean mAllCaps = false;
+    private boolean mHorizontallyScrolling = false;
+    private final Drawable[] mCompoundDrawables = new Drawable[4];
+    private InputFilter[] mFilters = new InputFilter[0];
+    private List<TextWatcher> mTextWatchers;
+    private CharSequence mError;
+    private OnEditorActionListener mEditorActionListener;
 
     public TextView(Context ctx) {
         super(ctx);
@@ -20,20 +59,159 @@ public class TextView extends View {
         mPaint.setTextSize(16f);
     }
     public TextView(Context ctx, AttributeSet attrs) { this(ctx); }
+    public TextView(Context ctx, AttributeSet attrs, int defStyleAttr) { this(ctx); }
+    public TextView(Context ctx, AttributeSet attrs, int defStyleAttr, int defStyleRes) { this(ctx); }
 
-    public void setText(CharSequence text) { mText = (text != null) ? text : ""; }
+    public void setText(CharSequence text) {
+        mText = (text != null) ? text : "";
+    }
+    public void setText(CharSequence text, BufferType type) { setText(text); }
+    public void setText(char[] text, int start, int len) {
+        setText(text != null ? new String(text, start, len) : "");
+    }
     public void setText(int resId) {
         if (mContext != null && mContext.getResources() != null) setText(mContext.getString(resId));
     }
+    public void setText(int resId, BufferType type) { setText(resId); }
     public CharSequence getText() { return mText; }
-    public void setTextColor(int color) { mPaint.setColor(color); }
+    public int length() { return mText != null ? mText.length() : 0; }
+    public void append(CharSequence text) {
+        if (text != null) mText = mText.toString() + text.toString();
+    }
+
+    public void setHint(CharSequence hint) { mHint = hint; }
+    public void setHint(int resId) {
+        if (mContext != null && mContext.getResources() != null) mHint = mContext.getString(resId);
+    }
+    public CharSequence getHint() { return mHint; }
+    public void setHintTextColor(int color) { mHintTextColor = ColorStateList.valueOf(color); }
+    public void setHintTextColor(ColorStateList colors) { if (colors != null) mHintTextColor = colors; }
+    public ColorStateList getHintTextColors() { return mHintTextColor; }
+    public int getCurrentHintTextColor() { return mHintTextColor != null ? mHintTextColor.getDefaultColor() : 0xFF9E9E9E; }
+
+    public void setTextColor(int color) {
+        mTextColor = ColorStateList.valueOf(color);
+        mPaint.setColor(color);
+    }
+    public void setTextColor(ColorStateList colors) {
+        if (colors != null) {
+            mTextColor = colors;
+            mPaint.setColor(colors.getDefaultColor());
+        }
+    }
+    public ColorStateList getTextColors() { return mTextColor; }
     public int getCurrentTextColor() { return mPaint.getColor(); }
+
+    public void setLinkTextColor(int color) { mLinkTextColor = ColorStateList.valueOf(color); }
+    public void setLinkTextColor(ColorStateList colors) { if (colors != null) mLinkTextColor = colors; }
+    public ColorStateList getLinkTextColors() { return mLinkTextColor; }
+    public void setAutoLinkMask(int mask) {}
+    public void setLinksClickable(boolean whether) {}
+    public void setHighlightColor(int color) {}
+    public void setCursorVisible(boolean visible) {}
+
     public void setTextSize(float size) { mPaint.setTextSize(size); }
     public void setTextSize(int unit, float size) { mPaint.setTextSize(size); }
     public float getTextSize() { return mPaint.getTextSize(); }
+    public float getLetterSpacing() { return mPaint.getLetterSpacing(); }
+    public void setLetterSpacing(float letterSpacing) { mPaint.setLetterSpacing(letterSpacing); }
     public void setTypeface(Typeface tf) { mPaint.setTypeface(tf); }
     public void setTypeface(Typeface tf, int style) { mPaint.setTypeface(Typeface.create(tf, style)); }
+    public Typeface getTypeface() { return mPaint.getTypeface(); }
+    public Paint getPaint() { return mPaint; }
+    public void setPaintFlags(int flags) { mPaint.setFlags(flags); }
+    public int getPaintFlags() { return mPaint.getFlags(); }
+
     public void setGravity(int gravity) { mGravity = gravity; }
+    public int getGravity() { return mGravity; }
+
+    public void setMaxLines(int maxLines) { mMaxLines = maxLines; }
+    public int getMaxLines() { return mMaxLines; }
+    public void setMinLines(int minLines) { mMinLines = minLines; }
+    public int getMinLines() { return mMinLines; }
+    public void setLines(int lines) { mMinLines = lines; mMaxLines = lines; }
+    public void setSingleLine() { setSingleLine(true); }
+    public void setSingleLine(boolean singleLine) { mMaxLines = singleLine ? 1 : Integer.MAX_VALUE; }
+    public void setEllipsize(TextUtils.TruncateAt where) { mEllipsize = where; }
+    public TextUtils.TruncateAt getEllipsize() { return mEllipsize; }
+    public void setMarqueeRepeatLimit(int marqueeLimit) { mMarqueeRepeatLimit = marqueeLimit; }
+    public int getMarqueeRepeatLimit() { return mMarqueeRepeatLimit; }
+    public void setHorizontallyScrolling(boolean whether) { mHorizontallyScrolling = whether; }
+    public boolean isHorizontallyScrollable() { return mHorizontallyScrolling; }
+
+    public void setLineSpacing(float add, float mult) {
+        mLineSpacingExtra = add;
+        mLineSpacingMultiplier = mult;
+    }
+    public float getLineSpacingExtra() { return mLineSpacingExtra; }
+    public float getLineSpacingMultiplier() { return mLineSpacingMultiplier; }
+    public int getLineHeight() { return Math.max(1, (int) Math.ceil(mPaint.getTextSize() * 1.35f * mLineSpacingMultiplier + mLineSpacingExtra)); }
+    public int getLineCount() {
+        String s = mText.toString();
+        return s.isEmpty() ? 0 : s.split("\n", -1).length;
+    }
+
+    public void setAllCaps(boolean allCaps) { mAllCaps = allCaps; }
+    public boolean isAllCaps() { return mAllCaps; }
+    public void setIncludeFontPadding(boolean includepad) { mIncludeFontPadding = includepad; }
+    public boolean getIncludeFontPadding() { return mIncludeFontPadding; }
+    public void setTextAppearance(int resId) {}
+    public void setTextAppearance(Context context, int resId) {}
+
+    public TransformationMethod getTransformationMethod() { return mTransformationMethod; }
+    public void setTransformationMethod(TransformationMethod method) { mTransformationMethod = method; }
+    public MovementMethod getMovementMethod() { return mMovementMethod; }
+    public void setMovementMethod(MovementMethod movement) { mMovementMethod = movement; }
+
+    public void setCompoundDrawables(Drawable left, Drawable top, Drawable right, Drawable bottom) {
+        mCompoundDrawables[0] = left;
+        mCompoundDrawables[1] = top;
+        mCompoundDrawables[2] = right;
+        mCompoundDrawables[3] = bottom;
+    }
+    public void setCompoundDrawablesWithIntrinsicBounds(Drawable left, Drawable top, Drawable right, Drawable bottom) {
+        setCompoundDrawables(left, top, right, bottom);
+    }
+    public void setCompoundDrawablesWithIntrinsicBounds(int left, int top, int right, int bottom) {}
+    public void setCompoundDrawablesRelative(Drawable start, Drawable top, Drawable end, Drawable bottom) {
+        setCompoundDrawables(start, top, end, bottom);
+    }
+    public void setCompoundDrawablesRelativeWithIntrinsicBounds(Drawable start, Drawable top, Drawable end, Drawable bottom) {
+        setCompoundDrawables(start, top, end, bottom);
+    }
+    public void setCompoundDrawablesRelativeWithIntrinsicBounds(int start, int top, int end, int bottom) {}
+    public Drawable[] getCompoundDrawables() {
+        return new Drawable[] { mCompoundDrawables[0], mCompoundDrawables[1], mCompoundDrawables[2], mCompoundDrawables[3] };
+    }
+    public Drawable[] getCompoundDrawablesRelative() { return getCompoundDrawables(); }
+    public void setCompoundDrawablePadding(int pad) { mCompoundDrawablePadding = pad; }
+    public int getCompoundDrawablePadding() { return mCompoundDrawablePadding; }
+    public void setCompoundDrawableTintList(ColorStateList tint) {}
+    public void setCompoundDrawableTintMode(android.graphics.PorterDuff.Mode tintMode) {}
+
+    public void addTextChangedListener(TextWatcher watcher) {
+        if (watcher == null) return;
+        if (mTextWatchers == null) mTextWatchers = new ArrayList<>();
+        if (!mTextWatchers.contains(watcher)) mTextWatchers.add(watcher);
+    }
+    public void removeTextChangedListener(TextWatcher watcher) {
+        if (mTextWatchers != null) mTextWatchers.remove(watcher);
+    }
+    public void setInputType(int type) { mInputType = type; }
+    public int getInputType() { return mInputType; }
+    public void setImeOptions(int imeOptions) { mImeOptions = imeOptions; }
+    public int getImeOptions() { return mImeOptions; }
+    public void setOnEditorActionListener(OnEditorActionListener l) { mEditorActionListener = l; }
+    public void setFilters(InputFilter[] filters) { mFilters = filters != null ? filters : new InputFilter[0]; }
+    public InputFilter[] getFilters() { return mFilters; }
+    public void setError(CharSequence error) { mError = error; }
+    public void setError(CharSequence error, Drawable icon) { mError = error; }
+    public CharSequence getError() { return mError; }
+    public void setMaxWidth(int maxPixels) {}
+    public void setMinWidth(int minPixels) { setMinimumWidth(minPixels); }
+    public void setMaxHeight(int maxPixels) {}
+    public void setMinHeight(int minPixels) { setMinimumHeight(minPixels); }
+    public void setTextIsSelectable(boolean selectable) {}
 
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
@@ -51,6 +229,7 @@ public class TextView extends View {
     protected void onDraw(Canvas canvas) {
         String s = mText.toString();
         if (s.isEmpty()) return;
+        if (mAllCaps) s = s.toUpperCase();
         String[] lines = s.split("\n", -1);
         float lineH = mPaint.getTextSize() * 1.35f;
         float totalH = lines.length * lineH;
