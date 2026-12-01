@@ -24,6 +24,8 @@ public class RelativeLayout extends FrameLayout {
     }
 
     public RelativeLayout(Context context) { super(context); }
+    public RelativeLayout(Context context, android.util.AttributeSet attrs) { super(context, attrs); }
+    public RelativeLayout(Context context, android.util.AttributeSet attrs, int defStyle) { super(context, attrs); }
 
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {

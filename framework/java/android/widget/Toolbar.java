@@ -6,8 +6,9 @@ import android.view.Gravity;
 public class Toolbar extends LinearLayout {
     private final TextView mTitleView;
 
-    public Toolbar(Context context) {
-        super(context);
+    public Toolbar(Context context) { this(context, null); }
+    public Toolbar(Context context, android.util.AttributeSet attrs) {
+        super(context, attrs);
         setOrientation(HORIZONTAL);
         setBackgroundColor(0xFF1E293B);
         setPadding(16, 12, 16, 12);

@@ -2,21 +2,56 @@ package android.view;
 
 import android.content.Context;
 import android.graphics.Color;
+import android.util.AttributeSet;
 import android.widget.*;
 import com.afw.AfwAxml;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import org.xmlpull.v1.XmlPullParser;
 
 /** Inflates binary AXML layout files (res/layout/*.xml) from the APK into live View trees. */
 public class LayoutInflater {
+    public interface Factory {
+        View onCreateView(String name, Context context, AttributeSet attrs);
+    }
+
+    public interface Factory2 extends Factory {
+        View onCreateView(View parent, String name, Context context, AttributeSet attrs);
+    }
+
     private final Context mContext;
+    private Factory mFactory;
+    private Factory2 mFactory2;
 
     public LayoutInflater(Context ctx) { mContext = ctx; }
 
-    public static LayoutInflater from(Context ctx) { return new LayoutInflater(ctx); }
+    public static LayoutInflater from(Context ctx) {
+        if (ctx != null) {
+            Object o = ctx.getSystemService(Context.LAYOUT_INFLATER_SERVICE);
+            if (o instanceof LayoutInflater) return (LayoutInflater) o;
+        }
+        return new LayoutInflater(ctx);
+    }
+
+    public Context getContext() { return mContext; }
+    public LayoutInflater cloneInContext(Context newContext) { return new LayoutInflater(newContext); }
+    public Factory getFactory() { return mFactory; }
+    public Factory2 getFactory2() { return mFactory2; }
+    public void setFactory(Factory factory) { mFactory = factory; }
+    public void setFactory2(Factory2 factory) { mFactory2 = factory; mFactory = factory; }
 
     public View inflate(int resource, ViewGroup root) {
         return inflate(resource, root, root != null);
+    }
+
+    public View inflate(XmlPullParser parser, ViewGroup root) {
+        return inflate(parser, root, root != null);
+    }
+
+    public View inflate(XmlPullParser parser, ViewGroup root, boolean attachToRoot) {
+        FrameLayout fl = new FrameLayout(mContext);
+        if (root != null && attachToRoot) root.addView(fl);
+        return fl;
     }
 
     public View inflate(int resource, ViewGroup root, boolean attachToRoot) {
@@ -32,41 +67,118 @@ public class LayoutInflater {
                 bytes = out.toByteArray();
             }
             AfwAxml.Node node = AfwAxml.parseXml(bytes);
+            if (node != null && "merge".equals(node.tag) && root != null) {
+                for (AfwAxml.Node ch : node.children) {
+                    View cv = buildView(ch, root);
+                    if (cv != null) root.addView(cv);
+                }
+                return root;
+            }
             View v = buildView(node, root);
             if (v != null && root != null && attachToRoot) root.addView(v);
             return v != null ? v : new FrameLayout(mContext);
         } catch (Throwable t) {
+            System.err.println("[afw] LayoutInflater.inflate(0x" + Integer.toHexString(resource) + ") warning: " + t);
             return new FrameLayout(mContext);
+        }
+    }
+
+    private static final class AfwAttrSet implements AttributeSet {
+        private final AfwAxml.Node mNode;
+        AfwAttrSet(AfwAxml.Node node) { mNode = node; }
+        @Override public int getAttributeCount() { return mNode != null ? mNode.attrs.size() : 0; }
+        @Override public String getAttributeName(int index) { return mNode.attrs.get(index).name; }
+        @Override public String getAttributeValue(int index) { return mNode.attrs.get(index).stringValue; }
+        @Override public String getAttributeValue(String namespace, String name) {
+            AfwAxml.Attr a = mNode != null ? mNode.attr(name) : null;
+            return a != null ? a.stringValue : null;
+        }
+        @Override public String getPositionDescription() { return "<" + (mNode != null ? mNode.tag : "?") + ">"; }
+        @Override public int getAttributeNameResource(int index) { return mNode.attrs.get(index).resourceId; }
+        @Override public int getAttributeListValue(String ns, String attr, String[] opts, int def) { return def; }
+        @Override public boolean getAttributeBooleanValue(String ns, String attr, boolean def) {
+            AfwAxml.Attr a = mNode != null ? mNode.attr(attr) : null;
+            return a != null ? (a.valueData != 0) : def;
+        }
+        @Override public int getAttributeResourceValue(String ns, String attr, int def) {
+            AfwAxml.Attr a = mNode != null ? mNode.attr(attr) : null;
+            return (a != null && a.valueType == AfwAxml.TYPE_REFERENCE) ? a.valueData : def;
+        }
+        @Override public int getAttributeIntValue(String ns, String attr, int def) {
+            AfwAxml.Attr a = mNode != null ? mNode.attr(attr) : null;
+            return a != null ? a.valueData : def;
+        }
+        @Override public int getAttributeUnsignedIntValue(String ns, String attr, int def) { return getAttributeIntValue(ns, attr, def); }
+        @Override public float getAttributeFloatValue(String ns, String attr, float def) {
+            AfwAxml.Attr a = mNode != null ? mNode.attr(attr) : null;
+            return (a != null && a.valueType == AfwAxml.TYPE_FLOAT) ? Float.intBitsToFloat(a.valueData) : def;
+        }
+        @Override public int getAttributeListValue(int idx, String[] opts, int def) { return def; }
+        @Override public boolean getAttributeBooleanValue(int idx, boolean def) { return mNode.attrs.get(idx).valueData != 0; }
+        @Override public int getAttributeResourceValue(int idx, int def) { return mNode.attrs.get(idx).valueData; }
+        @Override public int getAttributeIntValue(int idx, int def) { return mNode.attrs.get(idx).valueData; }
+        @Override public int getAttributeUnsignedIntValue(int idx, int def) { return mNode.attrs.get(idx).valueData; }
+        @Override public float getAttributeFloatValue(int idx, float def) { return Float.intBitsToFloat(mNode.attrs.get(idx).valueData); }
+        @Override public String getIdAttribute() { return getAttributeValue(null, "id"); }
+        @Override public String getClassAttribute() { return getAttributeValue(null, "class"); }
+        @Override public int getIdAttributeResourceValue(int def) {
+            AfwAxml.Attr a = mNode != null ? mNode.attr("id") : null;
+            return a != null ? a.valueData : def;
+        }
+        @Override public int getStyleAttribute() {
+            AfwAxml.Attr a = mNode != null ? mNode.attr("style") : null;
+            return a != null ? a.valueData : 0;
         }
     }
 
     private View buildView(AfwAxml.Node node, ViewGroup parent) {
         if (node == null) return null;
         String tag = node.tag;
-        View v;
-        if ("LinearLayout".equals(tag)) v = new LinearLayout(mContext);
-        else if ("FrameLayout".equals(tag)) v = new FrameLayout(mContext);
-        else if ("RelativeLayout".equals(tag)) v = new RelativeLayout(mContext);
-        else if ("ScrollView".equals(tag)) v = new ScrollView(mContext);
-        else if ("ListView".equals(tag)) v = new ListView(mContext);
-        else if ("Toolbar".equals(tag)) v = new Toolbar(mContext);
-        else if ("Button".equals(tag)) v = new Button(mContext);
-        else if ("TextView".equals(tag)) v = new TextView(mContext);
-        else if ("EditText".equals(tag)) v = new EditText(mContext);
-        else if ("ImageView".equals(tag)) v = new ImageView(mContext);
-        else if ("SeekBar".equals(tag)) v = new SeekBar(mContext);
-        else if ("ProgressBar".equals(tag)) v = new ProgressBar(mContext);
-        else if ("CheckBox".equals(tag)) v = new CheckBox(mContext);
-        else if ("Switch".equals(tag)) v = new Switch(mContext);
-        else if ("WebView".equals(tag)) v = new android.webkit.WebView(mContext);
-        else if ("GLSurfaceView".equals(tag)) v = new android.opengl.GLSurfaceView(mContext);
-        else if ("View".equals(tag)) v = new View(mContext);
-        else {
-            try {
-                Class<?> c = Class.forName(tag, true, com.afw.AfwLauncher.getAppClassLoader());
-                v = (View) c.getConstructor(Context.class).newInstance(mContext);
-            } catch (Throwable ignored) {
-                v = new FrameLayout(mContext);
+        if ("include".equals(tag)) {
+            AfwAxml.Attr la = node.attr("layout");
+            if (la != null && la.valueData != 0) {
+                return inflate(la.valueData, parent, false);
+            }
+            return new FrameLayout(mContext);
+        }
+
+        AttributeSet attrs = new AfwAttrSet(node);
+        View v = null;
+        if (mFactory2 != null) {
+            try { v = mFactory2.onCreateView(parent, tag, mContext, attrs); } catch (Throwable ignored) {}
+        } else if (mFactory != null) {
+            try { v = mFactory.onCreateView(tag, mContext, attrs); } catch (Throwable ignored) {}
+        }
+
+        if (v == null) {
+            if ("LinearLayout".equals(tag)) v = new LinearLayout(mContext, attrs);
+            else if ("FrameLayout".equals(tag)) v = new FrameLayout(mContext, attrs);
+            else if ("RelativeLayout".equals(tag)) v = new RelativeLayout(mContext, attrs);
+            else if ("ScrollView".equals(tag)) v = new ScrollView(mContext, attrs);
+            else if ("ListView".equals(tag)) v = new ListView(mContext, attrs);
+            else if ("Toolbar".equals(tag)) v = new Toolbar(mContext, attrs);
+            else if ("Button".equals(tag)) v = new Button(mContext, attrs);
+            else if ("TextView".equals(tag)) v = new TextView(mContext, attrs);
+            else if ("EditText".equals(tag)) v = new EditText(mContext, attrs);
+            else if ("ImageView".equals(tag) || "ImageButton".equals(tag)) v = new ImageView(mContext, attrs);
+            else if ("SeekBar".equals(tag)) v = new SeekBar(mContext, attrs);
+            else if ("ProgressBar".equals(tag)) v = new ProgressBar(mContext, attrs);
+            else if ("CheckBox".equals(tag)) v = new CheckBox(mContext, attrs);
+            else if ("Switch".equals(tag)) v = new Switch(mContext, attrs);
+            else if ("WebView".equals(tag)) v = new android.webkit.WebView(mContext, attrs);
+            else if ("GLSurfaceView".equals(tag)) v = new android.opengl.GLSurfaceView(mContext, attrs);
+            else if ("View".equals(tag) || "Space".equals(tag) || "ViewStub".equals(tag)) v = new View(mContext, attrs);
+            else {
+                try {
+                    Class<?> c = Class.forName(tag, true, com.afw.AfwLauncher.getAppClassLoader());
+                    try {
+                        v = (View) c.getConstructor(Context.class, AttributeSet.class).newInstance(mContext, attrs);
+                    } catch (NoSuchMethodException e1) {
+                        v = (View) c.getConstructor(Context.class).newInstance(mContext);
+                    }
+                } catch (Throwable ignored) {
+                    v = new FrameLayout(mContext, attrs);
+                }
             }
         }
 

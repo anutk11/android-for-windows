@@ -171,9 +171,11 @@ jobs:
           echo "--- afw_apk_launcher DT_NEEDED (must use only system libc/libm/libdl)"
           "$TC/llvm-readelf" -dW out/afw_apk_launcher | grep NEEDED
           mkdir -p out/fw_cls out/compat_cls out/sample_cls out/sample_cls2 out/sample_dex out/sample_dex2
-          javac --release 8 -Xlint:-options -d out/fw_cls $(find framework/java/com/afw framework/java/android framework/java/javax -name '*.java')
+          ANDROID_JAR=$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/platforms" -name android.jar -type f | sort -V | tail -n 1)
+          echo "Using ANDROID_JAR: $ANDROID_JAR"
+          javac --release 8 -Xlint:-options -cp "$ANDROID_JAR" -d out/fw_cls $(find framework/java/com/afw framework/java/android framework/java/javax -name '*.java')
           "$D8" --min-api 24 --output out/afw-framework.jar $(find out/fw_cls -name '*.class')
-          javac --release 8 -Xlint:-options -cp out/fw_cls -d out/compat_cls $(find framework/java/androidx framework/java/com/google -name '*.java')
+          javac --release 8 -Xlint:-options -cp "out/fw_cls:$ANDROID_JAR" -d out/compat_cls $(find framework/java/androidx framework/java/com/google -name '*.java')
           "$D8" --min-api 24 --output out/afw-compat.jar $(find out/compat_cls -name '*.class')
           "$TC/clang++" --target=x86_64-linux-android24 -shared -fPIC -O2 -fno-exceptions -fno-rtti -nostdlib++ \
             -Wl,--pack-dyn-relocs=none -Wl,-soname,libsample_jni.so \
@@ -184,9 +186,9 @@ jobs:
           echo "--- libarm64_jni.so ELF header (must be AArch64)"
           "$TC/llvm-readelf" -h out/libarm64_jni.so | grep -E "Class|Machine"
           "$TC/llvm-readelf" -h out/libarm64_jni.so | grep -q "AArch64" || { echo "libarm64_jni.so is not AArch64"; exit 1; }
-          javac --release 8 -Xlint:-options -cp out/fw_cls:out/compat_cls -d out/sample_cls2 $(find test/sample_apk/multidex -name '*.java')
+          javac --release 8 -Xlint:-options -cp "out/fw_cls:out/compat_cls:$ANDROID_JAR" -d out/sample_cls2 $(find test/sample_apk/multidex -name '*.java')
           "$D8" --min-api 24 --output out/sample_dex2 $(find out/sample_cls2 -name '*.class')
-          javac --release 8 -Xlint:-options -cp out/fw_cls:out/compat_cls:out/sample_cls2 -d out/sample_cls $(find test/sample_apk/src -name '*.java')
+          javac --release 8 -Xlint:-options -cp "out/fw_cls:out/compat_cls:out/sample_cls2:$ANDROID_JAR" -d out/sample_cls $(find test/sample_apk/src -name '*.java')
           "$D8" --min-api 24 --output out/sample_dex $(find out/sample_cls -name '*.class')
           python3 tools/build_sample_apk.py build --dex out/sample_dex/classes.dex --dex2 out/sample_dex2/classes.dex --lib out/libsample_jni.so --arm64-lib out/libarm64_jni.so --out out/sample_music_app.apk
           echo "--- G2a/G2b/G3 Gate DT_NEEDED (must dynamically link libc++_shared.so across all DSOs and PIEs)"

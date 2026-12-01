@@ -20,8 +20,9 @@ public class WebView extends View {
     private final Paint mBgPaint = new Paint();
     private final Paint mTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-    public WebView(Context context) {
-        super(context);
+    public WebView(Context context) { this(context, null); }
+    public WebView(Context context, android.util.AttributeSet attrs) {
+        super(context, attrs);
         mBgPaint.setStyle(Paint.Style.FILL);
         mBgPaint.setColor(0xFFFFFFFF);
         mTextPaint.setColor(0xFF111827);

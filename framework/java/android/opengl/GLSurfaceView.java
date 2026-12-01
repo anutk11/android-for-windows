@@ -38,6 +38,7 @@ public class GLSurfaceView extends View {
     private int mRenderMode = RENDERMODE_CONTINUOUSLY;
 
     public GLSurfaceView(Context context) { super(context); }
+    public GLSurfaceView(Context context, android.util.AttributeSet attrs) { super(context, attrs); }
     public void setEGLContextClientVersion(int version) {}
     public void setRenderer(Renderer renderer) { mRenderer = renderer; }
     public void setRenderMode(int renderMode) { mRenderMode = renderMode; }

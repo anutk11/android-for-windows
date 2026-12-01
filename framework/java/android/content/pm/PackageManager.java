@@ -1,14 +1,36 @@
 package android.content.pm;
 
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.res.Resources;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.os.Bundle;
 import com.afw.AfwAxml;
 import com.afw.AfwLauncher;
 import java.io.File;
+import java.util.Collections;
+import java.util.List;
 
 public class PackageManager {
     public static final int PERMISSION_GRANTED = 0;
     public static final int PERMISSION_DENIED = -1;
+    public static final int GET_ACTIVITIES = 0x00000001;
+    public static final int GET_RECEIVERS = 0x00000002;
+    public static final int GET_SERVICES = 0x00000004;
+    public static final int GET_PROVIDERS = 0x00000008;
+    public static final int GET_META_DATA = 0x00000080;
+    public static final int MATCH_DISABLED_COMPONENTS = 0x00000200;
+    public static final int MATCH_DEFAULT_ONLY = 0x00010000;
+    public static final int MATCH_DIRECT_BOOT_AWARE = 0x00080000;
+    public static final int MATCH_DIRECT_BOOT_UNAWARE = 0x00040000;
+    public static final int COMPONENT_ENABLED_STATE_DEFAULT = 0;
+    public static final int COMPONENT_ENABLED_STATE_ENABLED = 1;
+    public static final int COMPONENT_ENABLED_STATE_DISABLED = 2;
+    public static final int DONT_KILL_APP = 1;
 
     public static class NameNotFoundException extends Exception {
+        public NameNotFoundException() { super(); }
         public NameNotFoundException(String msg) { super(msg); }
     }
 
@@ -26,13 +48,76 @@ public class PackageManager {
 
     public ApplicationInfo getApplicationInfo(String pkg, int flags) {
         ApplicationInfo ai = new ApplicationInfo();
-        ai.packageName = pkg;
+        ai.packageName = pkg != null ? pkg : "com.afw.app";
         ai.sourceDir = AfwLauncher.getApkPath();
+        ai.publicSourceDir = ai.sourceDir;
         File d = AfwLauncher.getDataDir();
         ai.dataDir = d != null ? d.getPath() : ".";
         ai.nativeLibraryDir = new File(ai.dataDir, "lib64").getPath();
+        ai.targetSdkVersion = 34;
+        ai.metaData = new Bundle();
         return ai;
     }
 
+    public ActivityInfo getActivityInfo(ComponentName component, int flags) throws NameNotFoundException {
+        if (component == null) throw new NameNotFoundException("null component");
+        ActivityInfo ai = new ActivityInfo();
+        ai.packageName = component.getPackageName();
+        ai.name = component.getClassName();
+        ai.applicationInfo = getApplicationInfo(ai.packageName, 0);
+        ai.metaData = new Bundle();
+        return ai;
+    }
+
+    public ServiceInfo getServiceInfo(ComponentName component, int flags) throws NameNotFoundException {
+        throw new NameNotFoundException(component != null ? component.flattenToShortString() : "null");
+    }
+
+    public ProviderInfo getProviderInfo(ComponentName component, int flags) throws NameNotFoundException {
+        throw new NameNotFoundException(component != null ? component.flattenToShortString() : "null");
+    }
+
+    public ActivityInfo getReceiverInfo(ComponentName component, int flags) throws NameNotFoundException {
+        throw new NameNotFoundException(component != null ? component.flattenToShortString() : "null");
+    }
+
+    public ResolveInfo resolveActivity(Intent intent, int flags) { return null; }
+    public ProviderInfo resolveContentProvider(String authority, int flags) { return null; }
+    public List<ResolveInfo> queryIntentActivities(Intent intent, int flags) { return Collections.emptyList(); }
+    public List<ResolveInfo> queryIntentActivityOptions(ComponentName caller, Intent[] specifics, Intent intent, int flags) { return Collections.emptyList(); }
+    public List<ResolveInfo> queryBroadcastReceivers(Intent intent, int flags) { return Collections.emptyList(); }
+    public List<ResolveInfo> queryIntentServices(Intent intent, int flags) { return Collections.emptyList(); }
+    public List<ResolveInfo> queryIntentContentProviders(Intent intent, int flags) { return Collections.emptyList(); }
+
+    public Intent getLaunchIntentForPackage(String packageName) {
+        AfwAxml.ManifestInfo mi = AfwLauncher.getManifest();
+        if (mi != null && mi.packageName.equals(packageName) && mi.mainActivity != null) {
+            Intent i = new Intent(Intent.ACTION_MAIN);
+            i.setClassName(mi.packageName, mi.mainActivity);
+            return i;
+        }
+        return null;
+    }
+
+    public Resources getResourcesForApplication(String appPackageName) throws NameNotFoundException {
+        if (AfwLauncher.getApplication() != null) return AfwLauncher.getApplication().getResources();
+        return Resources.getSystem();
+    }
+
+    public String[] getPackagesForUid(int uid) {
+        AfwAxml.ManifestInfo mi = AfwLauncher.getManifest();
+        return new String[] { mi != null ? mi.packageName : "com.afw.app" };
+    }
+
+    public Drawable getDefaultActivityIcon() { return new ColorDrawable(0xFF4488FF); }
+    public Drawable getDrawable(String packageName, int resid, ApplicationInfo appInfo) { return getDefaultActivityIcon(); }
+    public CharSequence getApplicationLabel(ApplicationInfo info) {
+        AfwAxml.ManifestInfo mi = AfwLauncher.getManifest();
+        return mi != null ? mi.appLabel : "Android App";
+    }
+    public int checkPermission(String permName, String pkgName) { return PERMISSION_GRANTED; }
+    public int getComponentEnabledSetting(ComponentName componentName) { return COMPONENT_ENABLED_STATE_DEFAULT; }
+    public void setComponentEnabledSetting(ComponentName componentName, int newState, int flags) {}
     public boolean hasSystemFeature(String name) { return false; }
+    public boolean hasSystemFeature(String name, int version) { return false; }
 }

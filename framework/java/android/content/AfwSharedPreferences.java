@@ -3,8 +3,10 @@ package android.content;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
@@ -13,6 +15,7 @@ import java.util.Set;
 public final class AfwSharedPreferences implements SharedPreferences {
     private final File mFile;
     private final Map<String, Object> mValues = new HashMap<>();
+    private final List<OnSharedPreferenceChangeListener> mListeners = new ArrayList<>();
 
     public AfwSharedPreferences(File file) {
         mFile = file;
@@ -82,6 +85,16 @@ public final class AfwSharedPreferences implements SharedPreferences {
     @Override public synchronized boolean contains(String k) { return mValues.containsKey(k); }
 
     @Override
+    public synchronized void registerOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener listener) {
+        if (listener != null && !mListeners.contains(listener)) mListeners.add(listener);
+    }
+
+    @Override
+    public synchronized void unregisterOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener listener) {
+        mListeners.remove(listener);
+    }
+
+    @Override
     public Editor edit() {
         return new Editor() {
             private final Map<String, Object> mMod = new HashMap<>();
@@ -97,12 +110,25 @@ public final class AfwSharedPreferences implements SharedPreferences {
             @Override public Editor remove(String k) { mRem.add(k); return this; }
             @Override public Editor clear() { mClear = true; return this; }
             @Override public boolean commit() {
+                List<OnSharedPreferenceChangeListener> listeners;
+                List<String> changed = new ArrayList<>();
+                boolean ok;
                 synchronized (AfwSharedPreferences.this) {
                     if (mClear) mValues.clear();
-                    for (String r : mRem) mValues.remove(r);
-                    mValues.putAll(mMod);
-                    return save();
+                    for (String r : mRem) { mValues.remove(r); changed.add(r); }
+                    for (Map.Entry<String, Object> e : mMod.entrySet()) {
+                        mValues.put(e.getKey(), e.getValue());
+                        changed.add(e.getKey());
+                    }
+                    ok = save();
+                    listeners = new ArrayList<>(mListeners);
                 }
+                for (OnSharedPreferenceChangeListener l : listeners) {
+                    for (String k : changed) {
+                        try { l.onSharedPreferenceChanged(AfwSharedPreferences.this, k); } catch (Throwable ignored) {}
+                    }
+                }
+                return ok;
             }
             @Override public void apply() { commit(); }
         };

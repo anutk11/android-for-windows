@@ -1,18 +1,29 @@
 package android.os;
 
+import android.util.SparseArray;
 import java.io.Serializable;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 
-public class Bundle {
+public final class Bundle implements Parcelable, Cloneable {
     public static final Bundle EMPTY = new Bundle();
     private final Map<String, Object> mMap = new HashMap<>();
+    private ClassLoader mClassLoader;
 
     public Bundle() {}
+    public Bundle(int capacity) {}
+    public Bundle(ClassLoader loader) { mClassLoader = loader; }
     public Bundle(Bundle other) {
-        if (other != null) mMap.putAll(other.mMap);
+        if (other != null) {
+            mMap.putAll(other.mMap);
+            mClassLoader = other.mClassLoader;
+        }
     }
+
+    public void setClassLoader(ClassLoader loader) { mClassLoader = loader; }
+    public ClassLoader getClassLoader() { return mClassLoader; }
 
     public boolean containsKey(String key) { return mMap.containsKey(key); }
     public boolean isEmpty() { return mMap.isEmpty(); }
@@ -27,6 +38,13 @@ public class Bundle {
     public String getString(String k, String def) {
         Object o = mMap.get(k);
         return (o instanceof String) ? (String) o : def;
+    }
+
+    public void putCharSequence(String k, CharSequence v) { mMap.put(k, v); }
+    public CharSequence getCharSequence(String k) { return getCharSequence(k, null); }
+    public CharSequence getCharSequence(String k, CharSequence def) {
+        Object o = mMap.get(k);
+        return (o instanceof CharSequence) ? (CharSequence) o : def;
     }
 
     public void putInt(String k, int v) { mMap.put(k, v); }
@@ -70,10 +88,63 @@ public class Bundle {
         return (o instanceof byte[]) ? (byte[]) o : null;
     }
 
+    public void putIntArray(String k, int[] v) { mMap.put(k, v); }
+    public int[] getIntArray(String k) {
+        Object o = mMap.get(k);
+        return (o instanceof int[]) ? (int[]) o : null;
+    }
+
+    public void putStringArray(String k, String[] v) { mMap.put(k, v); }
+    public String[] getStringArray(String k) {
+        Object o = mMap.get(k);
+        return (o instanceof String[]) ? (String[]) o : null;
+    }
+
+    public void putStringArrayList(String k, ArrayList<String> v) { mMap.put(k, v); }
+    @SuppressWarnings("unchecked")
+    public ArrayList<String> getStringArrayList(String k) {
+        Object o = mMap.get(k);
+        return (o instanceof ArrayList) ? (ArrayList<String>) o : null;
+    }
+
+    public void putIntegerArrayList(String k, ArrayList<Integer> v) { mMap.put(k, v); }
+    @SuppressWarnings("unchecked")
+    public ArrayList<Integer> getIntegerArrayList(String k) {
+        Object o = mMap.get(k);
+        return (o instanceof ArrayList) ? (ArrayList<Integer>) o : null;
+    }
+
     public void putBundle(String k, Bundle v) { mMap.put(k, v); }
     public Bundle getBundle(String k) {
         Object o = mMap.get(k);
         return (o instanceof Bundle) ? (Bundle) o : null;
+    }
+
+    public void putParcelable(String k, Parcelable v) { mMap.put(k, v); }
+    @SuppressWarnings("unchecked")
+    public <T extends Parcelable> T getParcelable(String k) {
+        Object o = mMap.get(k);
+        return (o instanceof Parcelable) ? (T) o : null;
+    }
+
+    public void putParcelableArray(String k, Parcelable[] v) { mMap.put(k, v); }
+    public Parcelable[] getParcelableArray(String k) {
+        Object o = mMap.get(k);
+        return (o instanceof Parcelable[]) ? (Parcelable[]) o : null;
+    }
+
+    public void putParcelableArrayList(String k, ArrayList<? extends Parcelable> v) { mMap.put(k, v); }
+    @SuppressWarnings("unchecked")
+    public <T extends Parcelable> ArrayList<T> getParcelableArrayList(String k) {
+        Object o = mMap.get(k);
+        return (o instanceof ArrayList) ? (ArrayList<T>) o : null;
+    }
+
+    public void putSparseParcelableArray(String k, SparseArray<? extends Parcelable> v) { mMap.put(k, v); }
+    @SuppressWarnings("unchecked")
+    public <T extends Parcelable> SparseArray<T> getSparseParcelableArray(String k) {
+        Object o = mMap.get(k);
+        return (o instanceof SparseArray) ? (SparseArray<T>) o : null;
     }
 
     public void putSerializable(String k, Serializable v) { mMap.put(k, v); }
@@ -82,5 +153,19 @@ public class Bundle {
         return (o instanceof Serializable) ? (Serializable) o : null;
     }
 
+    public void putBinder(String k, IBinder v) { mMap.put(k, v); }
+    public IBinder getBinder(String k) {
+        Object o = mMap.get(k);
+        return (o instanceof IBinder) ? (IBinder) o : null;
+    }
+
     public Object get(String k) { return mMap.get(k); }
+
+    @Override public int describeContents() { return 0; }
+    @Override public void writeToParcel(Parcel parcel, int flags) {}
+
+    public static final Parcelable.Creator<Bundle> CREATOR = new Parcelable.Creator<Bundle>() {
+        @Override public Bundle createFromParcel(Parcel in) { return new Bundle(); }
+        @Override public Bundle[] newArray(int size) { return new Bundle[size]; }
+    };
 }

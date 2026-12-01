@@ -186,13 +186,13 @@ public abstract class Context {
     public ComponentName startService(Intent service) { return null; }
     public ComponentName startForegroundService(Intent service) { return startService(service); }
     public boolean stopService(Intent service) { return false; }
-    public boolean bindService(Intent service, Object conn, int flags) { return false; }
-    public void unbindService(Object conn) {}
+    public boolean bindService(Intent service, ServiceConnection conn, int flags) { return false; }
+    public void unbindService(ServiceConnection conn) {}
 
-    public Intent registerReceiver(BroadcastReceiver receiver, Object filter) { return null; }
-    public Intent registerReceiver(BroadcastReceiver receiver, Object filter, int flags) { return null; }
-    public Intent registerReceiver(BroadcastReceiver receiver, Object filter, String broadcastPermission, Handler scheduler) { return null; }
-    public Intent registerReceiver(BroadcastReceiver receiver, Object filter, String broadcastPermission, Handler scheduler, int flags) { return null; }
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter) { return null; }
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, int flags) { return null; }
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, String broadcastPermission, Handler scheduler) { return null; }
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, String broadcastPermission, Handler scheduler, int flags) { return null; }
     public void unregisterReceiver(BroadcastReceiver receiver) {}
     public void sendBroadcast(Intent intent) {}
     public void sendBroadcast(Intent intent, String receiverPermission) {}
@@ -209,6 +209,6 @@ public abstract class Context {
         };
     }
 
-    public void registerComponentCallbacks(Object callback) {}
-    public void unregisterComponentCallbacks(Object callback) {}
+    public void registerComponentCallbacks(ComponentCallbacks callback) {}
+    public void unregisterComponentCallbacks(ComponentCallbacks callback) {}
 }

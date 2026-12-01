@@ -1,25 +1,56 @@
 package android.view;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
+import android.content.res.Resources;
 import android.graphics.Canvas;
+import android.graphics.PorterDuff;
+import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
+import android.os.Parcelable;
 import android.util.AttributeSet;
+import android.util.SparseArray;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 public class View {
     public static final int VISIBLE   = 0x00000000;
     public static final int INVISIBLE = 0x00000004;
     public static final int GONE      = 0x00000008;
     public static final int NO_ID     = -1;
+    public static final int LAYOUT_DIRECTION_LTR = 0;
+    public static final int LAYOUT_DIRECTION_RTL = 1;
+    public static final int IMPORTANT_FOR_ACCESSIBILITY_AUTO = 0;
+    public static final int IMPORTANT_FOR_ACCESSIBILITY_YES = 1;
+    public static final int IMPORTANT_FOR_ACCESSIBILITY_NO = 2;
+    public static final int FOCUS_UP = 33;
+    public static final int FOCUS_DOWN = 130;
+    public static final int FOCUS_LEFT = 17;
+    public static final int FOCUS_RIGHT = 66;
+    public static final int FOCUS_FORWARD = 2;
+    public static final int FOCUS_BACKWARD = 1;
+    public static final int MEASURED_SIZE_MASK = 0x00ffffff;
+    public static final int MEASURED_STATE_MASK = 0xff000000;
+    public static final int MEASURED_STATE_TOO_SMALL = 0x01000000;
 
-    public interface OnClickListener {
-        void onClick(View v);
+    public interface OnClickListener { void onClick(View v); }
+    public interface OnLongClickListener { boolean onLongClick(View v); }
+    public interface OnTouchListener { boolean onTouch(View v, MotionEvent event); }
+    public interface OnKeyListener { boolean onKey(View v, int keyCode, KeyEvent event); }
+    public interface OnFocusChangeListener { void onFocusChange(View v, boolean hasFocus); }
+    public interface OnLayoutChangeListener {
+        void onLayoutChange(View v, int left, int top, int right, int bottom,
+                            int oldLeft, int oldTop, int oldRight, int oldBottom);
     }
-
-    public interface OnTouchListener {
-        boolean onTouch(View v, MotionEvent event);
+    public interface OnAttachStateChangeListener {
+        void onViewAttachedToWindow(View v);
+        void onViewDetachedFromWindow(View v);
     }
 
     public static class MeasureSpec {
@@ -35,58 +66,193 @@ public class View {
         public static int getSize(int spec) { return spec & ~MODE_MASK; }
     }
 
+    private static int sNextGeneratedId = 0x00010000;
+
     protected Context mContext;
     protected ViewGroup mParent;
     protected ViewGroup.LayoutParams mLayoutParams;
     protected int mId = NO_ID;
     protected Object mTag;
+    private Map<Integer, Object> mKeyedTags;
     protected int mVisibility = VISIBLE;
     protected boolean mEnabled = true;
     protected boolean mClickable = false;
+    protected boolean mLongClickable = false;
+    protected boolean mFocusable = false;
     protected boolean mPressed = false;
     protected boolean mFocused = false;
+    protected boolean mSelected = false;
+    protected boolean mActivated = false;
+    protected boolean mLaidOut = false;
+    protected boolean mWillNotDraw = false;
+    protected boolean mNestedScrollingEnabled = false;
+    protected int mLayoutDirection = LAYOUT_DIRECTION_LTR;
+    protected int mSystemUiVisibility = 0;
+    protected int mImportantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO;
+    protected float mAlpha = 1.0f;
+    protected float mTranslationX, mTranslationY, mTranslationZ;
+    protected float mScaleX = 1.0f, mScaleY = 1.0f;
+    protected float mRotation = 0f, mElevation = 0f;
+    protected CharSequence mContentDescription;
     protected Drawable mBackground;
+    protected ColorStateList mBackgroundTintList;
+    protected PorterDuff.Mode mBackgroundTintMode;
     protected int mLeft, mTop, mRight, mBottom;
+    protected int mScrollX, mScrollY;
     protected int mMeasuredWidth, mMeasuredHeight;
     protected int mPadLeft, mPadTop, mPadRight, mPadBottom;
     protected int mMinWidth, mMinHeight;
     protected OnClickListener mOnClickListener;
+    protected OnLongClickListener mOnLongClickListener;
     protected OnTouchListener mOnTouchListener;
+    protected OnKeyListener mOnKeyListener;
+    protected OnFocusChangeListener mOnFocusChangeListener;
+    private List<OnLayoutChangeListener> mLayoutChangeListeners;
+    private List<OnAttachStateChangeListener> mAttachListeners;
 
     public View(Context context) { mContext = context; }
     public View(Context context, AttributeSet attrs) { mContext = context; }
     public View(Context context, AttributeSet attrs, int defStyle) { mContext = context; }
+    public View(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) { mContext = context; }
+
+    public static int generateViewId() { return ++sNextGeneratedId; }
+    public static int combineMeasuredStates(int curState, int newState) { return curState | newState; }
+    public static int resolveSizeAndState(int size, int measureSpec, int childMeasuredState) {
+        return resolveSize(size, measureSpec) | (childMeasuredState & MEASURED_STATE_MASK);
+    }
 
     public Context getContext() { return mContext; }
+    public Resources getResources() {
+        return mContext != null ? mContext.getResources() : Resources.getSystem();
+    }
     public ViewGroup getParent() { return mParent; }
+    public View getRootView() {
+        View cur = this;
+        while (cur.mParent != null) cur = cur.mParent;
+        return cur;
+    }
+    public Handler getHandler() { return new Handler(Looper.getMainLooper()); }
+    public IBinder getWindowToken() { return null; }
+    public IBinder getApplicationWindowToken() { return null; }
+    public int getWindowVisibility() { return mVisibility; }
+    public boolean isAttachedToWindow() { return mParent != null; }
+    public boolean isLaidOut() { return mLaidOut; }
+    public boolean isShown() { return mVisibility == VISIBLE; }
+    public boolean isInEditMode() { return false; }
+
     public int getId() { return mId; }
     public void setId(int id) { mId = id; }
     public Object getTag() { return mTag; }
     public void setTag(Object tag) { mTag = tag; }
+    public Object getTag(int key) { return mKeyedTags != null ? mKeyedTags.get(key) : null; }
+    public void setTag(int key, Object tag) {
+        if (mKeyedTags == null) mKeyedTags = new HashMap<>();
+        mKeyedTags.put(key, tag);
+    }
+    public CharSequence getContentDescription() { return mContentDescription; }
+    public void setContentDescription(CharSequence contentDescription) { mContentDescription = contentDescription; }
+
     public int getVisibility() { return mVisibility; }
     public void setVisibility(int v) { mVisibility = v; }
     public boolean isEnabled() { return mEnabled; }
     public void setEnabled(boolean e) { mEnabled = e; }
     public boolean isClickable() { return mClickable; }
     public void setClickable(boolean c) { mClickable = c; }
+    public boolean isLongClickable() { return mLongClickable; }
+    public void setLongClickable(boolean lc) { mLongClickable = lc; }
+    public boolean isFocusable() { return mFocusable; }
+    public void setFocusable(boolean f) { mFocusable = f; }
+    public void setFocusableInTouchMode(boolean f) { mFocusable = f; }
     public boolean isPressed() { return mPressed; }
+    public void setPressed(boolean p) { mPressed = p; }
+    public boolean isSelected() { return mSelected; }
+    public void setSelected(boolean s) { mSelected = s; }
+    public boolean isActivated() { return mActivated; }
+    public void setActivated(boolean a) { mActivated = a; }
     public boolean isFocused() { return mFocused; }
+    public boolean hasFocus() { return mFocused; }
+    public View findFocus() { return mFocused ? this : null; }
     public void setFocused(boolean f) { mFocused = f; }
+    public boolean requestFocus() { mFocused = true; return true; }
+    public boolean requestFocus(int direction) { mFocused = true; return true; }
+    public boolean requestFocus(int direction, Rect previouslyFocusedRect) { mFocused = true; return true; }
+    public void clearFocus() { mFocused = false; }
+
+    public float getAlpha() { return mAlpha; }
+    public void setAlpha(float alpha) { mAlpha = alpha; }
+    public float getTranslationX() { return mTranslationX; }
+    public void setTranslationX(float tx) { mTranslationX = tx; }
+    public float getTranslationY() { return mTranslationY; }
+    public void setTranslationY(float ty) { mTranslationY = ty; }
+    public float getTranslationZ() { return mTranslationZ; }
+    public void setTranslationZ(float tz) { mTranslationZ = tz; }
+    public float getScaleX() { return mScaleX; }
+    public void setScaleX(float sx) { mScaleX = sx; }
+    public float getScaleY() { return mScaleY; }
+    public void setScaleY(float sy) { mScaleY = sy; }
+    public float getRotation() { return mRotation; }
+    public void setRotation(float r) { mRotation = r; }
+    public float getElevation() { return mElevation; }
+    public void setElevation(float e) { mElevation = e; }
+    public void setZ(float z) { mElevation = z; }
+    public float getZ() { return mElevation + mTranslationZ; }
+    public int getScrollX() { return mScrollX; }
+    public int getScrollY() { return mScrollY; }
+    public void scrollTo(int x, int y) { mScrollX = x; mScrollY = y; }
+    public void scrollBy(int x, int y) { mScrollX += x; mScrollY += y; }
+
+    public int getLayoutDirection() { return mLayoutDirection; }
+    public void setLayoutDirection(int dir) { mLayoutDirection = dir; }
+    public int getSystemUiVisibility() { return mSystemUiVisibility; }
+    public void setSystemUiVisibility(int visibility) { mSystemUiVisibility = visibility; }
+    public int getImportantForAccessibility() { return mImportantForAccessibility; }
+    public void setImportantForAccessibility(int mode) { mImportantForAccessibility = mode; }
+    public void setAccessibilityLiveRegion(int mode) {}
+    public void sendAccessibilityEvent(int eventType) {}
+    public void setWillNotDraw(boolean willNotDraw) { mWillNotDraw = willNotDraw; }
+    public boolean willNotDraw() { return mWillNotDraw; }
+    public boolean isNestedScrollingEnabled() { return mNestedScrollingEnabled; }
+    public void setNestedScrollingEnabled(boolean enabled) { mNestedScrollingEnabled = enabled; }
+    public boolean hasOverlappingRendering() { return true; }
+    public void setFitsSystemWindows(boolean fitSystemWindows) {}
+    public boolean getFitsSystemWindows() { return false; }
+    public void requestApplyInsets() {}
+    public void clearAnimation() {}
+    public void setClipBounds(Rect clipBounds) {}
+    public Rect getClipBounds() { return null; }
+
+    public int getMinimumWidth() { return mMinWidth; }
+    public int getMinimumHeight() { return mMinHeight; }
     public void setMinimumWidth(int w) { mMinWidth = w; }
     public void setMinimumHeight(int h) { mMinHeight = h; }
 
     public void setPadding(int l, int t, int r, int b) {
         mPadLeft = l; mPadTop = t; mPadRight = r; mPadBottom = b;
     }
+    public void setPaddingRelative(int start, int top, int end, int bottom) {
+        setPadding(start, top, end, bottom);
+    }
     public int getPaddingLeft() { return mPadLeft; }
     public int getPaddingTop() { return mPadTop; }
     public int getPaddingRight() { return mPadRight; }
     public int getPaddingBottom() { return mPadBottom; }
+    public int getPaddingStart() { return mPadLeft; }
+    public int getPaddingEnd() { return mPadRight; }
 
     public void setBackgroundColor(int color) { mBackground = new ColorDrawable(color); }
+    public void setBackgroundResource(int resid) {
+        if (mContext != null) mBackground = mContext.getDrawable(resid);
+    }
     public void setBackground(Drawable d) { mBackground = d; }
     public void setBackgroundDrawable(Drawable d) { mBackground = d; }
     public Drawable getBackground() { return mBackground; }
+    public void setBackgroundTintList(ColorStateList tint) { mBackgroundTintList = tint; }
+    public ColorStateList getBackgroundTintList() { return mBackgroundTintList; }
+    public void setBackgroundTintMode(PorterDuff.Mode tintMode) { mBackgroundTintMode = tintMode; }
+    public PorterDuff.Mode getBackgroundTintMode() { return mBackgroundTintMode; }
+    protected void drawableStateChanged() {}
+    public void refreshDrawableState() { drawableStateChanged(); }
+    public int[] getDrawableState() { return new int[0]; }
 
     public ViewGroup.LayoutParams getLayoutParams() { return mLayoutParams; }
     public void setLayoutParams(ViewGroup.LayoutParams lp) { mLayoutParams = lp; }
@@ -95,7 +261,31 @@ public class View {
         mOnClickListener = l;
         if (l != null) mClickable = true;
     }
+    public void setOnLongClickListener(OnLongClickListener l) {
+        mOnLongClickListener = l;
+        if (l != null) mLongClickable = true;
+    }
     public void setOnTouchListener(OnTouchListener l) { mOnTouchListener = l; }
+    public void setOnKeyListener(OnKeyListener l) { mOnKeyListener = l; }
+    public void setOnFocusChangeListener(OnFocusChangeListener l) { mOnFocusChangeListener = l; }
+    public OnFocusChangeListener getOnFocusChangeListener() { return mOnFocusChangeListener; }
+
+    public void addOnLayoutChangeListener(OnLayoutChangeListener listener) {
+        if (listener == null) return;
+        if (mLayoutChangeListeners == null) mLayoutChangeListeners = new ArrayList<>();
+        if (!mLayoutChangeListeners.contains(listener)) mLayoutChangeListeners.add(listener);
+    }
+    public void removeOnLayoutChangeListener(OnLayoutChangeListener listener) {
+        if (mLayoutChangeListeners != null) mLayoutChangeListeners.remove(listener);
+    }
+    public void addOnAttachStateChangeListener(OnAttachStateChangeListener listener) {
+        if (listener == null) return;
+        if (mAttachListeners == null) mAttachListeners = new ArrayList<>();
+        if (!mAttachListeners.contains(listener)) mAttachListeners.add(listener);
+    }
+    public void removeOnAttachStateChangeListener(OnAttachStateChangeListener listener) {
+        if (mAttachListeners != null) mAttachListeners.remove(listener);
+    }
 
     public boolean performClick() {
         if (mOnClickListener != null && mEnabled) {
@@ -106,29 +296,81 @@ public class View {
     }
 
     public void invalidate() {}
+    public void invalidate(int l, int t, int r, int b) {}
+    public void invalidate(Rect dirty) {}
     public void postInvalidate() {}
+    public void postInvalidateOnAnimation() {}
     public void requestLayout() {}
+    public void forceLayout() {}
 
     public boolean post(Runnable r) {
         return new Handler(Looper.getMainLooper()).post(r);
     }
-
     public boolean postDelayed(Runnable r, long delayMs) {
         return new Handler(Looper.getMainLooper()).postDelayed(r, delayMs);
     }
+    public void postOnAnimation(Runnable action) { post(action); }
+    public void postOnAnimationDelayed(Runnable action, long delayMillis) { postDelayed(action, delayMillis); }
+    public boolean removeCallbacks(Runnable action) {
+        new Handler(Looper.getMainLooper()).removeCallbacks(action);
+        return true;
+    }
 
-    public View findViewById(int id) {
-        return (id != NO_ID && id == mId) ? this : null;
+    public <T extends View> T findViewById(int id) {
+        @SuppressWarnings("unchecked")
+        T r = (id != NO_ID && id == mId) ? (T) this : null;
+        return r;
+    }
+    public <T extends View> T findViewWithTag(Object tag) {
+        @SuppressWarnings("unchecked")
+        T r = (tag != null && tag.equals(mTag)) ? (T) this : null;
+        return r;
     }
 
     public final int getMeasuredWidth() { return mMeasuredWidth; }
     public final int getMeasuredHeight() { return mMeasuredHeight; }
+    public final int getMeasuredWidthAndState() { return mMeasuredWidth; }
+    public final int getMeasuredHeightAndState() { return mMeasuredHeight; }
     public final int getLeft() { return mLeft; }
     public final int getTop() { return mTop; }
     public final int getRight() { return mRight; }
     public final int getBottom() { return mBottom; }
     public final int getWidth() { return Math.max(0, mRight - mLeft); }
     public final int getHeight() { return Math.max(0, mBottom - mTop); }
+    public void offsetLeftAndRight(int offset) { mLeft += offset; mRight += offset; }
+    public void offsetTopAndBottom(int offset) { mTop += offset; mBottom += offset; }
+    public void setLeftTopRightBottom(int left, int top, int right, int bottom) {
+        mLeft = left; mTop = top; mRight = right; mBottom = bottom;
+    }
+    public void getDrawingRect(Rect outRect) {
+        if (outRect != null) outRect.set(mScrollX, mScrollY, mScrollX + getWidth(), mScrollY + getHeight());
+    }
+    public boolean getGlobalVisibleRect(Rect r) {
+        if (r != null) r.set(mLeft, mTop, mRight, mBottom);
+        return mVisibility == VISIBLE;
+    }
+    public boolean getLocalVisibleRect(Rect r) {
+        if (r != null) r.set(0, 0, getWidth(), getHeight());
+        return mVisibility == VISIBLE;
+    }
+    public void getLocationOnScreen(int[] outLocation) {
+        if (outLocation != null && outLocation.length >= 2) {
+            int x = mLeft, y = mTop;
+            ViewGroup p = mParent;
+            while (p != null) { x += p.mLeft; y += p.mTop; p = p.mParent; }
+            outLocation[0] = x; outLocation[1] = y;
+        }
+    }
+    public void getLocationInWindow(int[] outLocation) { getLocationOnScreen(outLocation); }
+
+    protected Parcelable onSaveInstanceState() { return null; }
+    protected void onRestoreInstanceState(Parcelable state) {}
+    public void saveHierarchyState(SparseArray<Parcelable> container) {}
+    public void restoreHierarchyState(SparseArray<Parcelable> container) {}
+    protected void onAttachedToWindow() {}
+    protected void onDetachedFromWindow() {}
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {}
+    protected void onVisibilityChanged(View changedView, int visibility) {}
 
     protected final void setMeasuredDimension(int w, int h) {
         mMeasuredWidth = Math.max(0, w);
@@ -154,9 +396,18 @@ public class View {
     }
 
     public final void layout(int l, int t, int r, int b) {
+        int oldL = mLeft, oldT = mTop, oldR = mRight, oldB = mBottom;
+        int oldW = getWidth(), oldH = getHeight();
         boolean changed = (l != mLeft || t != mTop || r != mRight || b != mBottom);
         mLeft = l; mTop = t; mRight = r; mBottom = b;
+        mLaidOut = true;
+        if (getWidth() != oldW || getHeight() != oldH) onSizeChanged(getWidth(), getHeight(), oldW, oldH);
         onLayout(changed, l, t, r, b);
+        if (changed && mLayoutChangeListeners != null) {
+            for (OnLayoutChangeListener lcl : mLayoutChangeListeners) {
+                lcl.onLayoutChange(this, l, t, r, b, oldL, oldT, oldR, oldB);
+            }
+        }
     }
 
     protected void onLayout(boolean changed, int l, int t, int r, int b) {}
@@ -179,6 +430,8 @@ public class View {
         if (mOnTouchListener != null && mOnTouchListener.onTouch(this, ev)) return true;
         return onTouchEvent(ev);
     }
+
+    public boolean dispatchHoverEvent(MotionEvent event) { return false; }
 
     public boolean onTouchEvent(MotionEvent ev) {
         if (!mEnabled) return false;
@@ -203,7 +456,11 @@ public class View {
         return false;
     }
 
-    public boolean dispatchKeyEvent(KeyEvent ev) { return onKeyDown(ev.getKeyCode(), ev); }
+    public boolean dispatchKeyEvent(KeyEvent ev) {
+        if (mOnKeyListener != null && mOnKeyListener.onKey(this, ev.getKeyCode(), ev)) return true;
+        return onKeyDown(ev.getKeyCode(), ev);
+    }
     public boolean onKeyDown(int keyCode, KeyEvent ev) { return false; }
+    public boolean onKeyUp(int keyCode, KeyEvent ev) { return false; }
     public boolean onCharInput(char c) { return false; }
 }

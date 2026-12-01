@@ -1,7 +1,10 @@
 package android.os;
 
+import java.io.FileDescriptor;
+
 public class Binder implements IBinder {
     private String mDescriptor = "";
+    private IInterface mOwner;
 
     public Binder() {}
     public Binder(String descriptor) { mDescriptor = descriptor != null ? descriptor : ""; }
@@ -11,13 +14,27 @@ public class Binder implements IBinder {
     public static long clearCallingIdentity() { return 0L; }
     public static void restoreCallingIdentity(long token) {}
 
+    public void attachInterface(IInterface owner, String descriptor) {
+        mOwner = owner;
+        mDescriptor = descriptor != null ? descriptor : "";
+    }
+
     public void attachInterface(Object owner, String descriptor) {
+        if (owner instanceof IInterface) mOwner = (IInterface) owner;
         mDescriptor = descriptor != null ? descriptor : "";
     }
 
     @Override public String getInterfaceDescriptor() { return mDescriptor; }
     @Override public boolean pingBinder() { return true; }
     @Override public boolean isBinderAlive() { return true; }
+    @Override public IInterface queryLocalInterface(String descriptor) {
+        if (mDescriptor != null && mDescriptor.equals(descriptor)) return mOwner;
+        return null;
+    }
+    @Override public void dump(FileDescriptor fd, String[] args) {}
+    @Override public void dumpAsync(FileDescriptor fd, String[] args) {}
+    @Override public void linkToDeath(DeathRecipient recipient, int flags) {}
+    @Override public boolean unlinkToDeath(DeathRecipient recipient, int flags) { return true; }
 
     protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
         return false;

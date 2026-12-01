@@ -12,8 +12,9 @@ public class ListView extends ScrollView {
     private BaseAdapter mAdapter;
     private OnItemClickListener mItemClick;
 
-    public ListView(Context context) {
-        super(context);
+    public ListView(Context context) { this(context, null); }
+    public ListView(Context context, android.util.AttributeSet attrs) {
+        super(context, attrs);
         mContainer = new LinearLayout(context);
         mContainer.setOrientation(LinearLayout.VERTICAL);
         addView(mContainer, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));

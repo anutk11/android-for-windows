@@ -15,56 +15,127 @@ public abstract class ViewGroup extends View {
         public int width;
         public int height;
 
+        public LayoutParams(Context c, AttributeSet attrs) {
+            width = WRAP_CONTENT;
+            height = WRAP_CONTENT;
+        }
         public LayoutParams(int w, int h) { width = w; height = h; }
         public LayoutParams(LayoutParams src) {
             if (src != null) { width = src.width; height = src.height; }
         }
+        public void resolveLayoutDirection(int layoutDirection) {}
     }
 
     public static class MarginLayoutParams extends LayoutParams {
         public int leftMargin, topMargin, rightMargin, bottomMargin;
+        private int mLayoutDirection = LAYOUT_DIRECTION_LTR;
 
+        public MarginLayoutParams(Context c, AttributeSet attrs) { super(c, attrs); }
         public MarginLayoutParams(int w, int h) { super(w, h); }
+        public MarginLayoutParams(MarginLayoutParams src) {
+            super(src);
+            if (src != null) {
+                leftMargin = src.leftMargin; topMargin = src.topMargin;
+                rightMargin = src.rightMargin; bottomMargin = src.bottomMargin;
+            }
+        }
         public MarginLayoutParams(LayoutParams src) { super(src); }
         public void setMargins(int l, int t, int r, int b) {
             leftMargin = l; topMargin = t; rightMargin = r; bottomMargin = b;
         }
+        public void setMarginStart(int start) { leftMargin = start; }
+        public void setMarginEnd(int end) { rightMargin = end; }
+        public int getMarginStart() { return leftMargin; }
+        public int getMarginEnd() { return rightMargin; }
+        public boolean isMarginRelative() { return false; }
+        public void setLayoutDirection(int layoutDirection) { mLayoutDirection = layoutDirection; }
+        public int getLayoutDirection() { return mLayoutDirection; }
     }
 
     protected final List<View> mChildren = new ArrayList<>();
     private View mTouchTarget;
+    private boolean mClipToPadding = true;
+    private boolean mClipChildren = true;
 
     public ViewGroup(Context context) { super(context); }
     public ViewGroup(Context context, AttributeSet attrs) { super(context, attrs); }
     public ViewGroup(Context context, AttributeSet attrs, int defStyle) { super(context, attrs, defStyle); }
+    public ViewGroup(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
+        super(context, attrs, defStyleAttr, defStyleRes);
+    }
 
     public int getChildCount() { return mChildren.size(); }
-    public View getChildAt(int idx) { return mChildren.get(idx); }
+    public View getChildAt(int idx) { return (idx >= 0 && idx < mChildren.size()) ? mChildren.get(idx) : null; }
+    public int indexOfChild(View child) { return mChildren.indexOf(child); }
 
-    public void addView(View child) {
+    public void addView(View child) { addView(child, -1); }
+
+    public void addView(View child, int index) {
         if (child == null) return;
-        if (child.getLayoutParams() == null)
-            child.setLayoutParams(generateDefaultLayoutParams());
-        addView(child, child.getLayoutParams());
+        LayoutParams lp = child.getLayoutParams();
+        if (lp == null) lp = generateDefaultLayoutParams();
+        addView(child, index, lp);
+    }
+
+    public void addView(View child, int width, int height) {
+        LayoutParams lp = generateDefaultLayoutParams();
+        lp.width = width;
+        lp.height = height;
+        addView(child, -1, lp);
     }
 
     public void addView(View child, LayoutParams params) {
+        addView(child, -1, params);
+    }
+
+    public void addView(View child, int index, LayoutParams params) {
         if (child == null) return;
         if (child.mParent != null) child.mParent.removeView(child);
         child.mParent = this;
         child.setLayoutParams(params != null ? params : generateDefaultLayoutParams());
-        mChildren.add(child);
+        if (index < 0 || index >= mChildren.size()) mChildren.add(child);
+        else mChildren.add(index, child);
+        child.onAttachedToWindow();
     }
 
     public void removeView(View child) {
-        if (mChildren.remove(child)) child.mParent = null;
+        if (mChildren.remove(child)) {
+            child.mParent = null;
+            child.onDetachedFromWindow();
+        }
+    }
+
+    public void removeViewAt(int index) {
+        if (index >= 0 && index < mChildren.size()) {
+            View c = mChildren.remove(index);
+            c.mParent = null;
+            c.onDetachedFromWindow();
+        }
     }
 
     public void removeAllViews() {
-        for (View c : mChildren) c.mParent = null;
+        for (View c : mChildren) {
+            c.mParent = null;
+            c.onDetachedFromWindow();
+        }
         mChildren.clear();
     }
 
+    public void bringChildToFront(View child) {
+        if (mChildren.remove(child)) mChildren.add(child);
+    }
+
+    public boolean getClipToPadding() { return mClipToPadding; }
+    public void setClipToPadding(boolean clipToPadding) { mClipToPadding = clipToPadding; }
+    public boolean getClipChildren() { return mClipChildren; }
+    public void setClipChildren(boolean clipChildren) { mClipChildren = clipChildren; }
+    public void startViewTransition(View view) {}
+    public void endViewTransition(View view) {}
+    public View focusSearch(View focused, int direction) { return null; }
+
+    protected boolean checkLayoutParams(LayoutParams p) { return p != null; }
+    public LayoutParams generateLayoutParams(AttributeSet attrs) { return new LayoutParams(getContext(), attrs); }
+    protected LayoutParams generateLayoutParams(LayoutParams p) { return p != null ? p : generateDefaultLayoutParams(); }
     protected LayoutParams generateDefaultLayoutParams() {
         return new MarginLayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
     }
@@ -85,11 +156,15 @@ public abstract class ViewGroup extends View {
     }
 
     @Override
-    public View findViewById(int id) {
+    public <T extends View> T findViewById(int id) {
         if (id == NO_ID) return null;
-        if (mId == id) return this;
+        if (mId == id) {
+            @SuppressWarnings("unchecked")
+            T self = (T) this;
+            return self;
+        }
         for (View c : mChildren) {
-            View f = c.findViewById(id);
+            T f = c.findViewById(id);
             if (f != null) return f;
         }
         return null;
