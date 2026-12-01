@@ -245,13 +245,64 @@ public class TextView extends View {
         float maxW = 0f;
         for (String line : lines) maxW = Math.max(maxW, mPaint.measureText(line));
         float lineH = mPaint.getTextSize() * 1.35f;
-        int wantW = Math.max(mMinWidth, (int) Math.ceil(maxW) + mPadLeft + mPadRight + 8);
-        int wantH = Math.max(mMinHeight, (int) Math.ceil(lines.length * lineH) + mPadTop + mPadBottom + 6);
+        int dwL = mCompoundDrawables[0] != null ? Math.max(24, mCompoundDrawables[0].getIntrinsicWidth()) : 0;
+        int dwT = mCompoundDrawables[1] != null ? Math.max(24, mCompoundDrawables[1].getIntrinsicWidth()) : 0;
+        int dwR = mCompoundDrawables[2] != null ? Math.max(24, mCompoundDrawables[2].getIntrinsicWidth()) : 0;
+        int dwB = mCompoundDrawables[3] != null ? Math.max(24, mCompoundDrawables[3].getIntrinsicWidth()) : 0;
+        int dhL = mCompoundDrawables[0] != null ? Math.max(24, mCompoundDrawables[0].getIntrinsicHeight()) : 0;
+        int dhT = mCompoundDrawables[1] != null ? Math.max(24, mCompoundDrawables[1].getIntrinsicHeight()) : 0;
+        int dhR = mCompoundDrawables[2] != null ? Math.max(24, mCompoundDrawables[2].getIntrinsicHeight()) : 0;
+        int dhB = mCompoundDrawables[3] != null ? Math.max(24, mCompoundDrawables[3].getIntrinsicHeight()) : 0;
+        int textW = s.isEmpty() ? 0 : ((int) Math.ceil(maxW) + 8);
+        int textH = s.isEmpty() ? 0 : ((int) Math.ceil(lines.length * lineH) + 6);
+        int contentW = Math.max(textW + dwL + dwR, Math.max(dwT, dwB));
+        int contentH = Math.max(textH + dhT + dhB, Math.max(dhL, dhR));
+        if (contentW == 0) contentW = 8;
+        if (contentH == 0) contentH = (int) Math.ceil(lineH) + 6;
+        int wantW = Math.max(mMinWidth, contentW + mPadLeft + mPadRight);
+        int wantH = Math.max(mMinHeight, contentH + mPadTop + mPadBottom);
         setMeasuredDimension(resolveSize(wantW, widthSpec), resolveSize(wantH, heightSpec));
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
+        int w = getWidth(), h = getHeight();
+        if (mCompoundDrawables[0] != null) {
+            Drawable d = mCompoundDrawables[0];
+            int dw = Math.min(w, Math.max(16, d.getIntrinsicWidth()));
+            int dh = Math.min(h, Math.max(16, d.getIntrinsicHeight()));
+            int y = (h - dh) / 2;
+            int x = mText.length() == 0 ? (w - dw) / 2 : mPadLeft;
+            d.setBounds(x, y, x + dw, y + dh);
+            d.draw(canvas);
+        }
+        if (mCompoundDrawables[1] != null) {
+            Drawable d = mCompoundDrawables[1];
+            int dw = Math.min(w, Math.max(16, d.getIntrinsicWidth()));
+            int dh = Math.min(h, Math.max(16, d.getIntrinsicHeight()));
+            int x = (w - dw) / 2;
+            int y = mPadTop;
+            d.setBounds(x, y, x + dw, y + dh);
+            d.draw(canvas);
+        }
+        if (mCompoundDrawables[2] != null) {
+            Drawable d = mCompoundDrawables[2];
+            int dw = Math.min(w, Math.max(16, d.getIntrinsicWidth()));
+            int dh = Math.min(h, Math.max(16, d.getIntrinsicHeight()));
+            int x = Math.max(0, w - mPadRight - dw);
+            int y = (h - dh) / 2;
+            d.setBounds(x, y, x + dw, y + dh);
+            d.draw(canvas);
+        }
+        if (mCompoundDrawables[3] != null) {
+            Drawable d = mCompoundDrawables[3];
+            int dw = Math.min(w, Math.max(16, d.getIntrinsicWidth()));
+            int dh = Math.min(h, Math.max(16, d.getIntrinsicHeight()));
+            int x = (w - dw) / 2;
+            int y = Math.max(0, h - mPadBottom - dh);
+            d.setBounds(x, y, x + dw, y + dh);
+            d.draw(canvas);
+        }
         String s = mText.toString();
         boolean drawingHint = false;
         if (s.isEmpty()) {
@@ -265,8 +316,8 @@ public class TextView extends View {
         String[] lines = s.split("\n", -1);
         float lineH = mPaint.getTextSize() * 1.35f;
         float totalH = lines.length * lineH;
-        float availW = Math.max(0, getWidth() - mPadLeft - mPadRight);
-        float availH = Math.max(0, getHeight() - mPadTop - mPadBottom);
+        float availW = Math.max(0, w - mPadLeft - mPadRight);
+        float availH = Math.max(0, h - mPadTop - mPadBottom);
         float startY = mPadTop + mPaint.getTextSize();
         if ((mGravity & Gravity.CENTER_VERTICAL) == Gravity.CENTER_VERTICAL) {
             startY = mPadTop + (availH - totalH) * 0.5f + mPaint.getTextSize() * 0.85f;
@@ -278,7 +329,7 @@ public class TextView extends View {
             if ((mGravity & Gravity.CENTER_HORIZONTAL) == Gravity.CENTER_HORIZONTAL)
                 x = mPadLeft + (availW - tw) * 0.5f;
             else if ((mGravity & Gravity.RIGHT) == Gravity.RIGHT)
-                x = getWidth() - mPadRight - tw;
+                x = w - mPadRight - tw;
             canvas.drawText(line, x, startY + i * lineH, mPaint);
         }
         if (drawingHint) mPaint.setColor(savedColor);

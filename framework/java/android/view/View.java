@@ -501,6 +501,7 @@ public class View implements Drawable.Callback {
     public ViewGroup.LayoutParams getLayoutParams() { return mLayoutParams; }
     public void setLayoutParams(ViewGroup.LayoutParams lp) {
         mLayoutParams = lp;
+        if (lp != null) lp.resolveLayoutDirection(mLayoutDirection);
         requestLayout();
     }
 
@@ -643,6 +644,7 @@ public class View implements Drawable.Callback {
     }
 
     public final void measure(int widthMeasureSpec, int heightMeasureSpec) {
+        if (mLayoutParams != null) mLayoutParams.resolveLayoutDirection(mLayoutDirection);
         onMeasure(widthMeasureSpec, heightMeasureSpec);
     }
 

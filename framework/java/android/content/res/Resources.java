@@ -255,7 +255,41 @@ public class Resources {
 
     public int getColor(int id) {
         Integer v = mInts.get(id);
-        return v != null ? v : 0xFFFFFFFF;
+        if (v != null) return v;
+        String path = mStrings.get(id);
+        if (path != null && path.endsWith(".xml") && mAssets != null) {
+            try (InputStream in = mAssets.openRawPath(path);
+                 java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+                byte[] buf = new byte[2048];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                com.afw.AfwAxml.Node root = com.afw.AfwAxml.parseXml(out.toByteArray());
+                if (root != null && "selector".equals(root.tag)) {
+                    int fallback = 0;
+                    for (com.afw.AfwAxml.Node ch : root.children) {
+                        if (!"item".equals(ch.tag)) continue;
+                        com.afw.AfwAxml.Attr ca = ch.attr("color");
+                        if (ca == null) continue;
+                        int col = 0;
+                        if (ca.valueType >= 0x1c && ca.valueType <= 0x1f) col = ca.valueData;
+                        else if (ca.valueType == com.afw.AfwAxml.TYPE_REFERENCE && ca.valueData != 0 && ca.valueData != id) {
+                            col = getColor(ca.valueData);
+                        } else if (ca.valueType == TypedValue.TYPE_ATTRIBUTE && ca.valueData != 0) {
+                            TypedValue tv = new TypedValue();
+                            if (newTheme().resolveAttribute(ca.valueData, tv, true) && tv.type >= 0x1c && tv.type <= 0x1f) {
+                                col = tv.data;
+                            }
+                        }
+                        if (col != 0) {
+                            fallback = col;
+                            if (ch.attrs.size() == 1) return col; // default state item
+                        }
+                    }
+                    if (fallback != 0) return fallback;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return 0xFF333333;
     }
 
     public int getColor(int id, Theme theme) {
@@ -291,9 +325,6 @@ public class Resources {
                     return new android.graphics.drawable.BitmapDrawable(this, cached);
                 }
             } else if (low.endsWith(".xml")) {
-                if (entryName != null && entryName.contains("vector")) {
-                    return new android.graphics.drawable.VectorDrawable();
-                }
                 try (InputStream in = mAssets.openRawPath(path);
                      java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
                     byte[] buf = new byte[4096];
@@ -302,7 +333,7 @@ public class Resources {
                     com.afw.AfwAxml.Node root = com.afw.AfwAxml.parseXml(out.toByteArray());
                     if (root != null) {
                         if ("vector".equals(root.tag) || "animated-vector".equals(root.tag)) {
-                            return new android.graphics.drawable.VectorDrawable();
+                            return android.graphics.drawable.VectorDrawable.fromAxml(root, this);
                         }
                         if ("layer-list".equals(root.tag)) {
                             android.graphics.drawable.LayerDrawable ld =

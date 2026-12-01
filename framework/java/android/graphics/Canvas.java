@@ -90,6 +90,21 @@ public class Canvas {
         return r != null && clipRect(r.left, r.top, r.right, r.bottom);
     }
 
+    public boolean getClipBounds(Rect bounds) {
+        int l = Math.round(Math.max(0, mClipL) - mTx);
+        int t = Math.round(Math.max(0, mClipT) - mTy);
+        int r = Math.round(Math.min(mW, mClipR) - mTx);
+        int b = Math.round(Math.min(mH, mClipB) - mTy);
+        if (bounds != null) bounds.set(l, t, r, b);
+        return l < r && t < b;
+    }
+
+    public final Rect getClipBounds() {
+        Rect r = new Rect();
+        getClipBounds(r);
+        return r;
+    }
+
     private void plot(int x, int y, int argb) {
         if (mPixels == null || x < mClipL || x >= mClipR || y < mClipT || y >= mClipB) return;
         if (x < 0 || x >= mW || y < 0 || y >= mH) return;
