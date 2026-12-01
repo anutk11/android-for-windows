@@ -1083,6 +1083,7 @@ static int64_t dispatch_ex(int64_t nr, int64_t *a, const afw_clone_regs *regs, u
     case 202: return sys_futex(a[0], a[1], a[2], a[3], a[4], a[5]);
     case 203: return 0;            /* sched_setaffinity */
     case 204: return sys_sched_getaffinity(a[0], (uint64_t)a[1], (void *)(uintptr_t)a[2]);
+    case 217: return afw_fd_getdents64(a[0], (void *)(uintptr_t)a[1], (uint64_t)a[2]);
     case 218: return afw_sys_set_tid_address((uint64_t)a[0]);
     case 228: return sys_clock_gettime(a[0], (struct lnx_timespec *)(uintptr_t)a[1]);
     case 229: return sys_clock_getres(a[0], (struct lnx_timespec *)(uintptr_t)a[1]);

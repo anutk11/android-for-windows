@@ -1129,6 +1129,75 @@ int afw_os_build_proc_maps(char **buf_out, size_t *len_out) {
     return 0;
 }
 
+static int dirent_append(char **buf, size_t *len, size_t *cap, uint64_t ino, uint8_t dtype, const char *name) {
+    size_t nlen = strlen(name);
+    size_t rec = (19 + nlen + 1 + 7) & ~(size_t)7;
+    unsigned char *dst;
+    uint64_t off;
+    uint16_t reclen;
+    if (*len + rec > *cap) {
+        size_t nc = *cap ? *cap * 2 : 4096;
+        char *nb;
+        while (nc < *len + rec) nc *= 2;
+        nb = (char *)realloc(*buf, nc);
+        if (!nb) return -1;
+        *buf = nb; *cap = nc;
+    }
+    dst = (unsigned char *)(*buf + *len);
+    memset(dst, 0, rec);
+    off = (uint64_t)(*len + rec);
+    reclen = (uint16_t)rec;
+    memcpy(dst + 0, &ino, 8);
+    memcpy(dst + 8, &off, 8);
+    memcpy(dst + 16, &reclen, 2);
+    dst[18] = dtype;
+    memcpy(dst + 19, name, nlen + 1);
+    *len += rec;
+    return 0;
+}
+
+int afw_os_build_dirents64(const char *path, char **buf_out, size_t *len_out) {
+    char pat[1024];
+    wchar_t wbuf[512], *wheap = NULL;
+    const wchar_t *wpat;
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    uint64_t seq = 1;
+
+    if (!path || !buf_out || !len_out) return -22;
+    snprintf(pat, sizeof pat, "%s/*", path);
+    wpat = utf8_to_wide(pat, wbuf, sizeof wbuf / sizeof wbuf[0], &wheap);
+    if (!wpat) return -22;
+    h = FindFirstFileW(wpat, &fd);
+    free(wheap);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND) {
+            *buf_out = (char *)calloc(1, 1);
+            *len_out = 0;
+            return *buf_out ? 0 : -12;
+        }
+        return win_err_to_lnx(err);
+    }
+    do {
+        char utf[768];
+        int n = WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, utf, sizeof utf, NULL, NULL);
+        if (n > 1) {
+            uint8_t dt = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 4 /* DT_DIR */ : 8 /* DT_REG */;
+            if (dirent_append(&buf, &len, &cap, seq++, dt, utf) != 0) {
+                FindClose(h); free(buf); return -12;
+            }
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (!buf) { buf = (char *)calloc(1, 1); len = 0; }
+    *buf_out = buf;
+    *len_out = len;
+    return buf ? 0 : -12;
+}
+
 /* Windows x64 assembly trampolines for entering Bionic's child_stack on clone(56)
  * and returning to the original Windows host_rsp + NT_TIB on SYS_exit(60).
  * Validated in Stage-0 (tools/g2_stack_probe.c, Items 2a, 4a, 4b, 4c-win, 5). */
@@ -1193,6 +1262,7 @@ __asm__(
 );
 
 #else
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -1723,5 +1793,45 @@ uint32_t afw_os_current_pid(void) {
 int afw_os_build_proc_maps(char **buf_out, size_t *len_out) {
     (void)buf_out; (void)len_out;
     return -1; /* Linux uses real /proc/self/maps via afw_os_open */
+}
+
+int afw_os_build_dirents64(const char *path, char **buf_out, size_t *len_out) {
+    DIR *d;
+    struct dirent *e;
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    if (!path || !buf_out || !len_out) return -EINVAL;
+    d = opendir(path);
+    if (!d) return -errno;
+    while ((e = readdir(d)) != NULL) {
+        size_t nlen = strlen(e->d_name);
+        size_t rec = (19 + nlen + 1 + 7) & ~(size_t)7;
+        unsigned char *dst;
+        uint64_t ino = (uint64_t)e->d_ino;
+        uint64_t off;
+        uint16_t reclen = (uint16_t)rec;
+        if (len + rec > cap) {
+            size_t nc = cap ? cap * 2 : 4096;
+            char *nb;
+            while (nc < len + rec) nc *= 2;
+            nb = (char *)realloc(buf, nc);
+            if (!nb) { closedir(d); free(buf); return -ENOMEM; }
+            buf = nb; cap = nc;
+        }
+        dst = (unsigned char *)(buf + len);
+        memset(dst, 0, rec);
+        off = (uint64_t)(len + rec);
+        memcpy(dst + 0, &ino, 8);
+        memcpy(dst + 8, &off, 8);
+        memcpy(dst + 16, &reclen, 2);
+        dst[18] = (uint8_t)e->d_type;
+        memcpy(dst + 19, e->d_name, nlen + 1);
+        len += rec;
+    }
+    closedir(d);
+    if (!buf) { buf = (char *)calloc(1, 1); len = 0; }
+    *buf_out = buf;
+    *len_out = len;
+    return buf ? 0 : -ENOMEM;
 }
 #endif

@@ -63,6 +63,10 @@ typedef struct {
     size_t      mem_len;
     size_t      mem_pos;
     int         mem_owned;
+    char       *dir_path;   /* directory path for O_DIRECTORY getdents64 */
+    char       *dir_blob;   /* cached packed linux_dirent64 stream */
+    size_t      dir_len;
+    size_t      dir_pos;
 } fd_entry;
 
 static fd_entry g_fds[AFW_MAX_FDS];
@@ -278,6 +282,11 @@ int64_t afw_fd_openat(int64_t dirfd, const char *path, int64_t flags, uint64_t m
     g_fds[slot].os      = f;
     g_fds[slot].flags   = (int)(flags & LNX_F_STATUS_STORED_MASK) | LNX_O_LARGEFILE;
     g_fds[slot].cloexec = (flags & LNX_O_CLOEXEC) ? 1 : 0;
+    if (flags & AFW_O_DIRECTORY) {
+        size_t plen = strlen(path) + 1;
+        g_fds[slot].dir_path = (char *)malloc(plen);
+        if (g_fds[slot].dir_path) memcpy(g_fds[slot].dir_path, path, plen);
+    }
     afw_fd_unlock();
     return slot;
 }
@@ -296,6 +305,8 @@ int64_t afw_fd_close(int64_t fd) {
     } else if (g_fds[fd].kind == FD_MEMBUF && g_fds[fd].mem_owned) {
         free((void *)g_fds[fd].mem_buf);
     }
+    free(g_fds[fd].dir_path);
+    free(g_fds[fd].dir_blob);
     /* Clear descriptor slot (for FD_STDIO we leave host handles intact for the loader). */
     memset(&g_fds[fd], 0, sizeof g_fds[fd]);
     g_fds[fd].kind = FD_NONE;
@@ -651,4 +662,36 @@ int afw_fd_inspect_for_mmap_locked(int fd, intptr_t *os_out, int64_t *size_out) 
     if (os_out) *os_out = (intptr_t)g_fds[fd].os;
     if (size_out) *size_out = st.size;
     return 0;
+}
+
+int64_t afw_fd_getdents64(int64_t fd, void *dirp, uint64_t count) {
+    size_t copied = 0;
+    if (!dirp && count > 0) return -LNX_EFAULT;
+    if (count < 24) return -LNX_EINVAL;
+    afw_fd_lock();
+    fds_ensure_init();
+    if (!valid_fd_locked(fd)) { afw_fd_unlock(); return -LNX_EBADF; }
+    if (g_fds[fd].kind != FD_FILE || !g_fds[fd].dir_path) {
+        afw_fd_unlock();
+        return -20; /* ENOTDIR */
+    }
+    if (!g_fds[fd].dir_blob) {
+        int rc = afw_os_build_dirents64(g_fds[fd].dir_path, &g_fds[fd].dir_blob, &g_fds[fd].dir_len);
+        if (rc != 0) { afw_fd_unlock(); return rc; }
+        g_fds[fd].dir_pos = 0;
+    }
+    while (g_fds[fd].dir_pos + 24 <= g_fds[fd].dir_len) {
+        uint16_t reclen = 0;
+        memcpy(&reclen, g_fds[fd].dir_blob + g_fds[fd].dir_pos + 16, 2);
+        if (reclen < 24 || g_fds[fd].dir_pos + reclen > g_fds[fd].dir_len) break;
+        if (copied + reclen > count) {
+            if (copied == 0) { afw_fd_unlock(); return -LNX_EINVAL; }
+            break;
+        }
+        memcpy((unsigned char *)dirp + copied, g_fds[fd].dir_blob + g_fds[fd].dir_pos, reclen);
+        copied += reclen;
+        g_fds[fd].dir_pos += reclen;
+    }
+    afw_fd_unlock();
+    return (int64_t)copied;
 }

@@ -359,6 +359,12 @@ static int64_t net_socket(int64_t domain, int64_t type, int64_t proto) {
 
     s = socket(hdom, htype, hproto);
     if (s == OS_SOCK_INVALID) return last_sock_err();
+    if (hdom == AF_INET6) {
+        /* Linux defaults IPV6_V6ONLY=0 (dual-stack); Windows defaults it to 1.
+         * Android libcore creates AF_INET6 sockets and binds/connects ::ffff:x.x.x.x. */
+        int zero = 0;
+        (void)setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&zero, sizeof zero);
+    }
     if (nb) (void)os_set_nonblock(s, 1);
 
     net_lock();
@@ -1155,6 +1161,16 @@ int afw_net_syscall(int64_t nr, const int64_t *a, int64_t *ret_out) {
     case 290: /* eventfd2 */
         *ret_out = net_eventfd2((uint64_t)a[0], a[1]);
         return 1;
+    case 33: /* dup2 */
+    case 292: /* dup3 */
+        /* Android libcore IoBridge.closeAndSignalBlockedThreads calls dup2/dup3(devnull, sockfd)
+         * before close(sockfd) to interrupt any thread blocked in accept/recv. */
+        if (afw_net_is_fd(a[1])) {
+            (void)net_shutdown(a[1], 2);
+            *ret_out = a[1];
+            return 1;
+        }
+        return 0;
     case 291: /* epoll_create1 */
         *ret_out = net_epoll_create1(a[0]);
         return 1;
