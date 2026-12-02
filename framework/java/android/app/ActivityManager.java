@@ -36,6 +36,7 @@ public class ActivityManager {
     public int getMemoryClass() { return 256; }
     public int getLargeMemoryClass() { return 512; }
     public boolean isLowRamDevice() { return false; }
+    public static boolean isLowRamDeviceStatic() { return false; }
     public void getMemoryInfo(MemoryInfo outInfo) {
         if (outInfo != null) {
             outInfo.availMem = 4L * 1024L * 1024L * 1024L;

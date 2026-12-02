@@ -303,6 +303,10 @@ public class LayoutInflater {
             } else if ("paddingVertical".equals(n)) {
                 int p = decodeDim(a, 0);
                 if (p > 0) v.setPadding(v.getPaddingLeft(), p, v.getPaddingRight(), p);
+            } else if ("animateLayoutChanges".equals(n) && v instanceof ViewGroup) {
+                if (a.valueData != 0 || "true".equalsIgnoreCase(a.stringValue)) {
+                    ((ViewGroup) v).setLayoutTransition(new android.animation.LayoutTransition());
+                }
             }
         }
 

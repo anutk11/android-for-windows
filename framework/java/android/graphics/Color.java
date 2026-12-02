@@ -123,4 +123,50 @@ public class Color {
         b = b < 0.04045 ? b / 12.92 : Math.pow((b + 0.055) / 1.055, 2.4);
         return (float) (0.2126 * r + 0.7152 * g + 0.0722 * b);
     }
+
+    public static long pack(int color) {
+        return (color & 0xFFFFFFFFL) << 32;
+    }
+
+    public static long pack(float red, float green, float blue) {
+        return pack(red, green, blue, 1.0f);
+    }
+
+    public static long pack(float red, float green, float blue, float alpha) {
+        int a = Math.max(0, Math.min(255, Math.round(alpha * 255.0f)));
+        int r = Math.max(0, Math.min(255, Math.round(red * 255.0f)));
+        int g = Math.max(0, Math.min(255, Math.round(green * 255.0f)));
+        int b = Math.max(0, Math.min(255, Math.round(blue * 255.0f)));
+        return pack(argb(a, r, g, b));
+    }
+
+    private static float halfToFloat(int h) {
+        int s = (h >>> 15) & 0x1;
+        int e = (h >>> 10) & 0x1F;
+        int m = h & 0x3FF;
+        float val;
+        if (e == 0) {
+            val = (float) (m * Math.pow(2.0, -24));
+        } else if (e == 31) {
+            val = (m == 0) ? Float.POSITIVE_INFINITY : Float.NaN;
+        } else {
+            val = (float) ((1.0 + m / 1024.0) * Math.pow(2.0, e - 15));
+        }
+        return s != 0 ? -val : val;
+    }
+
+    public static int toArgb(long color) {
+        if ((color & 0x3FL) == 0L) {
+            return (int) (color >>> 32);
+        }
+        float r = halfToFloat((int) ((color >>> 48) & 0xFFFFL));
+        float g = halfToFloat((int) ((color >>> 32) & 0xFFFFL));
+        float b = halfToFloat((int) ((color >>> 16) & 0xFFFFL));
+        float a = ((color >>> 6) & 0x3FFL) / 1023.0f;
+        int ia = Math.max(0, Math.min(255, Math.round(a * 255.0f)));
+        int ir = Float.isNaN(r) ? 0 : Math.max(0, Math.min(255, Math.round(r * 255.0f)));
+        int ig = Float.isNaN(g) ? 0 : Math.max(0, Math.min(255, Math.round(g * 255.0f)));
+        int ib = Float.isNaN(b) ? 0 : Math.max(0, Math.min(255, Math.round(b * 255.0f)));
+        return argb(ia, ir, ig, ib);
+    }
 }

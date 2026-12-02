@@ -729,6 +729,32 @@ public class View implements Drawable.Callback {
         if (mOnKeyListener != null && mOnKeyListener.onKey(this, ev.getKeyCode(), ev)) return true;
         return onKeyDown(ev.getKeyCode(), ev);
     }
+    private CharSequence mAccessibilityPaneTitle;
+    private CharSequence mStateDescription;
+    private boolean mScreenReaderFocusable = false;
+    private boolean mAccessibilityHeading = false;
+
+    public void setAccessibilityPaneTitle(CharSequence accessibilityPaneTitle) {
+        mAccessibilityPaneTitle = accessibilityPaneTitle;
+    }
+    public CharSequence getAccessibilityPaneTitle() { return mAccessibilityPaneTitle; }
+    public void setStateDescription(CharSequence stateDescription) {
+        mStateDescription = stateDescription;
+    }
+    public final CharSequence getStateDescription() { return mStateDescription; }
+    public void setScreenReaderFocusable(boolean screenReaderFocusable) {
+        mScreenReaderFocusable = screenReaderFocusable;
+    }
+    public boolean isScreenReaderFocusable() { return mScreenReaderFocusable; }
+    public void setAccessibilityHeading(boolean isHeading) {
+        mAccessibilityHeading = isHeading;
+    }
+    public boolean isAccessibilityHeading() { return mAccessibilityHeading; }
+
+    public void bringToFront() {
+        if (mParent != null) mParent.bringChildToFront(this);
+    }
+
     public boolean onKeyDown(int keyCode, KeyEvent ev) { return false; }
     public boolean onKeyUp(int keyCode, KeyEvent ev) { return false; }
     public boolean onCharInput(char c) { return false; }

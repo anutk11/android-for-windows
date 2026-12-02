@@ -55,6 +55,7 @@ public class TextView extends View {
     private List<TextWatcher> mTextWatchers;
     private CharSequence mError;
     private OnEditorActionListener mEditorActionListener;
+    private Drawable mTextCursorDrawable;
     private int mAutoSizeTextType = AUTO_SIZE_TEXT_TYPE_NONE;
     private int mAutoSizeStepGranularity = -1;
     private int mAutoSizeMinTextSize = -1;
@@ -120,6 +121,12 @@ public class TextView extends View {
     public void setLinksClickable(boolean whether) {}
     public void setHighlightColor(int color) {}
     public void setCursorVisible(boolean visible) {}
+    public Drawable getTextCursorDrawable() { return mTextCursorDrawable; }
+    public void setTextCursorDrawable(Drawable textCursorDrawable) { mTextCursorDrawable = textCursorDrawable; }
+    public void setTextCursorDrawable(int textCursorDrawable) {
+        mTextCursorDrawable = (mContext != null && textCursorDrawable != 0)
+            ? mContext.getDrawable(textCursorDrawable) : null;
+    }
 
     public void setTextSize(float size) { mPaint.setTextSize(size); }
     public void setTextSize(int unit, float size) { mPaint.setTextSize(size); }

@@ -39,6 +39,7 @@ public class Paint {
 
     private int mFlags = ANTI_ALIAS_FLAG;
     private int mColor = Color.WHITE;
+    private long mColorLong = Color.pack(Color.WHITE);
     private float mTextSize = 16f;
     private float mTextScaleX = 1.0f;
     private float mTextSkewX = 0f;
@@ -66,6 +67,7 @@ public class Paint {
     public void reset() {
         mFlags = ANTI_ALIAS_FLAG;
         mColor = Color.WHITE;
+        mColorLong = Color.pack(Color.WHITE);
         mTextSize = 16f;
         mTextScaleX = 1.0f;
         mTextSkewX = 0f;
@@ -90,6 +92,7 @@ public class Paint {
         if (p == null) return;
         mFlags = p.mFlags;
         mColor = p.mColor;
+        mColorLong = p.mColorLong;
         mTextSize = p.mTextSize;
         mTextScaleX = p.mTextScaleX;
         mTextSkewX = p.mTextSkewX;
@@ -152,11 +155,24 @@ public class Paint {
         mTypeface = bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT;
     }
 
-    public void setColor(int color) { mColor = color; }
+    public void setColor(int color) {
+        mColor = color;
+        mColorLong = Color.pack(color);
+    }
+    public void setColor(long color) {
+        mColorLong = color;
+        mColor = Color.toArgb(color);
+    }
     public int getColor() { return mColor; }
-    public void setAlpha(int a) { mColor = ((a & 0xFF) << 24) | (mColor & 0x00FFFFFF); }
+    public long getColorLong() { return mColorLong; }
+    public void setAlpha(int a) {
+        mColor = ((a & 0xFF) << 24) | (mColor & 0x00FFFFFF);
+        mColorLong = Color.pack(mColor);
+    }
     public int getAlpha() { return (mColor >>> 24) & 0xFF; }
-    public void setARGB(int a, int r, int g, int b) { mColor = Color.argb(a, r, g, b); }
+    public void setARGB(int a, int r, int g, int b) {
+        setColor(Color.argb(a, r, g, b));
+    }
 
     public void setTextSize(float sz) { mTextSize = Math.max(8f, sz); }
     public float getTextSize() { return mTextSize; }
