@@ -111,6 +111,10 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     private boolean mClipChildren = true;
     private int mDescendantFocusability = FOCUS_BEFORE_DESCENDANTS;
     private boolean mChildrenDrawingOrderEnabled = false;
+    private boolean mAddStatesFromChildren = false;
+
+    public boolean addStatesFromChildren() { return mAddStatesFromChildren; }
+    public void setAddStatesFromChildren(boolean addsStates) { mAddStatesFromChildren = addsStates; }
 
     public ViewGroup(Context context) { super(context); }
     public ViewGroup(Context context, AttributeSet attrs) { super(context, attrs); }

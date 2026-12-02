@@ -224,6 +224,37 @@ public class PackageManager {
 
     public Drawable getDefaultActivityIcon() { return new ColorDrawable(0xFF4488FF); }
     public Drawable getDrawable(String packageName, int resid, ApplicationInfo appInfo) { return getDefaultActivityIcon(); }
+    public CharSequence getText(String packageName, int resid, ApplicationInfo appInfo) {
+        if (resid == 0) return null;
+        if (packageName == null && appInfo == null) return null;
+        try {
+            AfwAxml.ManifestInfo mi = AfwLauncher.getManifest();
+            if (packageName != null && !"android".equals(packageName)
+                    && mi != null && !mi.packageName.equals(packageName)) {
+                return null;
+            }
+            Resources r = getResourcesForApplication(packageName);
+            return r != null ? r.getText(resid, null) : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+    public android.content.res.XmlResourceParser getXml(String packageName, int resid, ApplicationInfo appInfo) {
+        if (resid == 0) return null;
+        if (packageName == null && appInfo == null) return null;
+        try {
+            AfwAxml.ManifestInfo mi = AfwLauncher.getManifest();
+            if (packageName != null && !"android".equals(packageName)
+                    && mi != null && !mi.packageName.equals(packageName)) {
+                return null;
+            }
+            Resources r = getResourcesForApplication(packageName);
+            if (r == null || r.getResourceEntryPath(resid) == null) return null;
+            return r.getXml(resid);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
     public CharSequence getApplicationLabel(ApplicationInfo info) {
         AfwAxml.ManifestInfo mi = AfwLauncher.getManifest();
         return mi != null ? mi.appLabel : "Android App";

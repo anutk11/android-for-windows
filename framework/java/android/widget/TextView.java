@@ -20,6 +20,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class TextView extends View {
+    public static final int AUTO_SIZE_TEXT_TYPE_NONE = 0;
+    public static final int AUTO_SIZE_TEXT_TYPE_UNIFORM = 1;
+
     public enum BufferType { NORMAL, SPANNABLE, EDITABLE }
 
     public interface OnEditorActionListener {
@@ -52,6 +55,11 @@ public class TextView extends View {
     private List<TextWatcher> mTextWatchers;
     private CharSequence mError;
     private OnEditorActionListener mEditorActionListener;
+    private int mAutoSizeTextType = AUTO_SIZE_TEXT_TYPE_NONE;
+    private int mAutoSizeStepGranularity = -1;
+    private int mAutoSizeMinTextSize = -1;
+    private int mAutoSizeMaxTextSize = -1;
+    private int[] mAutoSizeTextAvailableSizes = new int[0];
 
     public TextView(Context ctx) {
         super(ctx);
@@ -118,6 +126,86 @@ public class TextView extends View {
     public float getTextSize() { return mPaint.getTextSize(); }
     public float getLetterSpacing() { return mPaint.getLetterSpacing(); }
     public void setLetterSpacing(float letterSpacing) { mPaint.setLetterSpacing(letterSpacing); }
+
+    public int getAutoSizeTextType() { return mAutoSizeTextType; }
+    public int getAutoSizeStepGranularity() { return mAutoSizeStepGranularity; }
+    public int getAutoSizeMinTextSize() { return mAutoSizeMinTextSize; }
+    public int getAutoSizeMaxTextSize() { return mAutoSizeMaxTextSize; }
+    public int[] getAutoSizeTextAvailableSizes() { return mAutoSizeTextAvailableSizes.clone(); }
+
+    private int applyAutoSizeUnitPx(int unit, float value) {
+        if (mContext != null && mContext.getResources() != null) {
+            return Math.round(android.util.TypedValue.applyDimension(
+                unit, value, mContext.getResources().getDisplayMetrics()));
+        }
+        return Math.round(value);
+    }
+
+    private void rebuildAutoSizeSteps(int minPx, int maxPx, int stepPx) {
+        int count = Math.min(256, ((maxPx - minPx) / stepPx) + 1);
+        int[] sizes = new int[count];
+        for (int i = 0; i < count; i++) sizes[i] = minPx + i * stepPx;
+        mAutoSizeTextAvailableSizes = sizes;
+    }
+
+    public void setAutoSizeTextTypeWithDefaults(int autoSizeTextType) {
+        if (autoSizeTextType == AUTO_SIZE_TEXT_TYPE_NONE) {
+            mAutoSizeTextType = AUTO_SIZE_TEXT_TYPE_NONE;
+            mAutoSizeMinTextSize = -1;
+            mAutoSizeMaxTextSize = -1;
+            mAutoSizeStepGranularity = -1;
+            mAutoSizeTextAvailableSizes = new int[0];
+        } else if (autoSizeTextType == AUTO_SIZE_TEXT_TYPE_UNIFORM) {
+            int minPx = applyAutoSizeUnitPx(android.util.TypedValue.COMPLEX_UNIT_SP, 12f);
+            int maxPx = applyAutoSizeUnitPx(android.util.TypedValue.COMPLEX_UNIT_SP, 112f);
+            int stepPx = Math.max(1, applyAutoSizeUnitPx(android.util.TypedValue.COMPLEX_UNIT_PX, 1f));
+            mAutoSizeTextType = AUTO_SIZE_TEXT_TYPE_UNIFORM;
+            mAutoSizeMinTextSize = minPx;
+            mAutoSizeMaxTextSize = Math.max(minPx + stepPx, maxPx);
+            mAutoSizeStepGranularity = stepPx;
+            rebuildAutoSizeSteps(mAutoSizeMinTextSize, mAutoSizeMaxTextSize, mAutoSizeStepGranularity);
+        } else {
+            throw new IllegalArgumentException("Unknown auto-size text type: " + autoSizeTextType);
+        }
+    }
+
+    public void setAutoSizeTextTypeUniformWithConfiguration(
+            int autoSizeMinTextSize, int autoSizeMaxTextSize, int autoSizeStepGranularity, int unit) {
+        int minPx = applyAutoSizeUnitPx(unit, autoSizeMinTextSize);
+        int maxPx = applyAutoSizeUnitPx(unit, autoSizeMaxTextSize);
+        int stepPx = applyAutoSizeUnitPx(unit, autoSizeStepGranularity);
+        if (minPx <= 0) throw new IllegalArgumentException("Minimum auto-size text size (" + minPx + "px) is less or equal to (0px)");
+        if (maxPx <= minPx) throw new IllegalArgumentException("Maximum auto-size text size (" + maxPx + "px) is less or equal to minimum auto-size text size (" + minPx + "px)");
+        if (stepPx <= 0) throw new IllegalArgumentException("The auto-size step granularity (" + stepPx + "px) is less or equal to (0px)");
+        mAutoSizeTextType = AUTO_SIZE_TEXT_TYPE_UNIFORM;
+        mAutoSizeMinTextSize = minPx;
+        mAutoSizeMaxTextSize = maxPx;
+        mAutoSizeStepGranularity = stepPx;
+        rebuildAutoSizeSteps(minPx, maxPx, stepPx);
+    }
+
+    public void setAutoSizeTextTypeUniformWithPresetSizes(int[] presetSizes, int unit) {
+        if (presetSizes == null || presetSizes.length == 0) {
+            setAutoSizeTextTypeWithDefaults(AUTO_SIZE_TEXT_TYPE_NONE);
+            return;
+        }
+        java.util.TreeSet<Integer> unique = new java.util.TreeSet<>();
+        for (int raw : presetSizes) {
+            int px = applyAutoSizeUnitPx(unit, raw);
+            if (px > 0) unique.add(px);
+        }
+        if (unique.isEmpty()) {
+            throw new IllegalArgumentException("None of the preset sizes is valid");
+        }
+        int[] clean = new int[unique.size()];
+        int idx = 0;
+        for (int px : unique) clean[idx++] = px;
+        mAutoSizeTextType = AUTO_SIZE_TEXT_TYPE_UNIFORM;
+        mAutoSizeTextAvailableSizes = clean;
+        mAutoSizeMinTextSize = clean[0];
+        mAutoSizeMaxTextSize = clean[clean.length - 1];
+        mAutoSizeStepGranularity = -1;
+    }
     public void setTypeface(Typeface tf) { mPaint.setTypeface(tf); }
     public void setTypeface(Typeface tf, int style) { mPaint.setTypeface(Typeface.create(tf, style)); }
     public Typeface getTypeface() { return mPaint.getTypeface(); }

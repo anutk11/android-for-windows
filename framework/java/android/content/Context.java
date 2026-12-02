@@ -20,6 +20,9 @@ import java.util.concurrent.Executor;
 
 public abstract class Context {
     public static final int MODE_PRIVATE = 0;
+    public static final int MODE_MULTI_PROCESS = 0x0004;
+    public static final int MODE_ENABLE_WRITE_AHEAD_LOGGING = 0x0008;
+    public static final int MODE_NO_LOCALIZED_COLLATORS = 0x0010;
     public static final int MODE_APPEND = 32768;
     public static final int BIND_AUTO_CREATE = 1;
     public static final int RECEIVER_EXPORTED = 2;
@@ -187,10 +190,58 @@ public abstract class Context {
         d.mkdirs();
         return d;
     }
+    private static boolean isAbsoluteDbPath(String name) {
+        if (name == null || name.isEmpty()) return false;
+        if (name.startsWith("/") || name.startsWith("\\")) return true;
+        if (name.length() >= 2 && name.charAt(1) == ':') {
+            char c = name.charAt(0);
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return true;
+        }
+        return new File(name).isAbsolute();
+    }
     public File getDatabasePath(String name) {
+        if (isAbsoluteDbPath(name)) {
+            File f = new File(name);
+            File parent = f.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            return f;
+        }
         File dir = new File(getDataDir(), "databases");
         dir.mkdirs();
         return new File(dir, name);
+    }
+    public android.database.sqlite.SQLiteDatabase openOrCreateDatabase(
+            String name, int mode, android.database.sqlite.SQLiteDatabase.CursorFactory factory) {
+        return openOrCreateDatabase(name, mode, factory, null);
+    }
+    public android.database.sqlite.SQLiteDatabase openOrCreateDatabase(
+            String name, int mode, android.database.sqlite.SQLiteDatabase.CursorFactory factory,
+            android.database.DatabaseErrorHandler errorHandler) {
+        if (name == null || name.isEmpty() || ":memory:".equals(name)) {
+            return android.database.sqlite.SQLiteDatabase.create(factory);
+        }
+        File f = getDatabasePath(name);
+        File parent = f.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        int flags = android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
+                  | android.database.sqlite.SQLiteDatabase.CREATE_IF_NECESSARY;
+        if ((mode & MODE_ENABLE_WRITE_AHEAD_LOGGING) != 0) {
+            flags |= android.database.sqlite.SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING;
+        }
+        if ((mode & MODE_NO_LOCALIZED_COLLATORS) != 0) {
+            flags |= android.database.sqlite.SQLiteDatabase.NO_LOCALIZED_COLLATORS;
+        }
+        return android.database.sqlite.SQLiteDatabase.openDatabase(f.getPath(), factory, flags, errorHandler);
+    }
+    public boolean deleteDatabase(String name) {
+        if (name == null || name.isEmpty() || ":memory:".equals(name)) return false;
+        File f = getDatabasePath(name);
+        return android.database.sqlite.SQLiteDatabase.deleteDatabase(f);
+    }
+    public String[] databaseList() {
+        File dir = new File(getDataDir(), "databases");
+        String[] list = dir.list();
+        return list != null ? list : new String[0];
     }
     public File getFileStreamPath(String name) { return new File(getFilesDir(), name); }
     public FileInputStream openFileInput(String name) throws FileNotFoundException {

@@ -731,4 +731,9 @@ public class View implements Drawable.Callback {
     public boolean onKeyDown(int keyCode, KeyEvent ev) { return false; }
     public boolean onKeyUp(int keyCode, KeyEvent ev) { return false; }
     public boolean onCharInput(char c) { return false; }
+
+    public static View inflate(Context context, int resource, ViewGroup root) {
+        if (context == null) throw new NullPointerException("context must not be null");
+        return LayoutInflater.from(context).inflate(resource, root);
+    }
 }

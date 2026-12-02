@@ -50,4 +50,77 @@ public class Color {
         if ("transparent".equals(l)) return TRANSPARENT;
         throw new IllegalArgumentException("Unknown color: " + s);
     }
+
+    public static void RGBToHSV(int red, int green, int blue, float[] hsv) {
+        if (hsv == null || hsv.length < 3) {
+            throw new RuntimeException("3 components required for hsv");
+        }
+        float r = Math.max(0, Math.min(255, red)) / 255.0f;
+        float g = Math.max(0, Math.min(255, green)) / 255.0f;
+        float b = Math.max(0, Math.min(255, blue)) / 255.0f;
+        float max = Math.max(r, Math.max(g, b));
+        float min = Math.min(r, Math.min(g, b));
+        float delta = max - min;
+        float h = 0f;
+        if (delta > 0f) {
+            if (max == r) {
+                h = 60f * (((g - b) / delta) % 6f);
+            } else if (max == g) {
+                h = 60f * (((b - r) / delta) + 2f);
+            } else {
+                h = 60f * (((r - g) / delta) + 4f);
+            }
+            if (h < 0f) h += 360f;
+        }
+        float s = (max == 0f) ? 0f : (delta / max);
+        hsv[0] = h;
+        hsv[1] = s;
+        hsv[2] = max;
+    }
+
+    public static void colorToHSV(int color, float[] hsv) {
+        RGBToHSV((color >>> 16) & 0xFF, (color >>> 8) & 0xFF, color & 0xFF, hsv);
+    }
+
+    public static int HSVToColor(float[] hsv) {
+        return HSVToColor(0xFF, hsv);
+    }
+
+    public static int HSVToColor(int alpha, float[] hsv) {
+        if (hsv == null || hsv.length < 3) {
+            throw new RuntimeException("3 components required for hsv");
+        }
+        float h = hsv[0];
+        if (Float.isNaN(h) || Float.isInfinite(h)) h = 0f;
+        h = ((h % 360f) + 360f) % 360f;
+        float s = Float.isNaN(hsv[1]) ? 0f : Math.max(0f, Math.min(1f, hsv[1]));
+        float v = Float.isNaN(hsv[2]) ? 0f : Math.max(0f, Math.min(1f, hsv[2]));
+        float c = v * s;
+        float x = c * (1f - Math.abs(((h / 60f) % 2f) - 1f));
+        float m = v - c;
+        float r, g, b;
+        if (h < 60f) { r = c; g = x; b = 0f; }
+        else if (h < 120f) { r = x; g = c; b = 0f; }
+        else if (h < 180f) { r = 0f; g = c; b = x; }
+        else if (h < 240f) { r = 0f; g = x; b = c; }
+        else if (h < 300f) { r = x; g = 0f; b = c; }
+        else { r = c; g = 0f; b = x; }
+        int ir = Math.round((r + m) * 255f);
+        int ig = Math.round((g + m) * 255f);
+        int ib = Math.round((b + m) * 255f);
+        return argb(Math.max(0, Math.min(255, alpha)),
+                    Math.max(0, Math.min(255, ir)),
+                    Math.max(0, Math.min(255, ig)),
+                    Math.max(0, Math.min(255, ib)));
+    }
+
+    public static float luminance(int color) {
+        double r = ((color >>> 16) & 0xFF) / 255.0;
+        double g = ((color >>> 8) & 0xFF) / 255.0;
+        double b = (color & 0xFF) / 255.0;
+        r = r < 0.04045 ? r / 12.92 : Math.pow((r + 0.055) / 1.055, 2.4);
+        g = g < 0.04045 ? g / 12.92 : Math.pow((g + 0.055) / 1.055, 2.4);
+        b = b < 0.04045 ? b / 12.92 : Math.pow((b + 0.055) / 1.055, 2.4);
+        return (float) (0.2126 * r + 0.7152 * g + 0.0722 * b);
+    }
 }

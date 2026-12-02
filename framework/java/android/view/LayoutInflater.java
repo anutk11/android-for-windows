@@ -75,7 +75,10 @@ public class LayoutInflater {
                 return root;
             }
             View v = buildView(node, root);
-            if (v != null && root != null && attachToRoot) root.addView(v);
+            if (v != null && root != null && attachToRoot) {
+                root.addView(v);
+                return root;
+            }
             return v != null ? v : new FrameLayout(mContext);
         } catch (Throwable t) {
             System.err.println("[afw] LayoutInflater.inflate(0x" + Integer.toHexString(resource) + ") warning: " + t);
