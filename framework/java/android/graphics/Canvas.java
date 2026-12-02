@@ -9,6 +9,14 @@ import java.util.Deque;
 public class Canvas {
     public static final int ALL_SAVE_FLAG = 0x1F;
 
+    public enum VertexMode {
+        TRIANGLES(0),
+        TRIANGLE_STRIP(1),
+        TRIANGLE_FAN(2);
+        final int nativeInt;
+        VertexMode(int nativeInt) { this.nativeInt = nativeInt; }
+    }
+
     private static final class State {
         final float m00, m01, m02, m10, m11, m12;
         final int cl, ct, cr, cb;
@@ -24,6 +32,7 @@ public class Canvas {
     private int[] mPixels;
     private int mW, mH;
     private int mDensity = Bitmap.DENSITY_NONE;
+    private int mRenderNodeDepth = 0;
     // 2D affine current transform matrix:
     //   x' = m00*x + m01*y + m02
     //   y' = m10*x + m11*y + m12
@@ -34,6 +43,14 @@ public class Canvas {
 
     public Canvas() {}
     public Canvas(Bitmap bitmap) { setBitmap(bitmap); }
+
+    void initVirtualBounds(int w, int h) {
+        mBitmap = null;
+        mPixels = null;
+        mW = Math.max(0, w);
+        mH = Math.max(0, h);
+        resetForFrame(0);
+    }
 
     public void setBitmap(Bitmap bitmap) {
         mBitmap = bitmap;
@@ -63,6 +80,8 @@ public class Canvas {
     public int getMaximumBitmapWidth() { return 4096; }
     public int getMaximumBitmapHeight() { return 4096; }
     public boolean isOpaque() { return false; }
+    public void enableZ() {}
+    public void disableZ() {}
 
     private boolean isTranslateOnly() {
         return m00 == 1f && m01 == 0f && m10 == 0f && m11 == 1f;
@@ -430,6 +449,24 @@ public class Canvas {
             return;
         }
         drawColor(color);
+    }
+
+    public void drawColor(long color) {
+        drawColor(Color.toArgb(color));
+    }
+
+    public void drawColor(int color, BlendMode mode) {
+        if (mode == BlendMode.CLEAR) {
+            drawColor(color, PorterDuff.Mode.CLEAR);
+        } else if (mode == BlendMode.SRC) {
+            drawColor(color, PorterDuff.Mode.SRC);
+        } else {
+            drawColor(color);
+        }
+    }
+
+    public void drawColor(long color, BlendMode mode) {
+        drawColor(Color.toArgb(color), mode);
     }
 
     public void drawARGB(int a, int r, int g, int b) {
@@ -859,8 +896,17 @@ public class Canvas {
         drawText(new String(text, index, count), x, y, p);
     }
 
+    private static int modulateAlpha(int argb, int paintAlpha) {
+        if (paintAlpha >= 255) return argb;
+        if (paintAlpha <= 0) return 0;
+        int a = (((argb >>> 24) & 0xFF) * paintAlpha + 127) / 255;
+        return (a << 24) | (argb & 0x00FFFFFF);
+    }
+
     public void drawBitmap(Bitmap bmp, float left, float top, Paint p) {
         if (mPixels == null || bmp == null) return;
+        int paintAlpha = p != null ? p.getAlpha() : 255;
+        if (paintAlpha <= 0) return;
         if (!isTranslateOnly()) {
             Matrix m = new Matrix();
             m.setTranslate(left, top);
@@ -877,13 +923,17 @@ public class Canvas {
             for (int x = 0; x < bw; x++) {
                 int dx = ox + x;
                 if (dx < mClipL || dx >= mClipR || dx < 0 || dx >= mW) continue;
-                mPixels[drow + dx] = AfwFont.blend(mPixels[drow + dx], src[srow + x]);
+                int sp = src[srow + x];
+                if (paintAlpha < 255) sp = modulateAlpha(sp, paintAlpha);
+                mPixels[drow + dx] = AfwFont.blend(mPixels[drow + dx], sp);
             }
         }
     }
 
     public void drawBitmap(Bitmap bmp, Matrix matrix, Paint p) {
         if (mPixels == null || bmp == null) return;
+        int paintAlpha = p != null ? p.getAlpha() : 255;
+        if (paintAlpha <= 0) return;
         int bw = bmp.getWidth(), bh = bmp.getHeight();
         if (bw <= 0 || bh <= 0) return;
         save();
@@ -908,7 +958,9 @@ public class Canvas {
                     int sx = (int) Math.floor(( m11 * dx - m01 * dy) * inv);
                     int sy = (int) Math.floor((-m10 * dx + m00 * dy) * inv);
                     if (sx >= 0 && sx < bw && sy >= 0 && sy < bh) {
-                        mPixels[drow + x] = AfwFont.blend(mPixels[drow + x], src[sy * bw + sx]);
+                        int sp = src[sy * bw + sx];
+                        if (paintAlpha < 255) sp = modulateAlpha(sp, paintAlpha);
+                        mPixels[drow + x] = AfwFont.blend(mPixels[drow + x], sp);
                     }
                 }
             }
@@ -918,6 +970,8 @@ public class Canvas {
 
     public void drawBitmap(Bitmap bmp, Rect srcRect, Rect dstRect, Paint p) {
         if (mPixels == null || bmp == null || dstRect == null || dstRect.isEmpty()) return;
+        int paintAlpha = p != null ? p.getAlpha() : 255;
+        if (paintAlpha <= 0) return;
         int[] src = bmp.getPixelsArray();
         int bw = bmp.getWidth(), bh = bmp.getHeight();
         int sx0 = (srcRect != null) ? Math.max(0, srcRect.left) : 0;
@@ -952,7 +1006,9 @@ public class Canvas {
                             int sx = sx0 + (int) ((lx - dstRect.left) * uScale);
                             int sy = sy0 + (int) ((ly - dstRect.top) * vScale);
                             if (sx >= sx0 && sx < sx1 && sy >= sy0 && sy < sy1) {
-                                mPixels[drow + x] = AfwFont.blend(mPixels[drow + x], src[sy * bw + sx]);
+                                int sp = src[sy * bw + sx];
+                                if (paintAlpha < 255) sp = modulateAlpha(sp, paintAlpha);
+                                mPixels[drow + x] = AfwFont.blend(mPixels[drow + x], sp);
                             }
                         }
                     }
@@ -977,7 +1033,9 @@ public class Canvas {
             int srow = sy * bw;
             for (int x = xStart; x < xEnd; x++) {
                 int sx = sx0 + (int) ((long) x * sw / dw);
-                mPixels[drow + dx0 + x] = AfwFont.blend(mPixels[drow + dx0 + x], src[srow + sx]);
+                int sp = src[srow + sx];
+                if (paintAlpha < 255) sp = modulateAlpha(sp, paintAlpha);
+                mPixels[drow + dx0 + x] = AfwFont.blend(mPixels[drow + dx0 + x], sp);
             }
         }
     }
@@ -986,5 +1044,162 @@ public class Canvas {
         if (dstRect == null) return;
         drawBitmap(bmp, srcRect, new Rect(Math.round(dstRect.left), Math.round(dstRect.top),
                 Math.round(dstRect.right), Math.round(dstRect.bottom)), p);
+    }
+
+    @Deprecated
+    public void drawBitmap(int[] colors, int offset, int stride, float x, float y,
+                           int width, int height, boolean hasAlpha, Paint paint) {
+        if (colors == null || width <= 0 || height <= 0) return;
+        Bitmap bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        int[] dst = bmp.getPixelsArray();
+        for (int r = 0; r < height; r++) {
+            int rowBase = offset + r * stride;
+            for (int c = 0; c < width; c++) {
+                int idx = rowBase + c;
+                if (idx >= 0 && idx < colors.length) {
+                    int px = colors[idx];
+                    dst[r * width + c] = hasAlpha ? px : (0xFF000000 | px);
+                }
+            }
+        }
+        drawBitmap(bmp, x, y, paint);
+    }
+
+    @Deprecated
+    public void drawBitmap(int[] colors, int offset, int stride, int x, int y,
+                           int width, int height, boolean hasAlpha, Paint paint) {
+        drawBitmap(colors, offset, stride, (float) x, (float) y, width, height, hasAlpha, paint);
+    }
+
+    public void drawDoubleRoundRect(RectF outer, float rx, float ry,
+                                    RectF inner, float irx, float iry, Paint paint) {
+        if (outer != null) drawRoundRect(outer, rx, ry, paint);
+    }
+
+    public void drawDoubleRoundRect(RectF outer, float[] outerRadii,
+                                    RectF inner, float[] innerRadii, Paint paint) {
+        if (outer == null) return;
+        float rx = (outerRadii != null && outerRadii.length >= 2) ? outerRadii[0] : 0f;
+        float ry = (outerRadii != null && outerRadii.length >= 2) ? outerRadii[1] : 0f;
+        drawRoundRect(outer, rx, ry, paint);
+    }
+
+    public void drawTextRun(char[] text, int index, int count, int contextIndex, int contextCount,
+                            float x, float y, boolean isRtl, Paint paint) {
+        drawText(text, index, count, x, y, paint);
+    }
+
+    public void drawTextRun(CharSequence text, int start, int end, int contextStart, int contextEnd,
+                            float x, float y, boolean isRtl, Paint paint) {
+        drawText(text, start, end, x, y, paint);
+    }
+
+    public void drawTextRun(android.graphics.text.MeasuredText text, int start, int end,
+                            int contextStart, int contextEnd, float x, float y, boolean isRtl, Paint paint) {
+        // MeasuredText software fallback no-op
+    }
+
+    public void drawTextOnPath(String text, Path path, float hOffset, float vOffset, Paint paint) {
+        if (text == null || path == null) return;
+        RectF b = new RectF();
+        path.computeBounds(b, true);
+        drawText(text, b.left + hOffset, b.top + vOffset, paint);
+    }
+
+    public void drawTextOnPath(char[] text, int index, int count, Path path,
+                               float hOffset, float vOffset, Paint paint) {
+        if (text == null || index < 0 || count <= 0 || index + count > text.length) return;
+        drawTextOnPath(new String(text, index, count), path, hOffset, vOffset, paint);
+    }
+
+    @Deprecated
+    public void drawPosText(String text, float[] pos, Paint paint) {
+        if (text == null || pos == null || paint == null) return;
+        int n = Math.min(text.length(), pos.length / 2);
+        for (int i = 0; i < n; i++) {
+            drawText(text, i, i + 1, pos[i * 2], pos[i * 2 + 1], paint);
+        }
+    }
+
+    @Deprecated
+    public void drawPosText(char[] text, int index, int count, float[] pos, Paint paint) {
+        if (text == null || index < 0 || count <= 0 || index + count > text.length) return;
+        drawPosText(new String(text, index, count), pos, paint);
+    }
+
+    public void drawBitmapMesh(Bitmap bitmap, int meshWidth, int meshHeight, float[] verts,
+                               int vertOffset, int[] colors, int colorOffset, Paint paint) {
+        if (bitmap != null) drawBitmap(bitmap, 0f, 0f, paint);
+    }
+
+    public void drawVertices(VertexMode mode, int vertexCount, float[] verts, int vertOffset,
+                             float[] texs, int texOffset, int[] colors, int colorOffset,
+                             short[] indices, int indexOffset, int indexCount, Paint paint) {}
+
+    public void drawPicture(Picture picture) {}
+    public void drawPicture(Picture picture, Rect dst) {}
+    public void drawPicture(Picture picture, RectF dst) {}
+    public void drawPatch(NinePatch patch, Rect dst, Paint paint) {}
+    public void drawPatch(NinePatch patch, RectF dst, Paint paint) {}
+    public void drawGlyphs(int[] glyphIds, int glyphIdOffset, float[] positions, int positionOffset,
+                           int glyphCount, android.graphics.fonts.Font font, Paint paint) {}
+    public void drawMesh(Mesh mesh, BlendMode blendMode, Paint paint) {}
+
+    public void drawRenderNode(RenderNode renderNode) {
+        if (mPixels == null || renderNode == null || !renderNode.hasDisplayList()) return;
+        if (mRenderNodeDepth >= 64) return;
+        float nodeAlpha = renderNode.getAlpha();
+        if (!Float.isFinite(nodeAlpha) || nodeAlpha <= 0f) return;
+        Paint compPaint = renderNode.getCompositingPaintInternal();
+        float effectiveAlpha = Math.max(0f, Math.min(1f, nodeAlpha));
+        if (compPaint != null) {
+            effectiveAlpha *= (compPaint.getAlpha() / 255f);
+        }
+        if (effectiveAlpha <= 0f) return;
+
+        int nw = renderNode.getWidth();
+        int nh = renderNode.getHeight();
+        if (renderNode.getClipToBounds() && (nw <= 0 || nh <= 0)) return;
+
+        int sc = save();
+        mRenderNodeDepth++;
+        try {
+            translate(renderNode.getLeft(), renderNode.getTop());
+            if (!renderNode.hasIdentityMatrix()) {
+                Matrix m = new Matrix();
+                renderNode.getMatrix(m);
+                concat(m);
+            }
+            if (renderNode.getClipToBounds() && nw > 0 && nh > 0) {
+                if (!clipRect(0, 0, nw, nh)) return;
+            }
+            Rect cr = renderNode.getClipRectInternal();
+            if (cr != null) {
+                if (!clipRect(cr)) return;
+            }
+            Outline outline = renderNode.getOutlineInternal();
+            if (renderNode.getClipToOutline() && outline != null && !outline.isEmpty()) {
+                if (outline.mMode == Outline.MODE_ROUND_RECT) {
+                    if (!clipRect(outline.mRect)) return;
+                } else if (outline.mMode == Outline.MODE_PATH && outline.mPath != null) {
+                    if (!clipPath(outline.mPath)) return;
+                }
+            }
+
+            if (effectiveAlpha < 0.996f && nw > 0 && nh > 0 && nw <= 2048 && nh <= 2048) {
+                Bitmap layer = Bitmap.createBitmap(nw, nh, Bitmap.Config.ARGB_8888);
+                Canvas layerCanvas = new Canvas(layer);
+                layerCanvas.mRenderNodeDepth = this.mRenderNodeDepth;
+                renderNode.replayOps(layerCanvas);
+                Paint blitPaint = new Paint();
+                blitPaint.setAlpha(Math.round(effectiveAlpha * 255f));
+                drawBitmap(layer, 0f, 0f, blitPaint);
+            } else {
+                renderNode.replayOps(this);
+            }
+        } finally {
+            mRenderNodeDepth--;
+            restoreToCount(sc);
+        }
     }
 }

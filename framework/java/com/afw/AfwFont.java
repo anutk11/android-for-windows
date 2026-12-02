@@ -160,10 +160,22 @@ public final class AfwFont {
         int sa = (src >>> 24) & 0xFF;
         if (sa == 255) return src;
         if (sa == 0) return dst;
+        int da = (dst >>> 24) & 0xFF;
+        if (da == 0) return src;
         int ia = 255 - sa;
-        int r = ((((src >>> 16) & 0xFF) * sa) + (((dst >>> 16) & 0xFF) * ia)) / 255;
-        int g = ((((src >>> 8) & 0xFF) * sa) + (((dst >>> 8) & 0xFF) * ia)) / 255;
-        int b = (((src & 0xFF) * sa) + ((dst & 0xFF) * ia)) / 255;
-        return 0xFF000000 | (r << 16) | (g << 8) | b;
+        if (da == 255) {
+            int r = ((((src >>> 16) & 0xFF) * sa) + (((dst >>> 16) & 0xFF) * ia)) / 255;
+            int g = ((((src >>> 8) & 0xFF) * sa) + (((dst >>> 8) & 0xFF) * ia)) / 255;
+            int b = (((src & 0xFF) * sa) + ((dst & 0xFF) * ia)) / 255;
+            return 0xFF000000 | (r << 16) | (g << 8) | b;
+        }
+        int daScaled = (da * ia + 127) / 255;
+        int outA = sa + daScaled;
+        if (outA <= 0) return 0;
+        if (outA > 255) outA = 255;
+        int r = Math.min(255, ((((src >>> 16) & 0xFF) * sa) + (((dst >>> 16) & 0xFF) * daScaled)) / outA);
+        int g = Math.min(255, ((((src >>> 8) & 0xFF) * sa) + (((dst >>> 8) & 0xFF) * daScaled)) / outA);
+        int b = Math.min(255, (((src & 0xFF) * sa) + ((dst & 0xFF) * daScaled)) / outA);
+        return (outA << 24) | (r << 16) | (g << 8) | b;
     }
 }
