@@ -94,6 +94,15 @@ public class View implements Drawable.Callback {
         void onViewAttachedToWindow(View v);
         void onViewDetachedFromWindow(View v);
     }
+    public interface OnDragListener { boolean onDrag(View v, DragEvent event); }
+    public interface OnHoverListener { boolean onHover(View v, MotionEvent event); }
+    public interface OnGenericMotionListener { boolean onGenericMotion(View v, MotionEvent event); }
+    public interface OnScrollChangeListener {
+        void onScrollChange(View v, int scrollX, int scrollY, int oldScrollX, int oldScrollY);
+    }
+    public interface OnContextClickListener { boolean onContextClick(View v); }
+    public interface OnSystemUiVisibilityChangeListener { void onSystemUiVisibilityChange(int visibility); }
+    public interface OnCapturedPointerListener { boolean onCapturedPointer(View view, MotionEvent event); }
 
     public static class MeasureSpec {
         public static final int UNSPECIFIED = 0 << 30;
@@ -576,10 +585,60 @@ public class View implements Drawable.Callback {
         mOnLongClickListener = l;
         if (l != null) mLongClickable = true;
     }
+    private OnDragListener mOnDragListener;
+    private OnHoverListener mOnHoverListener;
+    private OnGenericMotionListener mOnGenericMotionListener;
+    private OnScrollChangeListener mOnScrollChangeListener;
+    private OnContextClickListener mOnContextClickListener;
+    private OnSystemUiVisibilityChangeListener mOnSystemUiVisibilityChangeListener;
+    private OnCapturedPointerListener mOnCapturedPointerListener;
+
     public void setOnTouchListener(OnTouchListener l) { mOnTouchListener = l; }
     public void setOnKeyListener(OnKeyListener l) { mOnKeyListener = l; }
     public void setOnFocusChangeListener(OnFocusChangeListener l) { mOnFocusChangeListener = l; }
     public OnFocusChangeListener getOnFocusChangeListener() { return mOnFocusChangeListener; }
+    public void setOnDragListener(OnDragListener l) { mOnDragListener = l; }
+    public void setOnHoverListener(OnHoverListener l) { mOnHoverListener = l; }
+    public void setOnGenericMotionListener(OnGenericMotionListener l) { mOnGenericMotionListener = l; }
+    public void setOnScrollChangeListener(OnScrollChangeListener l) { mOnScrollChangeListener = l; }
+    public void setOnContextClickListener(OnContextClickListener l) { mOnContextClickListener = l; }
+    public void setOnSystemUiVisibilityChangeListener(OnSystemUiVisibilityChangeListener l) {
+        mOnSystemUiVisibilityChangeListener = l;
+    }
+    public void setOnCapturedPointerListener(OnCapturedPointerListener l) { mOnCapturedPointerListener = l; }
+    public void setOnReceiveContentListener(String[] mimeTypes, OnReceiveContentListener listener) {}
+    public boolean onDragEvent(DragEvent event) {
+        return mOnDragListener != null && event != null && mOnDragListener.onDrag(this, event);
+    }
+    public boolean onGenericMotionEvent(MotionEvent event) {
+        return mOnGenericMotionListener != null && event != null && mOnGenericMotionListener.onGenericMotion(this, event);
+    }
+    public boolean onHoverEvent(MotionEvent event) {
+        return mOnHoverListener != null && event != null && mOnHoverListener.onHover(this, event);
+    }
+    protected void onScrollChanged(int l, int t, int oldl, int oldt) {
+        if (mOnScrollChangeListener != null) {
+            mOnScrollChangeListener.onScrollChange(this, l, t, oldl, oldt);
+        }
+    }
+    protected void onOverScrolled(int scrollX, int scrollY, boolean clampedX, boolean clampedY) {}
+    protected boolean overScrollBy(int deltaX, int deltaY, int scrollX, int scrollY,
+            int scrollRangeX, int scrollRangeY, int maxOverScrollX, int maxOverScrollY, boolean isTouchEvent) {
+        int newX = Math.max(-maxOverScrollX, Math.min(scrollRangeX + maxOverScrollX, scrollX + deltaX));
+        int newY = Math.max(-maxOverScrollY, Math.min(scrollRangeY + maxOverScrollY, scrollY + deltaY));
+        boolean clampedX = (newX != scrollX + deltaX);
+        boolean clampedY = (newY != scrollY + deltaY);
+        onOverScrolled(newX, newY, clampedX, clampedY);
+        return clampedX || clampedY;
+    }
+    public void dispatchWindowFocusChanged(boolean hasFocus) { onWindowFocusChanged(hasFocus); }
+    public void onWindowFocusChanged(boolean hasWindowFocus) {}
+    public void dispatchWindowVisibilityChanged(int visibility) { onWindowVisibilityChanged(visibility); }
+    protected void onWindowVisibilityChanged(int visibility) {}
+    public void dispatchConfigurationChanged(android.content.res.Configuration newConfig) {
+        onConfigurationChanged(newConfig);
+    }
+    protected void onConfigurationChanged(android.content.res.Configuration newConfig) {}
 
     public void addOnLayoutChangeListener(OnLayoutChangeListener listener) {
         if (listener == null) return;

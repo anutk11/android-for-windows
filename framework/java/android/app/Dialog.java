@@ -113,6 +113,16 @@ public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callba
         return mContentView != null ? mContentView.findViewById(id) : null;
     }
 
+    private final android.window.OnBackInvokedDispatcher mOnBackInvokedDispatcher =
+        new android.window.OnBackInvokedDispatcher() {
+            @Override public void registerOnBackInvokedCallback(int priority, android.window.OnBackInvokedCallback callback) {}
+            @Override public void unregisterOnBackInvokedCallback(android.window.OnBackInvokedCallback callback) {}
+        };
+
+    public android.window.OnBackInvokedDispatcher getOnBackInvokedDispatcher() {
+        return mOnBackInvokedDispatcher;
+    }
+
     public View getCurrentFocus() { return null; }
     public void invalidateOptionsMenu() {}
     public boolean requestWindowFeature(int featureId) { return true; }
