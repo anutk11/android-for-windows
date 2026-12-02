@@ -20,6 +20,8 @@ public class Resources {
     private final Map<Integer, Integer> mInts;
     private final Map<Integer, String> mNames;
     private final Map<Integer, Integer> mTypes;
+    private final Map<Integer, String[]> mStringArrays;
+    private final Map<Integer, int[]> mIntArrays;
 
     public static class NotFoundException extends RuntimeException {
         public NotFoundException() {}
@@ -127,12 +129,20 @@ public class Resources {
 
     public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings,
                      Map<Integer, Integer> ints, Map<Integer, String> names, Map<Integer, Integer> types) {
+        this(assets, metrics, strings, ints, names, types, null, null);
+    }
+
+    public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings,
+                     Map<Integer, Integer> ints, Map<Integer, String> names, Map<Integer, Integer> types,
+                     Map<Integer, String[]> stringArrays, Map<Integer, int[]> intArrays) {
         mAssets = assets;
         mMetrics = (metrics != null) ? metrics : new DisplayMetrics();
         mStrings = (strings != null) ? strings : new HashMap<>();
         mInts = (ints != null) ? ints : new HashMap<>();
         mNames = (names != null) ? names : new HashMap<>();
         mTypes = (types != null) ? types : new HashMap<>();
+        mStringArrays = (stringArrays != null) ? stringArrays : new HashMap<>();
+        mIntArrays = (intArrays != null) ? intArrays : new HashMap<>();
         mConfig.setToDefaults();
         mConfig.orientation = Configuration.ORIENTATION_PORTRAIT;
         mConfig.densityDpi = 160;
@@ -208,9 +218,21 @@ public class Resources {
     public XmlResourceParser getLayout(int id) throws NotFoundException { return getXml(id); }
     public XmlResourceParser getAnimation(int id) throws NotFoundException { return getXml(id); }
 
-    public String[] getStringArray(int id) { return new String[0]; }
-    public CharSequence[] getTextArray(int id) { return new CharSequence[0]; }
-    public int[] getIntArray(int id) { return new int[0]; }
+    public String[] getStringArray(int id) {
+        String[] arr = mStringArrays.get(id);
+        return arr != null ? arr.clone() : new String[0];
+    }
+    public CharSequence[] getTextArray(int id) {
+        String[] arr = mStringArrays.get(id);
+        if (arr == null) return new CharSequence[0];
+        CharSequence[] out = new CharSequence[arr.length];
+        System.arraycopy(arr, 0, out, 0, arr.length);
+        return out;
+    }
+    public int[] getIntArray(int id) {
+        int[] arr = mIntArrays.get(id);
+        return arr != null ? arr.clone() : new int[0];
+    }
     public TypedArray obtainTypedArray(int id) { return new TypedArray(this, null, new int[0]); }
 
     public String getResourceEntryPath(int id) {

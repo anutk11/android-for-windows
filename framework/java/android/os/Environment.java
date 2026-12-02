@@ -31,7 +31,7 @@ public class Environment {
         try {
             String home = AfwHost.getUserDir("");
             if (home != null && !home.isEmpty()) {
-                File f = new File(home);
+                File f = new File(AfwLauncher.toUnixAbsPath(home));
                 if (f.exists()) return f;
             }
         } catch (Throwable ignored) {}
@@ -46,7 +46,7 @@ public class Environment {
             try {
                 String dir = AfwHost.getUserDir(type);
                 if (dir != null && !dir.isEmpty()) {
-                    File f = new File(dir);
+                    File f = new File(AfwLauncher.toUnixAbsPath(dir));
                     if (f.exists()) return f;
                 }
             } catch (Throwable ignored) {}

@@ -42,6 +42,8 @@ public final class AfwLauncher {
     private static Map<Integer, Integer> sResInts = new HashMap<>();
     private static Map<Integer, String> sResNames = new HashMap<>();
     private static Map<Integer, Integer> sResTypes = new HashMap<>();
+    private static Map<Integer, String[]> sResStringArrays = new HashMap<>();
+    private static Map<Integer, int[]> sResIntArrays = new HashMap<>();
     private static final Map<String, String> sArm64Libs = new HashMap<>();
     private static Application sApplication;
     private static final java.util.List<android.content.ContentProvider> sContentProviders = new java.util.ArrayList<>();
@@ -255,7 +257,7 @@ public final class AfwLauncher {
         }
     }
 
-    private static String toUnixAbsPath(String p) {
+    public static String toUnixAbsPath(String p) {
         if (p == null || p.isEmpty()) return "/";
         String norm = p.replace('\\', '/');
         if (norm.startsWith("/")) return norm;
@@ -339,6 +341,7 @@ public final class AfwLauncher {
             }
 
             java.util.List<String> dexClassPaths = new java.util.ArrayList<>();
+            java.util.List<byte[]> arscTables = new java.util.ArrayList<>();
             int nLibs = 0;
             int nExtraDex = 0;
             sApkZip = new ZipFile(apkList.get(0));
@@ -351,7 +354,11 @@ public final class AfwLauncher {
                 nExtraDex += extras.size();
                 dexClassPaths.addAll(extras);
                 byte[] arsc = readZipEntry(zf, "resources.arsc");
-                if (arsc != null) AfwAxml.parseResourcesArscAll(arsc, sResStrings, sResInts, sResNames, sResTypes);
+                if (arsc != null) arscTables.add(arsc);
+            }
+            if (!arscTables.isEmpty()) {
+                AfwAxml.parseResourcesArscAll(arscTables, sResStrings, sResInts, sResNames, sResTypes,
+                    sResStringArrays, sResIntArrays);
             }
             // Append afw-compat.jar LAST so real APKs always resolve their own bundled
             // androidx.* / com.google.android.material.* first, while minimal APKs still work.
@@ -392,7 +399,8 @@ public final class AfwLauncher {
             dm.ydpi = 160f;
 
             AssetManager am = new AssetManager(sApkZip);
-            Resources res = new Resources(am, dm, sResStrings, sResInts, sResNames, sResTypes);
+            Resources res = new Resources(am, dm, sResStrings, sResInts, sResNames, sResTypes,
+                sResStringArrays, sResIntArrays);
 
             sAppClassLoader = createUnifiedAppClassLoader(dexClassPaths, libDir);
             Thread.currentThread().setContextClassLoader(sAppClassLoader);

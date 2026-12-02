@@ -114,6 +114,7 @@ public class Intent implements Parcelable, Cloneable {
 
     public boolean hasExtra(String name) { return mExtras.containsKey(name); }
     public void removeExtra(String name) { mExtras.remove(name); }
+    public void setExtrasClassLoader(ClassLoader loader) { mExtras.setClassLoader(loader); }
     public Intent putExtra(String k, String v) { mExtras.putString(k, v); return this; }
     public Intent putExtra(String k, CharSequence v) { mExtras.putCharSequence(k, v); return this; }
     public Intent putExtra(String k, int v) { mExtras.putInt(k, v); return this; }

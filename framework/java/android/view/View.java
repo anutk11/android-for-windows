@@ -513,6 +513,7 @@ public class View implements Drawable.Callback {
         mOnClickListener = l;
         if (l != null) mClickable = true;
     }
+    public boolean hasOnClickListeners() { return mOnClickListener != null; }
     public void setOnLongClickListener(OnLongClickListener l) {
         mOnLongClickListener = l;
         if (l != null) mLongClickable = true;

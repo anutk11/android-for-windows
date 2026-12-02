@@ -229,106 +229,179 @@ public final class AfwAxml {
         parseResourcesArscAll(data, stringsOut, intsOut, namesOut, null);
     }
 
+    private static final class RawArrayBag {
+        final int[] types;
+        final int[] data;
+        final String[] directStrings;
+
+        RawArrayBag(int n) {
+            types = new int[n];
+            data = new int[n];
+            directStrings = new String[n];
+        }
+    }
+
     /** Parse resources.arsc into strings, raw ints/dimensions/floats/colors, entry names, and Res_value types. */
     public static void parseResourcesArscAll(byte[] data, Map<Integer, String> stringsOut,
                                              Map<Integer, Integer> intsOut, Map<Integer, String> namesOut,
                                              Map<Integer, Integer> typesOut) {
-        if (data == null || data.length < 12) return;
-        if (u16(data, 0) != 0x0002) return; // RES_TABLE_TYPE
-        int pos = u16(data, 2);
-        String[] globalStrings = new String[0];
+        parseResourcesArscAll(data, stringsOut, intsOut, namesOut, typesOut, null, null);
+    }
+
+    /** Parse resources.arsc including complex string-array and integer-array bags. */
+    public static void parseResourcesArscAll(byte[] data, Map<Integer, String> stringsOut,
+                                             Map<Integer, Integer> intsOut, Map<Integer, String> namesOut,
+                                             Map<Integer, Integer> typesOut,
+                                             Map<Integer, String[]> stringArraysOut,
+                                             Map<Integer, int[]> intArraysOut) {
+        if (data == null) return;
+        List<byte[]> single = new ArrayList<>(1);
+        single.add(data);
+        parseResourcesArscAll(single, stringsOut, intsOut, namesOut, typesOut, stringArraysOut, intArraysOut);
+    }
+
+    /** Parse one or more resources.arsc tables (base + split APKs) before resolving cross-APK refs and arrays. */
+    public static void parseResourcesArscAll(List<byte[]> arscList, Map<Integer, String> stringsOut,
+                                             Map<Integer, Integer> intsOut, Map<Integer, String> namesOut,
+                                             Map<Integer, Integer> typesOut,
+                                             Map<Integer, String[]> stringArraysOut,
+                                             Map<Integer, int[]> intArraysOut) {
+        if (arscList == null || arscList.isEmpty()) return;
         Map<Integer, Integer> refs = new HashMap<>();
+        Map<Integer, RawArrayBag> rawArrays = (stringArraysOut != null || intArraysOut != null)
+            ? new HashMap<Integer, RawArrayBag>() : null;
 
-        while (pos + 8 <= data.length) {
-            int type = u16(data, pos);
-            int hdrSize = u16(data, pos + 2);
-            int chunkSize = u32(data, pos + 4);
-            if (chunkSize < 8 || pos + chunkSize > data.length) break;
+        for (byte[] data : arscList) {
+            if (data == null || data.length < 12) continue;
+            if (u16(data, 0) != 0x0002) continue; // RES_TABLE_TYPE
+            int pos = u16(data, 2);
+            String[] globalStrings = new String[0];
 
-            if (type == 0x0001) { // global string pool
-                globalStrings = parseStringPool(data, pos);
-            } else if (type == 0x0200) { // RES_TABLE_PACKAGE_TYPE
-                int pkgId = u32(data, pos + 8);
-                int keyStringsOff = (hdrSize >= 280) ? u32(data, pos + 276) : 0;
-                String[] keyStrings = new String[0];
-                if (keyStringsOff > 0 && pos + keyStringsOff + 8 <= pos + chunkSize) {
-                    keyStrings = parseStringPool(data, pos + keyStringsOff);
-                }
-                int sub = pos + hdrSize;
-                int pkgEnd = pos + chunkSize;
-                while (sub + 8 <= pkgEnd) {
-                    int st = u16(data, sub);
-                    int sh = u16(data, sub + 2);
-                    int ss = u32(data, sub + 4);
-                    if (ss < 8 || sub + ss > pkgEnd) break;
-                    if (st == 0x0201) { // RES_TABLE_TYPE_TYPE
-                        int typeId = data[sub + 8] & 0xFF;
-                        int typeFlags = data[sub + 9] & 0xFF;
-                        boolean isSparse = (typeFlags & 1) != 0;
-                        boolean isOffset16 = (typeFlags & 2) != 0;
-                        int entryCount = u32(data, sub + 12);
-                        int entriesStart = u32(data, sub + 16);
-                        int offsetsBase = sub + sh;
-                        int entriesBase = sub + entriesStart;
-                        for (int i = 0; i < entryCount; i++) {
-                            int entryIdx = i;
-                            int off;
-                            if (isSparse) {
-                                if (offsetsBase + i * 4 + 4 > sub + ss) break;
-                                entryIdx = u16(data, offsetsBase + i * 4);
-                                off = u16(data, offsetsBase + i * 4 + 2) * 4;
-                            } else if (isOffset16) {
-                                if (offsetsBase + i * 2 + 2 > sub + ss) break;
-                                int raw16 = u16(data, offsetsBase + i * 2);
-                                if (raw16 == 0xFFFF) continue;
-                                off = raw16 * 4;
-                            } else {
-                                if (offsetsBase + i * 4 + 4 > sub + ss) break;
-                                off = u32(data, offsetsBase + i * 4);
-                                if (off == -1) continue;
+            while (pos >= 0 && pos + 8 <= data.length) {
+                int type = u16(data, pos);
+                int hdrSize = u16(data, pos + 2);
+                int chunkSize = u32(data, pos + 4);
+                if (chunkSize < 8 || (long) pos + (long) chunkSize > (long) data.length) break;
+
+                if (type == 0x0001) { // global string pool
+                    if (chunkSize >= 28) globalStrings = parseStringPool(data, pos);
+                } else if (type == 0x0200) { // RES_TABLE_PACKAGE_TYPE
+                    if (hdrSize < 12 || hdrSize > chunkSize) { pos += chunkSize; continue; }
+                    int pkgId = u32(data, pos + 8);
+                    int typeStringsOff = (hdrSize >= 272) ? u32(data, pos + 268) : 0;
+                    int keyStringsOff = (hdrSize >= 280) ? u32(data, pos + 276) : 0;
+                    String[] typeStrings = new String[0];
+                    if (typeStringsOff > 0 && (long) typeStringsOff + 28L <= (long) chunkSize
+                            && u16(data, pos + typeStringsOff) == 0x0001) {
+                        typeStrings = parseStringPool(data, pos + typeStringsOff);
+                    }
+                    String[] keyStrings = new String[0];
+                    if (keyStringsOff > 0 && (long) keyStringsOff + 28L <= (long) chunkSize
+                            && u16(data, pos + keyStringsOff) == 0x0001) {
+                        keyStrings = parseStringPool(data, pos + keyStringsOff);
+                    }
+                    int sub = pos + hdrSize;
+                    int pkgEnd = pos + chunkSize;
+                    while (sub >= pos && sub + 8 <= pkgEnd) {
+                        int st = u16(data, sub);
+                        int sh = u16(data, sub + 2);
+                        int ss = u32(data, sub + 4);
+                        if (ss < 8 || (long) sub + (long) ss > (long) pkgEnd) break;
+                        if (st == 0x0201 && ss >= 20 && sh >= 20 && sh <= ss) { // RES_TABLE_TYPE_TYPE
+                            int typeId = data[sub + 8] & 0xFF;
+                            int typeFlags = data[sub + 9] & 0xFF;
+                            boolean isSparse = (typeFlags & 1) != 0;
+                            boolean isOffset16 = (typeFlags & 2) != 0;
+                            boolean isArrayType = (typeId >= 1 && typeId <= typeStrings.length
+                                && "array".equals(typeStrings[typeId - 1]));
+                            int entryCount = u32(data, sub + 12);
+                            int entriesStart = u32(data, sub + 16);
+                            if (entryCount < 0 || entriesStart < sh || entriesStart > ss) {
+                                sub += ss;
+                                continue;
                             }
-                            int ep = entriesBase + off;
-                            if (ep + 8 > sub + ss) continue;
-                            int eSize = u16(data, ep);
-                            int eFlags = u16(data, ep + 2);
-                            int resId = (pkgId << 24) | (typeId << 16) | (entryIdx & 0xFFFF);
-                            int keyIdx;
-                            int valType = -1;
-                            int valData = 0;
-                            if ((eFlags & 0x0008) != 0) { // FLAG_COMPACT (Android 12+ aapt2)
-                                keyIdx = eSize;
-                                valType = (eFlags >>> 8) & 0xFF;
-                                valData = u32(data, ep + 4);
-                            } else {
-                                keyIdx = u32(data, ep + 4);
-                                if ((eFlags & 1) == 0 && ep + eSize + 8 <= sub + ss) { // non-complex
-                                    valType = data[ep + eSize + 3] & 0xFF;
-                                    valData = u32(data, ep + eSize + 4);
+                            int offsetsBase = sub + sh;
+                            int entriesBase = sub + entriesStart;
+                            int subEnd = sub + ss;
+                            for (int i = 0; i < entryCount; i++) {
+                                int entryIdx = i;
+                                int off;
+                                if (isSparse) {
+                                    if ((long) offsetsBase + (long) i * 4L + 4L > (long) subEnd) break;
+                                    entryIdx = u16(data, offsetsBase + i * 4);
+                                    off = u16(data, offsetsBase + i * 4 + 2) * 4;
+                                } else if (isOffset16) {
+                                    if ((long) offsetsBase + (long) i * 2L + 2L > (long) subEnd) break;
+                                    int raw16 = u16(data, offsetsBase + i * 2);
+                                    if (raw16 == 0xFFFF) continue;
+                                    off = raw16 * 4;
+                                } else {
+                                    if ((long) offsetsBase + (long) i * 4L + 4L > (long) subEnd) break;
+                                    off = u32(data, offsetsBase + i * 4);
+                                    if (off < 0) continue;
+                                }
+                                long epL = (long) entriesBase + (long) off;
+                                if (epL < (long) entriesBase || epL + 8L > (long) subEnd) continue;
+                                int ep = (int) epL;
+                                int eSize = u16(data, ep);
+                                int eFlags = u16(data, ep + 2);
+                                int resId = (pkgId << 24) | (typeId << 16) | (entryIdx & 0xFFFF);
+                                int keyIdx;
+                                int valType = -1;
+                                int valData = 0;
+                                if ((eFlags & 0x0008) != 0) { // FLAG_COMPACT (Android 12+ aapt2)
+                                    keyIdx = eSize;
+                                    valType = (eFlags >>> 8) & 0xFF;
+                                    valData = u32(data, ep + 4);
+                                } else {
+                                    keyIdx = u32(data, ep + 4);
+                                    if ((eFlags & 1) == 0 && (long) ep + (long) eSize + 8L <= (long) subEnd) { // non-complex
+                                        valType = data[ep + eSize + 3] & 0xFF;
+                                        valData = u32(data, ep + eSize + 4);
+                                    } else if ((eFlags & 1) != 0 && isArrayType && rawArrays != null
+                                            && !rawArrays.containsKey(resId)
+                                            && eSize >= 16 && (long) ep + 16L <= (long) subEnd) {
+                                        int mCount = u32(data, ep + 12);
+                                        if (mCount > 0 && mCount <= 4096
+                                                && (long) ep + (long) eSize + (long) mCount * 12L <= (long) subEnd) {
+                                            RawArrayBag bag = new RawArrayBag(mCount);
+                                            for (int j = 0; j < mCount; j++) {
+                                                int mp = ep + eSize + j * 12;
+                                                int it = data[mp + 7] & 0xFF;
+                                                int id = u32(data, mp + 8);
+                                                bag.types[j] = it;
+                                                bag.data[j] = id;
+                                                if (it == TYPE_STRING && id >= 0 && id < globalStrings.length) {
+                                                    bag.directStrings[j] = globalStrings[id];
+                                                }
+                                            }
+                                            rawArrays.put(resId, bag);
+                                        }
+                                    }
+                                }
+                                if (namesOut != null && keyIdx >= 0 && keyIdx < keyStrings.length) {
+                                    namesOut.putIfAbsent(resId, keyStrings[keyIdx]);
+                                }
+                                if (valType == TYPE_STRING && valData >= 0 && valData < globalStrings.length) {
+                                    if (stringsOut != null) stringsOut.putIfAbsent(resId, globalStrings[valData]);
+                                    if (typesOut != null) typesOut.putIfAbsent(resId, valType);
+                                } else if (valType == TYPE_REFERENCE && valData != 0) {
+                                    refs.putIfAbsent(resId, valData);
+                                } else if (valType == TYPE_FLOAT || valType == TYPE_DIMENSION || valType == 0x06
+                                        || (valType >= 0x10 && valType <= 0x1f)) {
+                                    if (intsOut != null) intsOut.putIfAbsent(resId, valData);
+                                    if (typesOut != null) typesOut.putIfAbsent(resId, valType);
                                 }
                             }
-                            if (namesOut != null && keyIdx >= 0 && keyIdx < keyStrings.length) {
-                                namesOut.putIfAbsent(resId, keyStrings[keyIdx]);
-                            }
-                            if (valType == TYPE_STRING && valData >= 0 && valData < globalStrings.length) {
-                                if (stringsOut != null) stringsOut.putIfAbsent(resId, globalStrings[valData]);
-                                if (typesOut != null) typesOut.putIfAbsent(resId, valType);
-                            } else if (valType == TYPE_REFERENCE && valData != 0) {
-                                refs.putIfAbsent(resId, valData);
-                            } else if (valType == TYPE_FLOAT || valType == TYPE_DIMENSION || valType == 0x06
-                                    || (valType >= 0x10 && valType <= 0x1f)) {
-                                if (intsOut != null) intsOut.putIfAbsent(resId, valData);
-                                if (typesOut != null) typesOut.putIfAbsent(resId, valType);
-                            }
                         }
+                        sub += ss;
                     }
-                    sub += ss;
                 }
+                pos += chunkSize;
             }
-            pos += chunkSize;
         }
 
-        // Resolve transitive TYPE_REFERENCE aliases (e.g., @color/color_primary -> @color/md_green_900,
-        // @dimen/foo -> @dimen/bar, @drawable/alias -> res/drawable/real.xml)
+        // Resolve transitive TYPE_REFERENCE aliases across all loaded ARSC tables.
         for (Map.Entry<Integer, Integer> e : refs.entrySet()) {
             int resId = e.getKey();
             int target = e.getValue();
@@ -345,6 +418,72 @@ public final class AfwAxml {
             }
             if (typesOut != null && !typesOut.containsKey(resId) && typesOut.containsKey(target)) {
                 typesOut.put(resId, typesOut.get(target));
+            }
+        }
+
+        // Materialize resolved string-array and integer-array bags.
+        if (rawArrays != null) {
+            for (Map.Entry<Integer, RawArrayBag> e : rawArrays.entrySet()) {
+                int resId = e.getKey();
+                RawArrayBag bag = e.getValue();
+                int n = bag.types.length;
+                if (stringArraysOut != null && !stringArraysOut.containsKey(resId)) {
+                    String[] sa = new String[n];
+                    for (int j = 0; j < n; j++) {
+                        int it = bag.types[j];
+                        int id = bag.data[j];
+                        if (bag.directStrings[j] != null) {
+                            sa[j] = bag.directStrings[j];
+                        } else if (it == TYPE_REFERENCE && stringsOut != null && stringsOut.containsKey(id)) {
+                            sa[j] = stringsOut.get(id);
+                        } else if (it == TYPE_REFERENCE && intsOut != null && intsOut.containsKey(id)) {
+                            int iv = intsOut.get(id);
+                            Integer rt = typesOut != null ? typesOut.get(id) : null;
+                            sa[j] = (rt != null && rt == TYPE_INT_BOOLEAN)
+                                ? (iv != 0 ? "true" : "false")
+                                : String.valueOf(iv);
+                        } else if (it == TYPE_INT_BOOLEAN) {
+                            sa[j] = (id != 0) ? "true" : "false";
+                        } else if (it >= 0x10 && it <= 0x1f) {
+                            sa[j] = String.valueOf(id);
+                        } else {
+                            sa[j] = "";
+                        }
+                    }
+                    stringArraysOut.put(resId, sa);
+                }
+                if (intArraysOut != null && !intArraysOut.containsKey(resId)) {
+                    int[] ia = new int[n];
+                    for (int j = 0; j < n; j++) {
+                        int it = bag.types[j];
+                        int id = bag.data[j];
+                        if (it == TYPE_REFERENCE && intsOut != null && intsOut.containsKey(id)) {
+                            ia[j] = intsOut.get(id);
+                        } else if (it >= 0x10 && it <= 0x1f) {
+                            ia[j] = id;
+                        } else if (bag.directStrings[j] != null) {
+                            try { ia[j] = Integer.parseInt(bag.directStrings[j].trim()); } catch (NumberFormatException ignored) {}
+                        }
+                    }
+                    intArraysOut.put(resId, ia);
+                }
+            }
+
+            // Propagate @array/alias -> @array/target references.
+            for (Map.Entry<Integer, Integer> e : refs.entrySet()) {
+                int resId = e.getKey();
+                int target = e.getValue();
+                for (int depth = 0; depth < 8 && refs.containsKey(target); depth++) {
+                    int next = refs.get(target);
+                    if (next == target || next == resId) break;
+                    target = next;
+                }
+                if (stringArraysOut != null && !stringArraysOut.containsKey(resId) && stringArraysOut.containsKey(target)) {
+                    stringArraysOut.put(resId, stringArraysOut.get(target));
+                }
+                if (intArraysOut != null && !intArraysOut.containsKey(resId) && intArraysOut.containsKey(target)) {
+                    intArraysOut.put(resId, intArraysOut.get(target));
+                }
             }
         }
     }
