@@ -69,6 +69,8 @@ public class Application extends ContextWrapper implements android.content.Compo
         @Override public Display getDefaultDisplay() { return mDisplay; }
     };
     private final Map<String, SharedPreferences> mPrefs = new HashMap<>();
+    private Resources.Theme mTheme;
+    private int mThemeResource = 0;
     private boolean mBaseAttached = false;
 
     public Application() { super(null); }
@@ -90,7 +92,27 @@ public class Application extends ContextWrapper implements android.content.Compo
         mDataDir = dataDir;
         mResources = res;
         mAssets = am;
+        mTheme = null;
     }
+
+    private Resources.Theme getThemeInternal() {
+        if (mTheme == null) {
+            Resources r = mResources != null ? mResources : Resources.getSystem();
+            mTheme = r.newTheme();
+            if (mThemeResource != 0) mTheme.applyStyle(mThemeResource, true);
+        }
+        return mTheme;
+    }
+
+    private void setThemeInternal(int resid) {
+        mThemeResource = resid;
+        if (resid != 0 && mTheme != null) {
+            mTheme.applyStyle(resid, true);
+        }
+    }
+
+    @Override public Resources.Theme getTheme() { return getThemeInternal(); }
+    @Override public void setTheme(int resid) { setThemeInternal(resid); }
 
     /**
      * Attaches a recursion-safe base Context so Application subclasses that
@@ -108,6 +130,8 @@ public class Application extends ContextWrapper implements android.content.Compo
         @Override public String getPackageName() { return Application.this.mPackageName; }
         @Override public Resources getResources() { return Application.this.mResources; }
         @Override public AssetManager getAssets() { return Application.this.mAssets; }
+        @Override public Resources.Theme getTheme() { return Application.this.getThemeInternal(); }
+        @Override public void setTheme(int resid) { Application.this.setThemeInternal(resid); }
         @Override public PackageManager getPackageManager() { return Application.this.mPm; }
         @Override public ApplicationInfo getApplicationInfo() {
             return Application.this.mPm.getApplicationInfo(Application.this.mPackageName, 0);

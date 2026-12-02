@@ -189,6 +189,10 @@ static int match_virtual_path(const char *path, const char **buf_out, size_t *le
     return 0;
 }
 
+static int is_afw_drv_root(const char *path) {
+    return strcmp(path, "/__afw_drv__") == 0 || strcmp(path, "/__afw_drv__/") == 0;
+}
+
 /* Must be called with afw_fd_lock() held. */
 static void fds_ensure_init(void) {
     if (g_fds_init) return;
@@ -531,6 +535,15 @@ int64_t afw_fd_newfstatat(int64_t dirfd, const char *path, void *statbuf, int64_
     if (path[0] == '\0') return -LNX_ENOENT;
     rc = check_dirfd(dirfd, path);
     if (rc != 0) return rc;
+    if (is_afw_drv_root(path)) {
+        memset(&info, 0, sizeof info);
+        info.mode = 0040555u; /* S_IFDIR | r-xr-xr-x */
+        info.nlink = 2;
+        info.ino = 2;
+        fill_lnx_stat(&info, &st);
+        memcpy(statbuf, &st, sizeof st);
+        return 0;
+    }
     vkind = match_virtual_path(path, &vbuf, &vlen);
     if (vkind != 0) {
         memset(&info, 0, sizeof info);
@@ -743,6 +756,7 @@ int64_t afw_fd_faccessat(int64_t dirfd, const char *path, int64_t mode, int64_t 
     if (flags & ~(int64_t)(LNX_AT_SYMLINK_NOFOLLOW | 0x200)) return -LNX_EINVAL;
     rc = check_dirfd(dirfd, path);
     if (rc != 0) return rc;
+    if (is_afw_drv_root(path)) return (mode & 2) ? -13 : 0; /* read/exec ok, W_OK -> EACCES */
     if (match_virtual_path(path, NULL, NULL) != 0) return 0;
     rc = afw_os_stat(path, (flags & LNX_AT_SYMLINK_NOFOLLOW) != 0, &info);
     return rc == 0 ? 0 : rc;

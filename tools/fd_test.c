@@ -555,6 +555,20 @@ int main(void) {
         chk("/proc/self/cmdline open/read/pread/close",
             vfd >= 3 && afw_fd_read(vfd, pb, sizeof pb) > 0 &&
             afw_fd_pread(vfd, pb, 4, 0) == 4 && afw_fd_close(vfd) == 0);
+
+        memset(&st, 0, sizeof st);
+        chk("/__afw_drv__ newfstatat reports S_IFDIR | 0555",
+            afw_fd_newfstatat(LNX_AT_FDCWD, "/__afw_drv__", &st, LNX_AT_SYMLINK_NOFOLLOW) == 0 &&
+            (st.st_mode & S_IFMT_) == S_IFDIR_ && (st.st_mode & 0777u) == 0555u &&
+            st.st_nlink == 2);
+        memset(&st, 0, sizeof st);
+        chk("/__afw_drv__/ trailing-slash newfstatat reports S_IFDIR",
+            afw_fd_newfstatat(LNX_AT_FDCWD, "/__afw_drv__/", &st, 0) == 0 &&
+            (st.st_mode & S_IFMT_) == S_IFDIR_);
+        chk("/__afw_drv__ faccessat allows F_OK/R_OK/X_OK and denies W_OK (-EACCES)",
+            afw_fd_faccessat(LNX_AT_FDCWD, "/__afw_drv__", 0, 0) == 0 &&
+            afw_fd_faccessat(LNX_AT_FDCWD, "/__afw_drv__", 5, 0) == 0 &&
+            afw_fd_faccessat(LNX_AT_FDCWD, "/__afw_drv__", 2, 0) == -13);
     }
 
     printf("\nfd_test: %d passed, %d failed\n", g_pass, g_fail);

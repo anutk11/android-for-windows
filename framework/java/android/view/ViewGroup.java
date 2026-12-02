@@ -478,6 +478,14 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     }
 
     @Override
+    public void dispatchWindowFocusChanged(boolean hasFocus) {
+        super.dispatchWindowFocusChanged(hasFocus);
+        for (int i = 0; i < mChildren.size(); i++) {
+            mChildren.get(i).dispatchWindowFocusChanged(hasFocus);
+        }
+    }
+
+    @Override
     public boolean hasExplicitFocusable() {
         if (getVisibility() != VISIBLE) return false;
         if (getFocusable() == FOCUSABLE) return true;

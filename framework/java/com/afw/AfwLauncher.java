@@ -44,6 +44,7 @@ public final class AfwLauncher {
     private static Map<Integer, Integer> sResTypes = new HashMap<>();
     private static Map<Integer, String[]> sResStringArrays = new HashMap<>();
     private static Map<Integer, int[]> sResIntArrays = new HashMap<>();
+    private static Map<Integer, AfwAxml.StyleBag> sResStyles = new HashMap<>();
     private static final Map<String, String> sArm64Libs = new HashMap<>();
     private static Application sApplication;
     private static final java.util.List<android.content.ContentProvider> sContentProviders = new java.util.ArrayList<>();
@@ -358,7 +359,7 @@ public final class AfwLauncher {
             }
             if (!arscTables.isEmpty()) {
                 AfwAxml.parseResourcesArscAll(arscTables, sResStrings, sResInts, sResNames, sResTypes,
-                    sResStringArrays, sResIntArrays);
+                    sResStringArrays, sResIntArrays, sResStyles);
             }
             // Append afw-compat.jar LAST so real APKs always resolve their own bundled
             // androidx.* / com.google.android.material.* first, while minimal APKs still work.
@@ -372,7 +373,8 @@ public final class AfwLauncher {
             System.out.println("[afw] APK label:    " + sManifest.appLabel);
             System.out.println("[afw] APK activity: " + sManifest.mainActivity);
             System.out.println("[afw] Native libs:  " + nLibs + " (arm64=" + sArm64Libs.size() +
-                ", dex=" + (1 + nExtraDex) + ", providers=" + sManifest.providers.size() + ")");
+                ", dex=" + (1 + nExtraDex) + ", providers=" + sManifest.providers.size() +
+                ", styles=" + sResStyles.size() + ")");
 
             if (sManifest.mainActivity == null) {
                 System.err.println("[afw] FAIL: no launchable Activity found in AndroidManifest.xml");
@@ -400,7 +402,7 @@ public final class AfwLauncher {
 
             AssetManager am = new AssetManager(sApkZip);
             Resources res = new Resources(am, dm, sResStrings, sResInts, sResNames, sResTypes,
-                sResStringArrays, sResIntArrays);
+                sResStringArrays, sResIntArrays, sResStyles);
 
             sAppClassLoader = createUnifiedAppClassLoader(dexClassPaths, libDir);
             Thread.currentThread().setContextClassLoader(sAppClassLoader);
@@ -412,6 +414,9 @@ public final class AfwLauncher {
                 sApplication = new Application();
             }
             sApplication.initAfw(sManifest.packageName, sDataDir, res, am);
+            if (sManifest.appThemeResId != 0) {
+                sApplication.setTheme(sManifest.appThemeResId);
+            }
             sApplication.attachBaseAfw();
             installContentProviders();
             sApplication.onCreate();

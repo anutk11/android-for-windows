@@ -22,6 +22,7 @@ public class Resources {
     private final Map<Integer, Integer> mTypes;
     private final Map<Integer, String[]> mStringArrays;
     private final Map<Integer, int[]> mIntArrays;
+    private final Map<Integer, com.afw.AfwAxml.StyleBag> mStyles;
 
     public static class NotFoundException extends RuntimeException {
         public NotFoundException() {}
@@ -29,34 +30,174 @@ public class Resources {
         public NotFoundException(String name, Exception cause) { super(name, cause); }
     }
 
+    boolean hasStyle(int styleResId) {
+        return styleResId != 0 && mStyles.containsKey(styleResId);
+    }
+
+    /** Look up attrId in styleResId and its StyleBag.parent chain (cycle-safe, max depth 32). */
+    boolean findAttrInStyleChain(int styleResId, int attrId, TypedValue outValue) {
+        if (styleResId == 0 || attrId == 0 || outValue == null || mStyles.isEmpty()) return false;
+        int cur = styleResId;
+        int[] visited = new int[32];
+        int nVisited = 0;
+        for (int depth = 0; depth < 32 && cur != 0; depth++) {
+            for (int v = 0; v < nVisited; v++) {
+                if (visited[v] == cur) return false;
+            }
+            visited[nVisited++] = cur;
+            com.afw.AfwAxml.StyleBag bag = mStyles.get(cur);
+            if (bag == null) return false;
+            for (int i = 0; i < bag.attrIds.length; i++) {
+                if (bag.attrIds[i] == attrId) {
+                    int t = bag.types[i];
+                    int d = bag.data[i];
+                    if (t == TypedValue.TYPE_NULL) {
+                        // DATA_NULL_EMPTY (1) explicitly blocks inheritance; DATA_NULL_UNDEFINED (0) continues
+                        if (d == 1) return false;
+                        break;
+                    }
+                    if (t == TypedValue.TYPE_REFERENCE && d == 0) {
+                        // @null explicitly clears the attribute and stops parent inheritance
+                        return false;
+                    }
+                    outValue.type = t;
+                    outValue.data = d;
+                    outValue.string = bag.strings[i];
+                    outValue.resourceId = (t == TypedValue.TYPE_REFERENCE) ? d : 0;
+                    return true;
+                }
+            }
+            cur = bag.parent;
+        }
+        return false;
+    }
+
+    /** Dereference TYPE_REFERENCE / TYPE_ATTRIBUTE in outValue while preserving outValue.resourceId. */
+    void dereferenceTypedValue(TypedValue outValue, Theme theme, boolean resolveRefs, int depth) {
+        if (outValue == null || depth >= 16) return;
+        if (outValue.type == TypedValue.TYPE_ATTRIBUTE && theme != null && outValue.data != 0) {
+            int attrRef = outValue.data;
+            if (!theme.resolveAttributeInternal(attrRef, outValue, resolveRefs, depth + 1)) {
+                outValue.type = TypedValue.TYPE_NULL;
+                outValue.data = 0;
+                outValue.resourceId = 0;
+                outValue.string = null;
+            }
+            return;
+        }
+        if (resolveRefs && outValue.type == TypedValue.TYPE_REFERENCE && outValue.data != 0) {
+            int refId = outValue.data;
+            outValue.resourceId = refId;
+            if (mStyles.containsKey(refId)) {
+                // Keep style reference intact so callers reading outValue.resourceId get the style ID.
+                return;
+            }
+            Integer rt = mTypes.get(refId);
+            if (rt != null) {
+                int rtype = rt.intValue();
+                if (rtype == TypedValue.TYPE_STRING) {
+                    String s = mStrings.get(refId);
+                    if (s != null) {
+                        outValue.type = TypedValue.TYPE_STRING;
+                        outValue.string = s;
+                    }
+                } else if (mInts.containsKey(refId)) {
+                    outValue.type = rtype;
+                    outValue.data = mInts.get(refId).intValue();
+                    outValue.string = null;
+                }
+            } else if ((refId >>> 16) == 0x0106) {
+                int sys = resolveAndroidSystemColor(refId);
+                if (sys != Integer.MIN_VALUE) {
+                    outValue.type = TypedValue.TYPE_INT_COLOR_ARGB8;
+                    outValue.data = sys;
+                    outValue.string = null;
+                }
+            }
+        }
+    }
+
     public final class Theme {
-        private int mStyleResId;
+        private final java.util.List<Integer> mStyleIds = new java.util.ArrayList<>();
+        private final java.util.List<Boolean> mStyleForces = new java.util.ArrayList<>();
 
         public Theme() {}
         public Theme(Resources ignored) {}
 
-        public void applyStyle(int resId, boolean force) {
-            if (force || mStyleResId == 0) mStyleResId = resId;
+        public synchronized void applyStyle(int resId, boolean force) {
+            if (resId == 0) return;
+            mStyleIds.add(Integer.valueOf(resId));
+            mStyleForces.add(Boolean.valueOf(force));
         }
 
         public void setTo(Theme other) {
-            if (other != null) mStyleResId = other.mStyleResId;
+            if (other == this) return;
+            java.util.List<Integer> copyIds = null;
+            java.util.List<Boolean> copyForces = null;
+            if (other != null) {
+                synchronized (other) {
+                    copyIds = new java.util.ArrayList<>(other.mStyleIds);
+                    copyForces = new java.util.ArrayList<>(other.mStyleForces);
+                }
+            }
+            synchronized (this) {
+                mStyleIds.clear();
+                mStyleForces.clear();
+                if (copyIds != null) {
+                    mStyleIds.addAll(copyIds);
+                    mStyleForces.addAll(copyForces);
+                }
+            }
         }
 
         public TypedArray obtainStyledAttributes(int[] attrs) {
-            return new TypedArray(Resources.this, null, attrs);
+            return new TypedArray(Resources.this, this, null, attrs, 0, 0);
         }
 
         public TypedArray obtainStyledAttributes(int resid, int[] attrs) throws NotFoundException {
-            return new TypedArray(Resources.this, null, attrs);
+            return new TypedArray(Resources.this, this, null, attrs, 0, resid);
         }
 
         public TypedArray obtainStyledAttributes(AttributeSet set, int[] attrs, int defStyleAttr, int defStyleRes) {
-            return new TypedArray(Resources.this, set, attrs);
+            return new TypedArray(Resources.this, this, set, attrs, defStyleAttr, defStyleRes);
         }
 
-        public boolean resolveAttribute(int resid, TypedValue outValue, boolean resolveRefs) {
-            if (outValue == null || resid == 0) return false;
+        boolean resolveAttributeFromStyles(int resid, TypedValue outValue, boolean resolveRefs, int depth) {
+            if (outValue == null || resid == 0 || depth >= 16) return false;
+            int[] ids;
+            boolean[] forces;
+            synchronized (this) {
+                int n = mStyleIds.size();
+                if (n == 0) return false;
+                ids = new int[n];
+                forces = new boolean[n];
+                for (int i = 0; i < n; i++) {
+                    ids[i] = mStyleIds.get(i).intValue();
+                    forces[i] = mStyleForces.get(i).booleanValue();
+                }
+            }
+            boolean found = false;
+            TypedValue tmp = new TypedValue();
+            for (int i = 0; i < ids.length; i++) {
+                if (found && !forces[i]) continue;
+                if (findAttrInStyleChain(ids[i], resid, tmp)) {
+                    outValue.type = tmp.type;
+                    outValue.data = tmp.data;
+                    outValue.string = tmp.string;
+                    outValue.resourceId = tmp.resourceId;
+                    found = true;
+                }
+            }
+            if (!found) return false;
+            dereferenceTypedValue(outValue, this, resolveRefs, depth);
+            return outValue.type != TypedValue.TYPE_NULL;
+        }
+
+        boolean resolveAttributeInternal(int resid, TypedValue outValue, boolean resolveRefs, int depth) {
+            if (outValue == null || resid == 0 || depth >= 16) return false;
+            if (resolveAttributeFromStyles(resid, outValue, resolveRefs, depth)) {
+                return true;
+            }
             String name = mNames.get(resid);
             // Return false for motionEasing* / motionDuration* so Material 3 uses built-in defaults
             if (name != null && (name.startsWith("motionEasing") || name.startsWith("motionDuration"))) {
@@ -109,6 +250,10 @@ public class Resources {
             return false;
         }
 
+        public boolean resolveAttribute(int resid, TypedValue outValue, boolean resolveRefs) {
+            return resolveAttributeInternal(resid, outValue, resolveRefs, 0);
+        }
+
         public Resources getResources() { return Resources.this; }
         public void rebase() {}
         public Drawable getDrawable(int id) { return Resources.this.getDrawable(id, this); }
@@ -129,12 +274,19 @@ public class Resources {
 
     public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings,
                      Map<Integer, Integer> ints, Map<Integer, String> names, Map<Integer, Integer> types) {
-        this(assets, metrics, strings, ints, names, types, null, null);
+        this(assets, metrics, strings, ints, names, types, null, null, null);
     }
 
     public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings,
                      Map<Integer, Integer> ints, Map<Integer, String> names, Map<Integer, Integer> types,
                      Map<Integer, String[]> stringArrays, Map<Integer, int[]> intArrays) {
+        this(assets, metrics, strings, ints, names, types, stringArrays, intArrays, null);
+    }
+
+    public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings,
+                     Map<Integer, Integer> ints, Map<Integer, String> names, Map<Integer, Integer> types,
+                     Map<Integer, String[]> stringArrays, Map<Integer, int[]> intArrays,
+                     Map<Integer, com.afw.AfwAxml.StyleBag> styles) {
         mAssets = assets;
         mMetrics = (metrics != null) ? metrics : new DisplayMetrics();
         mStrings = (strings != null) ? strings : new HashMap<>();
@@ -143,6 +295,7 @@ public class Resources {
         mTypes = (types != null) ? types : new HashMap<>();
         mStringArrays = (stringArrays != null) ? stringArrays : new HashMap<>();
         mIntArrays = (intArrays != null) ? intArrays : new HashMap<>();
+        mStyles = (styles != null) ? styles : new HashMap<>();
         mConfig.setToDefaults();
         mConfig.orientation = Configuration.ORIENTATION_PORTRAIT;
         mConfig.densityDpi = 160;
@@ -376,6 +529,10 @@ public class Resources {
     }
 
     public int getColor(int id) {
+        return getColor(id, null);
+    }
+
+    public int getColor(int id, Theme theme) {
         Integer v = mInts.get(id);
         if (v != null) return v;
         if ((id >>> 16) == 0x0106) {
@@ -399,10 +556,11 @@ public class Resources {
                         int col = 0;
                         if (ca.valueType >= 0x1c && ca.valueType <= 0x1f) col = ca.valueData;
                         else if (ca.valueType == com.afw.AfwAxml.TYPE_REFERENCE && ca.valueData != 0 && ca.valueData != id) {
-                            col = getColor(ca.valueData);
+                            col = getColor(ca.valueData, theme);
                         } else if (ca.valueType == TypedValue.TYPE_ATTRIBUTE && ca.valueData != 0) {
                             TypedValue tv = new TypedValue();
-                            if (newTheme().resolveAttribute(ca.valueData, tv, true) && tv.type >= 0x1c && tv.type <= 0x1f) {
+                            Theme t = (theme != null) ? theme : newTheme();
+                            if (t.resolveAttribute(ca.valueData, tv, true) && tv.type >= 0x1c && tv.type <= 0x1f) {
                                 col = tv.data;
                             }
                         }
@@ -418,21 +576,21 @@ public class Resources {
         return 0xFFE0E0E0;
     }
 
-    public int getColor(int id, Theme theme) {
-        return getColor(id);
-    }
-
     public ColorStateList getColorStateList(int id) {
-        return ColorStateList.valueOf(getColor(id));
+        return getColorStateList(id, null);
     }
 
     public ColorStateList getColorStateList(int id, Theme theme) {
-        return ColorStateList.valueOf(getColor(id));
+        return ColorStateList.valueOf(getColor(id, theme));
     }
 
     private final Map<Integer, android.graphics.Bitmap> mBitmapCache = new HashMap<>();
 
     public Drawable getDrawable(int id) {
+        return getDrawable(id, null);
+    }
+
+    public Drawable getDrawable(int id, Theme theme) {
         if (id == 0) return null;
         String entryName = mNames.get(id);
         String path = mStrings.get(id);
@@ -469,7 +627,7 @@ public class Resources {
                                 Drawable layerD = null;
                                 com.afw.AfwAxml.Attr da = ch.attr("drawable");
                                 if (da != null && da.valueType == com.afw.AfwAxml.TYPE_REFERENCE && da.valueData != 0) {
-                                    layerD = getDrawable(da.valueData);
+                                    layerD = getDrawable(da.valueData, theme);
                                 }
                                 if (layerD == null) layerD = new android.graphics.drawable.GradientDrawable();
                                 int idx = ld.addLayer(layerD);
@@ -486,11 +644,12 @@ public class Resources {
                                     com.afw.AfwAxml.Attr ca = ch.attr("color");
                                     if (ca != null) {
                                         int c;
-                                        if (ca.valueType == com.afw.AfwAxml.TYPE_REFERENCE) {
-                                            c = getColor(ca.valueData);
-                                        } else if (ca.valueType == TypedValue.TYPE_ATTRIBUTE) {
+                                        if (ca.valueType == com.afw.AfwAxml.TYPE_REFERENCE && ca.valueData != 0) {
+                                            c = getColor(ca.valueData, theme);
+                                        } else if (ca.valueType == TypedValue.TYPE_ATTRIBUTE && ca.valueData != 0) {
                                             TypedValue tv = new TypedValue();
-                                            c = (newTheme().resolveAttribute(ca.valueData, tv, true)
+                                            Theme t = (theme != null) ? theme : newTheme();
+                                            c = (t.resolveAttribute(ca.valueData, tv, true)
                                                 && tv.type >= 0x1c && tv.type <= 0x1f) ? tv.data : 0xFF6200EE;
                                         } else {
                                             c = ca.valueData;
@@ -517,16 +676,12 @@ public class Resources {
         return new ColorDrawable(0x00000000);
     }
 
-    public Drawable getDrawable(int id, Theme theme) {
-        return getDrawable(id);
-    }
-
     public Drawable getDrawableForDensity(int id, int density) {
-        return getDrawable(id);
+        return getDrawable(id, null);
     }
 
     public Drawable getDrawableForDensity(int id, int density, Theme theme) {
-        return getDrawable(id);
+        return getDrawable(id, theme);
     }
 
     public int getInteger(int id) {

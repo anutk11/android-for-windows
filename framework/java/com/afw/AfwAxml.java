@@ -92,10 +92,27 @@ public final class AfwAxml {
         }
     }
 
+    public static final class StyleBag {
+        public final int parent;
+        public final int[] attrIds;
+        public final int[] types;
+        public final int[] data;
+        public final String[] strings;
+
+        public StyleBag(int parent, int[] attrIds, int[] types, int[] data, String[] strings) {
+            this.parent = parent;
+            this.attrIds = attrIds;
+            this.types = types;
+            this.data = data;
+            this.strings = strings;
+        }
+    }
+
     public static final class ManifestInfo {
         public String packageName = "com.afw.app";
         public String appLabel = "Android App";
         public int appLabelResId = 0;
+        public int appThemeResId = 0;
         public String applicationClass = null;
         public String mainActivity = null;
         public int versionCode = 1;
@@ -103,6 +120,7 @@ public final class AfwAxml {
         public final List<ServiceEntry> services = new ArrayList<>();
         public final List<ProviderEntry> providers = new ArrayList<>();
         public final Map<String, Object> appMetaData = new HashMap<>();
+        public final Map<String, Integer> activityThemes = new HashMap<>();
     }
 
     private static int u16(byte[] b, int off) {
@@ -254,22 +272,90 @@ public final class AfwAxml {
                                              Map<Integer, Integer> typesOut,
                                              Map<Integer, String[]> stringArraysOut,
                                              Map<Integer, int[]> intArraysOut) {
+        parseResourcesArscAll(data, stringsOut, intsOut, namesOut, typesOut, stringArraysOut, intArraysOut, null);
+    }
+
+    public static void parseResourcesArscAll(byte[] data, Map<Integer, String> stringsOut,
+                                             Map<Integer, Integer> intsOut, Map<Integer, String> namesOut,
+                                             Map<Integer, Integer> typesOut,
+                                             Map<Integer, String[]> stringArraysOut,
+                                             Map<Integer, int[]> intArraysOut,
+                                             Map<Integer, StyleBag> stylesOut) {
         if (data == null) return;
         List<byte[]> single = new ArrayList<>(1);
         single.add(data);
-        parseResourcesArscAll(single, stringsOut, intsOut, namesOut, typesOut, stringArraysOut, intArraysOut);
+        parseResourcesArscAll(single, stringsOut, intsOut, namesOut, typesOut,
+            stringArraysOut, intArraysOut, stylesOut);
     }
 
-    /** Parse one or more resources.arsc tables (base + split APKs) before resolving cross-APK refs and arrays. */
     public static void parseResourcesArscAll(List<byte[]> arscList, Map<Integer, String> stringsOut,
                                              Map<Integer, Integer> intsOut, Map<Integer, String> namesOut,
                                              Map<Integer, Integer> typesOut,
                                              Map<Integer, String[]> stringArraysOut,
                                              Map<Integer, int[]> intArraysOut) {
+        parseResourcesArscAll(arscList, stringsOut, intsOut, namesOut, typesOut,
+            stringArraysOut, intArraysOut, null);
+    }
+
+    /** Score a RES_TABLE_TYPE_TYPE ResTable_config for style selection (higher wins; <0 = incompatible). */
+    private static int scoreStyleConfig(byte[] data, int cfgOff, int hdrEnd) {
+        if (cfgOff + 4 > hdrEnd) return 1000;
+        int cfgSize = u32(data, cfgOff);
+        if (cfgSize < 4 || (long) cfgOff + (long) cfgSize > (long) hdrEnd) return 1000;
+        int sdk = 0;
+        if (cfgSize >= 28 && cfgOff + 26 <= hdrEnd) {
+            sdk = u16(data, cfgOff + 24);
+            if (sdk > 34) return -1;
+        }
+        int uiMode = 0;
+        if (cfgSize >= 32 && cfgOff + 30 <= hdrEnd) {
+            uiMode = data[cfgOff + 29] & 0xFF;
+            int uiType = uiMode & 0x0F;
+            // Reject watch(6), television(4), car(3), appliance(5), vrheadset(7), desk(2)
+            if (uiType != 0 && uiType != 1) return -1;
+        }
+        if (cfgSize >= 32 && cfgOff + 32 <= hdrEnd) {
+            int screenLayout = data[cfgOff + 28] & 0xFF;
+            int layoutDir = screenLayout & 0xC0;
+            if (layoutDir == 0x80) return -1; // LAYOUTDIR_RTL
+            int screenSize = screenLayout & 0x0F;
+            if (screenSize > 2) return -1; // SCREENSIZE_LARGE(3) / XLARGE(4)
+            int swDp = u16(data, cfgOff + 30);
+            if (swDp > 420) return -1;
+        }
+        if (cfgSize >= 36 && cfgOff + 36 <= hdrEnd) {
+            int wDp = u16(data, cfgOff + 32);
+            int hDp = u16(data, cfgOff + 34);
+            if (wDp > 420 || hDp > 740) return -1;
+        }
+        int night = uiMode & 0x30;
+        if (night == 0x20) return 0; // UI_MODE_NIGHT_YES: only fallback if no light/default config exists
+        if (cfgSize >= 12 && cfgOff + 10 <= hdrEnd) {
+            int l0 = data[cfgOff + 8] & 0xFF;
+            int l1 = data[cfgOff + 9] & 0xFF;
+            if (l0 != 0 && !(l0 == 'e' && l1 == 'n')) return -1;
+        }
+        int orient = 0;
+        if (cfgSize >= 16 && cfgOff + 13 <= hdrEnd) {
+            orient = data[cfgOff + 12] & 0xFF;
+        }
+        if (orient == 2) return 1; // landscape lower priority than default/portrait
+        return 1000 + sdk;
+    }
+
+    /** Parse one or more resources.arsc tables (base + split APKs) before resolving cross-APK refs, arrays, and styles. */
+    public static void parseResourcesArscAll(List<byte[]> arscList, Map<Integer, String> stringsOut,
+                                             Map<Integer, Integer> intsOut, Map<Integer, String> namesOut,
+                                             Map<Integer, Integer> typesOut,
+                                             Map<Integer, String[]> stringArraysOut,
+                                             Map<Integer, int[]> intArraysOut,
+                                             Map<Integer, StyleBag> stylesOut) {
         if (arscList == null || arscList.isEmpty()) return;
         Map<Integer, Integer> refs = new HashMap<>();
         Map<Integer, RawArrayBag> rawArrays = (stringArraysOut != null || intArraysOut != null)
             ? new HashMap<Integer, RawArrayBag>() : null;
+        Map<Integer, Integer> styleScores = (stylesOut != null) ? new HashMap<Integer, Integer>() : null;
+        Map<Integer, Integer> styleAliases = (stylesOut != null) ? new HashMap<Integer, Integer>() : null;
 
         for (byte[] data : arscList) {
             if (data == null || data.length < 12) continue;
@@ -312,8 +398,11 @@ public final class AfwAxml {
                             int typeFlags = data[sub + 9] & 0xFF;
                             boolean isSparse = (typeFlags & 1) != 0;
                             boolean isOffset16 = (typeFlags & 2) != 0;
-                            boolean isArrayType = (typeId >= 1 && typeId <= typeStrings.length
-                                && "array".equals(typeStrings[typeId - 1]));
+                            String typeName = (typeId >= 1 && typeId <= typeStrings.length)
+                                ? typeStrings[typeId - 1] : null;
+                            boolean isArrayType = "array".equals(typeName);
+                            boolean isStyleType = "style".equals(typeName);
+                            int styleScore = isStyleType ? scoreStyleConfig(data, sub + 20, sub + sh) : -1;
                             int entryCount = u32(data, sub + 12);
                             int entriesStart = u32(data, sub + 16);
                             if (entryCount < 0 || entriesStart < sh || entriesStart > ss) {
@@ -377,6 +466,35 @@ public final class AfwAxml {
                                             }
                                             rawArrays.put(resId, bag);
                                         }
+                                    } else if ((eFlags & 1) != 0 && isStyleType && stylesOut != null
+                                            && styleScore >= 0
+                                            && eSize >= 16 && (long) ep + 16L <= (long) subEnd) {
+                                        Integer prev = styleScores.get(resId);
+                                        if (prev == null || styleScore > prev.intValue()) {
+                                            int parent = u32(data, ep + 8);
+                                            int mCount = u32(data, ep + 12);
+                                            if (mCount >= 0 && mCount <= 4096
+                                                    && (long) ep + (long) eSize + (long) mCount * 12L <= (long) subEnd) {
+                                                int[] attrIds = new int[mCount];
+                                                int[] mTypes = new int[mCount];
+                                                int[] mData = new int[mCount];
+                                                String[] mStrs = new String[mCount];
+                                                for (int j = 0; j < mCount; j++) {
+                                                    int mp = ep + eSize + j * 12;
+                                                    attrIds[j] = u32(data, mp);
+                                                    int it = data[mp + 7] & 0xFF;
+                                                    int id = u32(data, mp + 8);
+                                                    mTypes[j] = it;
+                                                    mData[j] = id;
+                                                    if (it == TYPE_STRING && id >= 0 && id < globalStrings.length) {
+                                                        mStrs[j] = globalStrings[id];
+                                                    }
+                                                }
+                                                stylesOut.put(resId, new StyleBag(parent, attrIds, mTypes, mData, mStrs));
+                                                styleScores.put(resId, Integer.valueOf(styleScore));
+                                                styleAliases.remove(resId);
+                                            }
+                                        }
                                     }
                                 }
                                 if (namesOut != null && keyIdx >= 0 && keyIdx < keyStrings.length) {
@@ -386,6 +504,14 @@ public final class AfwAxml {
                                     if (stringsOut != null) stringsOut.putIfAbsent(resId, globalStrings[valData]);
                                     if (typesOut != null) typesOut.putIfAbsent(resId, valType);
                                 } else if (valType == TYPE_REFERENCE && valData != 0) {
+                                    if (isStyleType && styleAliases != null && styleScore >= 0) {
+                                        Integer prev = styleScores.get(resId);
+                                        if (prev == null || styleScore > prev.intValue()) {
+                                            styleAliases.put(resId, Integer.valueOf(valData));
+                                            styleScores.put(resId, Integer.valueOf(styleScore));
+                                            stylesOut.remove(resId);
+                                        }
+                                    }
                                     refs.putIfAbsent(resId, valData);
                                 } else if (valType == TYPE_FLOAT || valType == TYPE_DIMENSION || valType == 0x06
                                         || (valType >= 0x10 && valType <= 0x1f)) {
@@ -483,6 +609,23 @@ public final class AfwAxml {
                 }
                 if (intArraysOut != null && !intArraysOut.containsKey(resId) && intArraysOut.containsKey(target)) {
                     intArraysOut.put(resId, intArraysOut.get(target));
+                }
+            }
+        }
+
+        // Propagate @style/alias -> @style/target references (using config-scored aliases).
+        if (stylesOut != null && !stylesOut.isEmpty() && styleAliases != null && !styleAliases.isEmpty()) {
+            for (Map.Entry<Integer, Integer> e : styleAliases.entrySet()) {
+                int resId = e.getKey();
+                if (stylesOut.containsKey(resId)) continue;
+                int target = e.getValue();
+                for (int depth = 0; depth < 8 && styleAliases.containsKey(target); depth++) {
+                    int next = styleAliases.get(target);
+                    if (next == target || next == resId) break;
+                    target = next;
+                }
+                if (stylesOut.containsKey(target)) {
+                    stylesOut.put(resId, stylesOut.get(target));
                 }
             }
         }
@@ -614,6 +757,10 @@ public final class AfwAxml {
             if (appCls != null && !appCls.isEmpty()) {
                 info.applicationClass = resolveClassName(info.packageName, appCls);
             }
+            Attr appTheme = child.attr("theme");
+            if (appTheme != null && appTheme.valueType == TYPE_REFERENCE && appTheme.valueData != 0) {
+                info.appThemeResId = appTheme.valueData;
+            }
             parseMetaData(child, resStrings, resInts, resTypes, info.appMetaData);
             for (Node comp : child.children) {
                 if ("provider".equals(comp.tag)) {
@@ -652,6 +799,12 @@ public final class AfwAxml {
                 String name = comp.attrString("activity-alias".equals(comp.tag) ? "targetActivity" : "name");
                 String full = resolveClassName(info.packageName, name);
                 if (firstActivity == null && full != null) firstActivity = full;
+                if (full != null) {
+                    Attr actTheme = comp.attr("theme");
+                    if (actTheme != null && actTheme.valueType == TYPE_REFERENCE && actTheme.valueData != 0) {
+                        info.activityThemes.put(full, Integer.valueOf(actTheme.valueData));
+                    }
+                }
                 boolean hasMain = false, hasLauncher = false;
                 for (Node f : comp.children) {
                     if (!"intent-filter".equals(f.tag)) continue;

@@ -38,8 +38,20 @@ public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callba
     }
 
     public Dialog(Context context, int themeResId) {
-        mContext = context;
-        mWindow = new Window(context);
+        if (context != null) {
+            int resolved = themeResId;
+            if (resolved == 0) {
+                android.util.TypedValue outValue = new android.util.TypedValue();
+                if (context.getTheme() != null
+                        && context.getTheme().resolveAttribute(0x01010308, outValue, true)) { // android.R.attr.dialogTheme
+                    resolved = outValue.resourceId;
+                }
+            }
+            mContext = (resolved != 0) ? new android.view.ContextThemeWrapper(context, resolved) : context;
+        } else {
+            mContext = null;
+        }
+        mWindow = new Window(mContext);
         mWindow.setCallback(this);
         if (context instanceof Activity) {
             mOwnerActivity = (Activity) context;

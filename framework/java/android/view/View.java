@@ -204,8 +204,12 @@ public class View implements Drawable.Callback {
     public Handler getHandler() { return new Handler(Looper.getMainLooper()); }
     public IBinder getWindowToken() { return null; }
     public IBinder getApplicationWindowToken() { return null; }
+    public WindowId getWindowId() { return null; }
     public int getWindowVisibility() { return mVisibility; }
     public boolean isAttachedToWindow() { return mParent != null; }
+    private boolean mHasWindowFocus = true;
+    public boolean hasWindowFocus() { return mHasWindowFocus; }
+    public boolean isHardwareAccelerated() { return false; }
     public boolean isLaidOut() { return mLaidOut; }
     public boolean isLayoutRequested() { return mLayoutRequested; }
     public boolean isShown() { return mVisibility == VISIBLE; }
@@ -350,10 +354,10 @@ public class View implements Drawable.Callback {
     public void setRotationX(float rx) { mRotationX = rx; }
     public float getRotationY() { return mRotationY; }
     public void setRotationY(float ry) { mRotationY = ry; }
-    public float getPivotX() { return mPivotX; }
-    public void setPivotX(float pivotX) { mPivotX = pivotX; }
-    public float getPivotY() { return mPivotY; }
-    public void setPivotY(float pivotY) { mPivotY = pivotY; }
+    public float getPivotX() { return mPivotExplicitlySet ? mPivotX : getWidth() * 0.5f; }
+    public void setPivotX(float pivotX) { mPivotX = pivotX; mPivotExplicitlySet = true; }
+    public float getPivotY() { return mPivotExplicitlySet ? mPivotY : getHeight() * 0.5f; }
+    public void setPivotY(float pivotY) { mPivotY = pivotY; mPivotExplicitlySet = true; }
     public float getX() { return mLeft + mTranslationX; }
     public void setX(float x) { setTranslationX(x - mLeft); }
     public float getY() { return mTop + mTranslationY; }
@@ -413,8 +417,18 @@ public class View implements Drawable.Callback {
     public boolean getFitsSystemWindows() { return false; }
     public void requestApplyInsets() {}
     public void clearAnimation() {}
-    public void setClipBounds(Rect clipBounds) {}
-    public Rect getClipBounds() { return null; }
+    private Rect mClipBounds;
+    public void setClipBounds(Rect clipBounds) {
+        mClipBounds = (clipBounds != null) ? new Rect(clipBounds) : null;
+    }
+    public Rect getClipBounds() {
+        return (mClipBounds != null) ? new Rect(mClipBounds) : null;
+    }
+    public boolean getClipBounds(Rect outRect) {
+        if (mClipBounds == null) return false;
+        if (outRect != null) outRect.set(mClipBounds);
+        return true;
+    }
 
     public interface OnApplyWindowInsetsListener {
         WindowInsets onApplyWindowInsets(View v, WindowInsets insets);
@@ -631,7 +645,10 @@ public class View implements Drawable.Callback {
         onOverScrolled(newX, newY, clampedX, clampedY);
         return clampedX || clampedY;
     }
-    public void dispatchWindowFocusChanged(boolean hasFocus) { onWindowFocusChanged(hasFocus); }
+    public void dispatchWindowFocusChanged(boolean hasFocus) {
+        mHasWindowFocus = hasFocus;
+        onWindowFocusChanged(hasFocus);
+    }
     public void onWindowFocusChanged(boolean hasWindowFocus) {}
     public void dispatchWindowVisibilityChanged(int visibility) { onWindowVisibilityChanged(visibility); }
     protected void onWindowVisibilityChanged(int visibility) {}
@@ -709,7 +726,56 @@ public class View implements Drawable.Callback {
     public final int getMeasuredState() {
         return (mMeasuredWidth & MEASURED_STATE_MASK) | ((mMeasuredHeight >> 16) & (MEASURED_STATE_MASK >> 16));
     }
-    public android.graphics.Matrix getMatrix() { return new android.graphics.Matrix(); }
+    public android.graphics.Matrix getMatrix() {
+        android.graphics.Matrix m = new android.graphics.Matrix();
+        float px = getPivotX();
+        float py = getPivotY();
+        if (mScaleX != 1f || mScaleY != 1f) m.postScale(mScaleX, mScaleY, px, py);
+        if (mRotation != 0f) m.postRotate(mRotation, px, py);
+        if (mTranslationX != 0f || mTranslationY != 0f) m.postTranslate(mTranslationX, mTranslationY);
+        return m;
+    }
+    public void transformMatrixToGlobal(android.graphics.Matrix matrix) {
+        if (matrix == null) return;
+        if (mParent != null) {
+            mParent.transformMatrixToGlobal(matrix);
+            matrix.preTranslate(-mParent.mScrollX, -mParent.mScrollY);
+        }
+        matrix.preTranslate(mLeft, mTop);
+        android.graphics.Matrix own = getMatrix();
+        if (!own.isIdentity()) matrix.preConcat(own);
+    }
+    public void transformMatrixToLocal(android.graphics.Matrix matrix) {
+        if (matrix == null) return;
+        if (mParent != null) {
+            mParent.transformMatrixToLocal(matrix);
+            matrix.postTranslate(mParent.mScrollX, mParent.mScrollY);
+        }
+        matrix.postTranslate(-mLeft, -mTop);
+        android.graphics.Matrix own = getMatrix();
+        if (!own.isIdentity()) {
+            android.graphics.Matrix inv = new android.graphics.Matrix();
+            if (own.invert(inv)) matrix.postConcat(inv);
+        }
+    }
+    private float mCameraDistance = 1280f;
+    public float getCameraDistance() { return mCameraDistance; }
+    public void setCameraDistance(float distance) { mCameraDistance = Math.abs(distance); }
+    private boolean mPivotExplicitlySet = false;
+    public boolean isPivotSet() { return mPivotExplicitlySet; }
+    public void resetPivot() { mPivotExplicitlySet = false; mPivotX = getWidth() * 0.5f; mPivotY = getHeight() * 0.5f; }
+    private boolean mFocusedByDefault = false;
+    public boolean isFocusedByDefault() { return mFocusedByDefault; }
+    public void setFocusedByDefault(boolean isFocusedByDefault) { mFocusedByDefault = isFocusedByDefault; }
+    private boolean mRevealOnFocusHint = true;
+    public boolean getRevealOnFocusHint() { return mRevealOnFocusHint; }
+    public void setRevealOnFocusHint(boolean revealOnFocus) { mRevealOnFocusHint = revealOnFocus; }
+    private boolean mAutoHandwritingEnabled = true;
+    public boolean isAutoHandwritingEnabled() { return mAutoHandwritingEnabled; }
+    public void setAutoHandwritingEnabled(boolean enabled) { mAutoHandwritingEnabled = enabled; }
+    public void setAllowedHandwritingDelegatePackage(String allowedPackageName) {}
+    public void setAllowedHandwritingDelegatorPackage(String allowedPackageName) {}
+    public long getUniqueDrawingId() { return System.identityHashCode(this) & 0xFFFFFFFFL; }
     public boolean isPaddingRelative() { return false; }
     public final int getLeft() { return mLeft; }
     public final int getTop() { return mTop; }
@@ -722,22 +788,37 @@ public class View implements Drawable.Callback {
     public void setLeftTopRightBottom(int left, int top, int right, int bottom) {
         mLeft = left; mTop = top; mRight = right; mBottom = bottom;
     }
+    public void getHitRect(Rect outRect) {
+        if (outRect != null) outRect.set(mLeft, mTop, mRight, mBottom);
+    }
     public void getDrawingRect(Rect outRect) {
         if (outRect != null) outRect.set(mScrollX, mScrollY, mScrollX + getWidth(), mScrollY + getHeight());
     }
-    public boolean getGlobalVisibleRect(Rect r) {
-        if (r != null) r.set(mLeft, mTop, mRight, mBottom);
-        return mVisibility == VISIBLE;
+    public boolean getGlobalVisibleRect(Rect r, android.graphics.Point globalOffset) {
+        int[] loc = new int[2];
+        getLocationOnScreen(loc);
+        if (globalOffset != null) globalOffset.set(loc[0], loc[1]);
+        if (r != null) r.set(loc[0], loc[1], loc[0] + getWidth(), loc[1] + getHeight());
+        return mVisibility == VISIBLE && getWidth() > 0 && getHeight() > 0;
+    }
+    public final boolean getGlobalVisibleRect(Rect r) {
+        return getGlobalVisibleRect(r, null);
     }
     public boolean getLocalVisibleRect(Rect r) {
         if (r != null) r.set(0, 0, getWidth(), getHeight());
         return mVisibility == VISIBLE;
     }
+    public boolean requestRectangleOnScreen(Rect rectangle) {
+        return requestRectangleOnScreen(rectangle, false);
+    }
+    public boolean requestRectangleOnScreen(Rect rectangle, boolean immediate) {
+        return false;
+    }
     public void getLocationOnScreen(int[] outLocation) {
         if (outLocation != null && outLocation.length >= 2) {
             int x = mLeft, y = mTop;
             ViewGroup p = mParent;
-            while (p != null) { x += p.mLeft; y += p.mTop; p = p.mParent; }
+            while (p != null) { x += p.mLeft - p.mScrollX; y += p.mTop - p.mScrollY; p = p.mParent; }
             outLocation[0] = x; outLocation[1] = y;
         }
     }

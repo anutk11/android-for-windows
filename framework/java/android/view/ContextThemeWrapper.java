@@ -96,6 +96,13 @@ public class ContextThemeWrapper extends ContextWrapper {
         if (first) {
             Resources res = getResources();
             mTheme = (res != null ? res : Resources.getSystem()).newTheme();
+            Context base = getBaseContext();
+            if (base != null && !(base instanceof android.app.Application && mThemeResource != 0)) {
+                Resources.Theme baseTheme = base.getTheme();
+                if (baseTheme != null) {
+                    mTheme.setTo(baseTheme);
+                }
+            }
         }
         onApplyThemeResource(mTheme, mThemeResource, first);
     }

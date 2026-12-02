@@ -49,13 +49,21 @@ public class Activity extends ContextThemeWrapper
     public final void attachAfw(Application app, Intent intent) {
         mApplication = app;
         mIntent = intent;
-        com.afw.AfwAxml.ManifestInfo mi = com.afw.AfwLauncher.getManifest();
-        if (mi != null && mi.appLabel != null && !mi.appLabel.isEmpty()) {
-            mTitle = mi.appLabel;
-        }
+        attachBaseContext(app);
         mWindow = new Window(this);
         mWindow.setCallback(this);
-        attachBaseContext(app);
+        com.afw.AfwAxml.ManifestInfo mi = com.afw.AfwLauncher.getManifest();
+        if (mi != null) {
+            if (mi.appLabel != null && !mi.appLabel.isEmpty()) {
+                mTitle = mi.appLabel;
+            }
+            Integer actTheme = mi.activityThemes.get(getClass().getName());
+            int themeId = (actTheme != null && actTheme.intValue() != 0)
+                ? actTheme.intValue() : mi.appThemeResId;
+            if (themeId != 0) {
+                setTheme(themeId);
+            }
+        }
     }
 
     public final Application getApplication() { return mApplication; }

@@ -7,11 +7,15 @@ import java.util.Deque;
 
 /** Software ARGB_8888 Canvas rasterizer writing directly to Bitmap's int[] pixel buffer. */
 public class Canvas {
+    public static final int ALL_SAVE_FLAG = 0x1F;
+
     private static final class State {
-        float tx, ty;
-        int cl, ct, cr, cb;
-        State(float tx, float ty, int cl, int ct, int cr, int cb) {
-            this.tx = tx; this.ty = ty;
+        final float m00, m01, m02, m10, m11, m12;
+        final int cl, ct, cr, cb;
+        State(float m00, float m01, float m02, float m10, float m11, float m12,
+              int cl, int ct, int cr, int cb) {
+            this.m00 = m00; this.m01 = m01; this.m02 = m02;
+            this.m10 = m10; this.m11 = m11; this.m12 = m12;
             this.cl = cl; this.ct = ct; this.cr = cr; this.cb = cb;
         }
     }
@@ -19,7 +23,12 @@ public class Canvas {
     private Bitmap mBitmap;
     private int[] mPixels;
     private int mW, mH;
-    private float mTx, mTy;
+    private int mDensity = Bitmap.DENSITY_NONE;
+    // 2D affine current transform matrix:
+    //   x' = m00*x + m01*y + m02
+    //   y' = m10*x + m11*y + m12
+    private float m00 = 1f, m01 = 0f, m02 = 0f;
+    private float m10 = 0f, m11 = 1f, m12 = 0f;
     private int mClipL, mClipT, mClipR, mClipB;
     private final Deque<State> mStack = new ArrayDeque<>();
 
@@ -40,41 +49,202 @@ public class Canvas {
 
     public void resetForFrame(int clearColor) {
         mStack.clear();
-        mTx = 0f; mTy = 0f;
+        m00 = 1f; m01 = 0f; m02 = 0f;
+        m10 = 0f; m11 = 1f; m12 = 0f;
         mClipL = 0; mClipT = 0; mClipR = mW; mClipB = mH;
         if (mPixels != null && clearColor != 0) Arrays.fill(mPixels, clearColor);
     }
 
     public int getWidth() { return mW; }
     public int getHeight() { return mH; }
+    public int getDensity() { return mDensity; }
+    public void setDensity(int density) { mDensity = density; }
+    public boolean isHardwareAccelerated() { return false; }
+    public int getMaximumBitmapWidth() { return 4096; }
+    public int getMaximumBitmapHeight() { return 4096; }
+    public boolean isOpaque() { return false; }
+
+    private boolean isTranslateOnly() {
+        return m00 == 1f && m01 == 0f && m10 == 0f && m11 == 1f;
+    }
+
+    private float mapX(float x, float y) { return m00 * x + m01 * y + m02; }
+    private float mapY(float x, float y) { return m10 * x + m11 * y + m12; }
+
+    private float linearScale() {
+        if (isTranslateOnly()) return 1f;
+        float det = Math.abs(m00 * m11 - m01 * m10);
+        return det > 0f ? (float) Math.sqrt(det) : 1f;
+    }
+
+    public int getSaveCount() {
+        return mStack.size() + 1;
+    }
 
     public int save() {
-        mStack.push(new State(mTx, mTy, mClipL, mClipT, mClipR, mClipB));
-        return mStack.size();
+        int prevCount = mStack.size() + 1;
+        mStack.push(new State(m00, m01, m02, m10, m11, m12, mClipL, mClipT, mClipR, mClipB));
+        return prevCount;
+    }
+
+    public int saveLayer(RectF bounds, Paint paint) {
+        int sc = save();
+        if (bounds != null) clipRect(bounds);
+        return sc;
+    }
+
+    public int saveLayer(RectF bounds, Paint paint, int saveFlags) {
+        return saveLayer(bounds, paint);
+    }
+
+    public int saveLayer(float left, float top, float right, float bottom, Paint paint) {
+        int sc = save();
+        clipRect(left, top, right, bottom);
+        return sc;
+    }
+
+    public int saveLayer(float left, float top, float right, float bottom, Paint paint, int saveFlags) {
+        return saveLayer(left, top, right, bottom, paint);
+    }
+
+    public int saveLayerAlpha(RectF bounds, int alpha) {
+        return saveLayer(bounds, null);
+    }
+
+    public int saveLayerAlpha(RectF bounds, int alpha, int saveFlags) {
+        return saveLayer(bounds, null);
+    }
+
+    public int saveLayerAlpha(float left, float top, float right, float bottom, int alpha) {
+        return saveLayer(left, top, right, bottom, null);
+    }
+
+    public int saveLayerAlpha(float left, float top, float right, float bottom, int alpha, int saveFlags) {
+        return saveLayer(left, top, right, bottom, null);
     }
 
     public void restore() {
         if (!mStack.isEmpty()) {
             State s = mStack.pop();
-            mTx = s.tx; mTy = s.ty;
+            m00 = s.m00; m01 = s.m01; m02 = s.m02;
+            m10 = s.m10; m11 = s.m11; m12 = s.m12;
             mClipL = s.cl; mClipT = s.ct; mClipR = s.cr; mClipB = s.cb;
         }
     }
 
     public void restoreToCount(int saveCount) {
-        while (mStack.size() >= saveCount && !mStack.isEmpty()) restore();
+        if (saveCount < 1) saveCount = 1;
+        while (mStack.size() + 1 > saveCount && !mStack.isEmpty()) restore();
     }
 
     public void translate(float dx, float dy) {
-        mTx += dx;
-        mTy += dy;
+        m02 += m00 * dx + m01 * dy;
+        m12 += m10 * dx + m11 * dy;
+    }
+
+    public void scale(float sx, float sy) {
+        m00 *= sx; m01 *= sy;
+        m10 *= sx; m11 *= sy;
+    }
+
+    public final void scale(float sx, float sy, float px, float py) {
+        if (sx == 1f && sy == 1f) return;
+        translate(px, py);
+        scale(sx, sy);
+        translate(-px, -py);
+    }
+
+    public void rotate(float degrees) {
+        if (degrees == 0f) return;
+        double rad = Math.toRadians(degrees);
+        float c = (float) Math.cos(rad);
+        float s = (float) Math.sin(rad);
+        float n00 = m00 * c + m01 * s;
+        float n01 = -m00 * s + m01 * c;
+        float n10 = m10 * c + m11 * s;
+        float n11 = -m10 * s + m11 * c;
+        m00 = n00; m01 = n01;
+        m10 = n10; m11 = n11;
+    }
+
+    public final void rotate(float degrees, float px, float py) {
+        if (degrees == 0f) return;
+        translate(px, py);
+        rotate(degrees);
+        translate(-px, -py);
+    }
+
+    public void skew(float sx, float sy) {
+        if (sx == 0f && sy == 0f) return;
+        float n00 = m00 + m01 * sy;
+        float n01 = m00 * sx + m01;
+        float n10 = m10 + m11 * sy;
+        float n11 = m10 * sx + m11;
+        m00 = n00; m01 = n01;
+        m10 = n10; m11 = n11;
+    }
+
+    public void concat(Matrix matrix) {
+        if (matrix == null || matrix.isIdentity()) return;
+        float[] v = new float[9];
+        matrix.getValues(v);
+        float n00 = m00 * v[0] + m01 * v[3];
+        float n01 = m00 * v[1] + m01 * v[4];
+        float n02 = m00 * v[2] + m01 * v[5] + m02;
+        float n10 = m10 * v[0] + m11 * v[3];
+        float n11 = m10 * v[1] + m11 * v[4];
+        float n12 = m10 * v[2] + m11 * v[5] + m12;
+        m00 = n00; m01 = n01; m02 = n02;
+        m10 = n10; m11 = n11; m12 = n12;
+    }
+
+    public void setMatrix(Matrix matrix) {
+        if (matrix == null) {
+            m00 = 1f; m01 = 0f; m02 = 0f;
+            m10 = 0f; m11 = 1f; m12 = 0f;
+            return;
+        }
+        float[] v = new float[9];
+        matrix.getValues(v);
+        m00 = v[0]; m01 = v[1]; m02 = v[2];
+        m10 = v[3]; m11 = v[4]; m12 = v[5];
+    }
+
+    public void getMatrix(Matrix ctm) {
+        if (ctm == null) return;
+        ctm.setValues(new float[] { m00, m01, m02, m10, m11, m12, 0f, 0f, 1f });
+    }
+
+    @Deprecated
+    public final Matrix getMatrix() {
+        Matrix m = new Matrix();
+        getMatrix(m);
+        return m;
     }
 
     public boolean clipRect(float l, float t, float r, float b) {
-        int il = Math.round(l + mTx);
-        int it = Math.round(t + mTy);
-        int ir = Math.round(r + mTx);
-        int ib = Math.round(b + mTy);
+        if (!Float.isFinite(l) || !Float.isFinite(t) || !Float.isFinite(r) || !Float.isFinite(b)
+                || l >= r || t >= b) {
+            mClipR = mClipL;
+            mClipB = mClipT;
+            return false;
+        }
+        int il, it, ir, ib;
+        if (isTranslateOnly()) {
+            il = Math.round(l + m02);
+            it = Math.round(t + m12);
+            ir = Math.round(r + m02);
+            ib = Math.round(b + m12);
+        } else {
+            float x0 = mapX(l, t), y0 = mapY(l, t);
+            float x1 = mapX(r, t), y1 = mapY(r, t);
+            float x2 = mapX(r, b), y2 = mapY(r, b);
+            float x3 = mapX(l, b), y3 = mapY(l, b);
+            il = (int) Math.floor(Math.min(Math.min(x0, x1), Math.min(x2, x3)));
+            it = (int) Math.floor(Math.min(Math.min(y0, y1), Math.min(y2, y3)));
+            ir = (int) Math.ceil(Math.max(Math.max(x0, x1), Math.max(x2, x3)));
+            ib = (int) Math.ceil(Math.max(Math.max(y0, y1), Math.max(y2, y3)));
+        }
         mClipL = Math.max(mClipL, il);
         mClipT = Math.max(mClipT, it);
         mClipR = Math.min(mClipR, ir);
@@ -90,11 +260,125 @@ public class Canvas {
         return r != null && clipRect(r.left, r.top, r.right, r.bottom);
     }
 
+    public boolean clipRect(RectF r) {
+        return r != null && clipRect(r.left, r.top, r.right, r.bottom);
+    }
+
+    public boolean clipRect(float l, float t, float r, float b, Region.Op op) {
+        if (op == Region.Op.DIFFERENCE) return clipOutRect(l, t, r, b);
+        return clipRect(l, t, r, b);
+    }
+
+    public boolean clipRect(Rect r, Region.Op op) {
+        return r != null && clipRect(r.left, r.top, r.right, r.bottom, op);
+    }
+
+    public boolean clipRect(RectF r, Region.Op op) {
+        return r != null && clipRect(r.left, r.top, r.right, r.bottom, op);
+    }
+
+    public boolean clipOutRect(float l, float t, float r, float b) {
+        return mClipL < mClipR && mClipT < mClipB;
+    }
+
+    public boolean clipOutRect(int l, int t, int r, int b) {
+        return clipOutRect((float) l, (float) t, (float) r, (float) b);
+    }
+
+    public boolean clipOutRect(Rect r) {
+        return r != null && clipOutRect(r.left, r.top, r.right, r.bottom);
+    }
+
+    public boolean clipOutRect(RectF r) {
+        return r != null && clipOutRect(r.left, r.top, r.right, r.bottom);
+    }
+
+    public boolean clipPath(Path path) {
+        if (path == null) return false;
+        RectF b = new RectF();
+        path.computeBounds(b, true);
+        if (b.isEmpty()) {
+            mClipR = mClipL;
+            mClipB = mClipT;
+            return false;
+        }
+        return clipRect(b);
+    }
+
+    public boolean clipPath(Path path, Region.Op op) {
+        if (op == Region.Op.DIFFERENCE) return clipOutPath(path);
+        return clipPath(path);
+    }
+
+    public boolean clipOutPath(Path path) {
+        return mClipL < mClipR && mClipT < mClipB;
+    }
+
+    public boolean quickReject(float l, float t, float r, float b) {
+        if (!Float.isFinite(l) || !Float.isFinite(t) || !Float.isFinite(r) || !Float.isFinite(b)
+                || l >= r || t >= b) {
+            return true;
+        }
+        float x0 = mapX(l, t), y0 = mapY(l, t);
+        float x1 = mapX(r, t), y1 = mapY(r, t);
+        float x2 = mapX(r, b), y2 = mapY(r, b);
+        float x3 = mapX(l, b), y3 = mapY(l, b);
+        float minX = Math.min(Math.min(x0, x1), Math.min(x2, x3));
+        float maxX = Math.max(Math.max(x0, x1), Math.max(x2, x3));
+        float minY = Math.min(Math.min(y0, y1), Math.min(y2, y3));
+        float maxY = Math.max(Math.max(y0, y1), Math.max(y2, y3));
+        return maxX <= mClipL || minX >= mClipR || maxY <= mClipT || minY >= mClipB;
+    }
+
+    public boolean quickReject(RectF rect) {
+        return rect == null || quickReject(rect.left, rect.top, rect.right, rect.bottom);
+    }
+
+    public boolean quickReject(Path path) {
+        if (path == null) return true;
+        RectF b = new RectF();
+        path.computeBounds(b, true);
+        return quickReject(b);
+    }
+
     public boolean getClipBounds(Rect bounds) {
-        int l = Math.round(Math.max(0, mClipL) - mTx);
-        int t = Math.round(Math.max(0, mClipT) - mTy);
-        int r = Math.round(Math.min(mW, mClipR) - mTx);
-        int b = Math.round(Math.min(mH, mClipB) - mTy);
+        int cl = Math.max(0, mClipL);
+        int ct = Math.max(0, mClipT);
+        int cr = Math.min(mW, mClipR);
+        int cb = Math.min(mH, mClipB);
+        if (cl >= cr || ct >= cb) {
+            if (bounds != null) bounds.setEmpty();
+            return false;
+        }
+        int l, t, r, b;
+        if (isTranslateOnly()) {
+            l = Math.round(cl - m02);
+            t = Math.round(ct - m12);
+            r = Math.round(cr - m02);
+            b = Math.round(cb - m12);
+        } else {
+            float det = m00 * m11 - m01 * m10;
+            if (Math.abs(det) < 1e-12f) {
+                if (bounds != null) bounds.setEmpty();
+                return false;
+            }
+            float inv = 1f / det;
+            float[] cx = { cl, cr, cr, cl };
+            float[] cy = { ct, ct, cb, cb };
+            float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY;
+            float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
+            for (int i = 0; i < 4; i++) {
+                float dx = cx[i] - m02, dy = cy[i] - m12;
+                float lx = ( m11 * dx - m01 * dy) * inv;
+                float ly = (-m10 * dx + m00 * dy) * inv;
+                minX = Math.min(minX, lx); maxX = Math.max(maxX, lx);
+                minY = Math.min(minY, ly); maxY = Math.max(maxY, ly);
+            }
+            l = (int) Math.floor(minX);
+            t = (int) Math.floor(minY);
+            r = (int) Math.ceil(maxX);
+            b = (int) Math.ceil(maxY);
+        }
         if (bounds != null) bounds.set(l, t, r, b);
         return l < r && t < b;
     }
@@ -115,6 +399,7 @@ public class Canvas {
         if (mPixels == null) return;
         int x0 = Math.max(0, mClipL), y0 = Math.max(0, mClipT);
         int x1 = Math.min(mW, mClipR), y1 = Math.min(mH, mClipB);
+        if (x0 >= x1 || y0 >= y1) return;
         int a = (color >>> 24) & 0xFF;
         if (a == 0) return;
         for (int y = y0; y < y1; y++) {
@@ -127,6 +412,38 @@ public class Canvas {
         }
     }
 
+    public void drawColor(int color, PorterDuff.Mode mode) {
+        if (mode == PorterDuff.Mode.CLEAR) {
+            if (mPixels == null) return;
+            int x0 = Math.max(0, mClipL), y0 = Math.max(0, mClipT);
+            int x1 = Math.min(mW, mClipR), y1 = Math.min(mH, mClipB);
+            if (x0 >= x1 || y0 >= y1) return;
+            for (int y = y0; y < y1; y++) Arrays.fill(mPixels, y * mW + x0, y * mW + x1, 0);
+            return;
+        }
+        if (mode == PorterDuff.Mode.SRC) {
+            if (mPixels == null) return;
+            int x0 = Math.max(0, mClipL), y0 = Math.max(0, mClipT);
+            int x1 = Math.min(mW, mClipR), y1 = Math.min(mH, mClipB);
+            if (x0 >= x1 || y0 >= y1) return;
+            for (int y = y0; y < y1; y++) Arrays.fill(mPixels, y * mW + x0, y * mW + x1, color);
+            return;
+        }
+        drawColor(color);
+    }
+
+    public void drawARGB(int a, int r, int g, int b) {
+        drawColor(((a & 0xFF) << 24) | ((r & 0xFF) << 16) | ((g & 0xFF) << 8) | (b & 0xFF));
+    }
+
+    public void drawRGB(int r, int g, int b) {
+        drawARGB(255, r, g, b);
+    }
+
+    public void drawPaint(Paint paint) {
+        if (paint != null) drawColor(paint.getColor());
+    }
+
     public void drawRect(Rect r, Paint p) {
         if (r != null) drawRect(r.left, r.top, r.right, r.bottom, p);
     }
@@ -137,9 +454,19 @@ public class Canvas {
 
     public void drawRect(float l, float t, float r, float b, Paint p) {
         if (mPixels == null || p == null) return;
+        if (!isTranslateOnly()) {
+            Path rectPath = new Path();
+            rectPath.moveTo(l, t);
+            rectPath.lineTo(r, t);
+            rectPath.lineTo(r, b);
+            rectPath.lineTo(l, b);
+            rectPath.close();
+            drawPath(rectPath, p);
+            return;
+        }
         int color = p.getColor();
-        int x0 = Math.round(l + mTx), y0 = Math.round(t + mTy);
-        int x1 = Math.round(r + mTx), y1 = Math.round(b + mTy);
+        int x0 = Math.round(l + m02), y0 = Math.round(t + m12);
+        int x1 = Math.round(r + m02), y1 = Math.round(b + m12);
         if (x0 > x1) { int tmp = x0; x0 = x1; x1 = tmp; }
         if (y0 > y1) { int tmp = y0; y0 = y1; y1 = tmp; }
         if (p.getStyle() == Paint.Style.STROKE) {
@@ -174,11 +501,15 @@ public class Canvas {
 
     public void drawRoundRect(float l, float t, float r, float b, float rx, float ry, Paint p) {
         if (mPixels == null || p == null) return;
+        if (!isTranslateOnly()) {
+            drawRect(l, t, r, b, p);
+            return;
+        }
         float rad = Math.max(0f, Math.min(Math.min(rx, ry), Math.min((r - l) * 0.5f, (b - t) * 0.5f)));
         if (rad < 1.5f) { drawRect(l, t, r, b, p); return; }
         int color = p.getColor();
-        int x0 = Math.round(l + mTx), y0 = Math.round(t + mTy);
-        int x1 = Math.round(r + mTx), y1 = Math.round(b + mTy);
+        int x0 = Math.round(l + m02), y0 = Math.round(t + m12);
+        int x1 = Math.round(r + m02), y1 = Math.round(b + m12);
         int ir = Math.round(rad);
         int r2 = ir * ir;
         int cx0 = Math.max(Math.max(0, mClipL), x0);
@@ -212,13 +543,17 @@ public class Canvas {
     public void drawCircle(float cx, float cy, float radius, Paint p) {
         if (mPixels == null || p == null || radius <= 0f) return;
         int color = p.getColor();
-        float fx = cx + mTx, fy = cy + mTy;
-        int x0 = Math.max(Math.max(0, mClipL), (int) Math.floor(fx - radius));
-        int y0 = Math.max(Math.max(0, mClipT), (int) Math.floor(fy - radius));
-        int x1 = Math.min(Math.min(mW, mClipR), (int) Math.ceil(fx + radius) + 1);
-        int y1 = Math.min(Math.min(mH, mClipB), (int) Math.ceil(fy + radius) + 1);
-        float r2 = radius * radius;
-        float ir = Math.max(0f, radius - p.getStrokeWidth());
+        float fx = mapX(cx, cy), fy = mapY(cx, cy);
+        float s = linearScale();
+        float sr = radius * s;
+        if (sr <= 0f) return;
+        int x0 = Math.max(Math.max(0, mClipL), (int) Math.floor(fx - sr));
+        int y0 = Math.max(Math.max(0, mClipT), (int) Math.floor(fy - sr));
+        int x1 = Math.min(Math.min(mW, mClipR), (int) Math.ceil(fx + sr) + 1);
+        int y1 = Math.min(Math.min(mH, mClipB), (int) Math.ceil(fy + sr) + 1);
+        float r2 = sr * sr;
+        float strokeW = Math.max(1f, p.getStrokeWidth() * s);
+        float ir = Math.max(0f, sr - strokeW);
         float ir2 = ir * ir;
         boolean stroke = p.getStyle() == Paint.Style.STROKE;
         for (int y = y0; y < y1; y++) {
@@ -234,17 +569,130 @@ public class Canvas {
         }
     }
 
-    public void drawLine(float x0, float y0, float x1, float y1, Paint p) {
+    public void drawOval(RectF oval, Paint paint) {
+        if (oval != null) drawOval(oval.left, oval.top, oval.right, oval.bottom, paint);
+    }
+
+    public void drawOval(float left, float top, float right, float bottom, Paint paint) {
+        if (mPixels == null || paint == null) return;
+        float rx = Math.abs(right - left) * 0.5f;
+        float ry = Math.abs(bottom - top) * 0.5f;
+        if (rx <= 0f || ry <= 0f) return;
+        float cx = (left + right) * 0.5f;
+        float cy = (top + bottom) * 0.5f;
+        if (Math.abs(rx - ry) < 0.5f) {
+            drawCircle(cx, cy, rx, paint);
+            return;
+        }
+        Path p = new Path();
+        int segs = 32;
+        for (int i = 0; i < segs; i++) {
+            double ang = (2.0 * Math.PI * i) / segs;
+            float px = cx + (float) Math.cos(ang) * rx;
+            float py = cy + (float) Math.sin(ang) * ry;
+            if (i == 0) p.moveTo(px, py); else p.lineTo(px, py);
+        }
+        p.close();
+        drawPath(p, paint);
+    }
+
+    public void drawArc(RectF oval, float startAngle, float sweepAngle, boolean useCenter, Paint paint) {
+        if (oval != null) drawArc(oval.left, oval.top, oval.right, oval.bottom, startAngle, sweepAngle, useCenter, paint);
+    }
+
+    public void drawArc(float left, float top, float right, float bottom,
+                        float startAngle, float sweepAngle, boolean useCenter, Paint paint) {
+        if (mPixels == null || paint == null || sweepAngle == 0f) return;
+        if (Math.abs(sweepAngle) >= 360f) {
+            drawOval(left, top, right, bottom, paint);
+            return;
+        }
+        float rx = Math.abs(right - left) * 0.5f;
+        float ry = Math.abs(bottom - top) * 0.5f;
+        if (rx <= 0f || ry <= 0f) return;
+        float cx = (left + right) * 0.5f;
+        float cy = (top + bottom) * 0.5f;
+        int steps = Math.max(8, (int) Math.ceil(Math.abs(sweepAngle) / 10f));
+        Path p = new Path();
+        if (useCenter) p.moveTo(cx, cy);
+        for (int i = 0; i <= steps; i++) {
+            double ang = Math.toRadians(startAngle + sweepAngle * i / steps);
+            float px = cx + (float) Math.cos(ang) * rx;
+            float py = cy + (float) Math.sin(ang) * ry;
+            if (i == 0 && !useCenter) p.moveTo(px, py); else p.lineTo(px, py);
+        }
+        if (useCenter) p.close();
+        drawPath(p, paint);
+    }
+
+    public void drawPoint(float x, float y, Paint p) {
         if (mPixels == null || p == null) return;
         int color = p.getColor();
-        int sw = Math.max(1, Math.round(p.getStrokeWidth()));
+        int sw = Math.max(1, Math.round(p.getStrokeWidth() * linearScale()));
         int half = sw / 2;
-        float sx = x0 + mTx, sy = y0 + mTy, ex = x1 + mTx, ey = y1 + mTy;
-        float dx = ex - sx, dy = ey - sy;
-        int steps = Math.max(1, (int) Math.ceil(Math.max(Math.abs(dx), Math.abs(dy))));
+        int px = Math.round(mapX(x, y));
+        int py = Math.round(mapY(x, y));
+        if (sw == 1) {
+            plot(px, py, color);
+        } else {
+            for (int oy = -half; oy <= half; oy++)
+                for (int ox = -half; ox <= half; ox++)
+                    plot(px + ox, py + oy, color);
+        }
+    }
+
+    public void drawPoints(float[] pts, int offset, int count, Paint paint) {
+        if (pts == null || paint == null || offset < 0 || count < 2) return;
+        int end = Math.min(pts.length, offset + count);
+        for (int i = offset; i + 1 < end; i += 2) {
+            drawPoint(pts[i], pts[i + 1], paint);
+        }
+    }
+
+    public void drawPoints(float[] pts, Paint paint) {
+        if (pts != null) drawPoints(pts, 0, pts.length, paint);
+    }
+
+    public void drawLine(float x0, float y0, float x1, float y1, Paint p) {
+        if (mPixels == null || p == null) return;
+        int cl = Math.max(0, mClipL), ct = Math.max(0, mClipT);
+        int cr = Math.min(mW, mClipR), cb = Math.min(mH, mClipB);
+        if (cl >= cr || ct >= cb) return;
+        float sx = mapX(x0, y0), sy = mapY(x0, y0);
+        float ex = mapX(x1, y1), ey = mapY(x1, y1);
+        if (!Float.isFinite(sx) || !Float.isFinite(sy) || !Float.isFinite(ex) || !Float.isFinite(ey)) return;
+        int color = p.getColor();
+        int sw = Math.max(1, Math.min(256, Math.round(p.getStrokeWidth() * linearScale())));
+        int half = sw / 2;
+        // Liang-Barsky clip in double precision so huge/offscreen coordinates clip accurately without hang.
+        double minX = cl - half - 1.0, maxX = cr + half + 1.0;
+        double minY = ct - half - 1.0, maxY = cb + half + 1.0;
+        double ddx = (double) ex - (double) sx, ddy = (double) ey - (double) sy;
+        double t0 = 0.0, t1 = 1.0;
+        double[] pp = { -ddx, ddx, -ddy, ddy };
+        double[] qq = { (double) sx - minX, maxX - (double) sx, (double) sy - minY, maxY - (double) sy };
+        for (int k = 0; k < 4; k++) {
+            if (pp[k] == 0.0) {
+                if (qq[k] < 0.0) return;
+            } else {
+                double r = qq[k] / pp[k];
+                if (pp[k] < 0.0) {
+                    if (r > t1) return;
+                    if (r > t0) t0 = r;
+                } else {
+                    if (r < t0) return;
+                    if (r < t1) t1 = r;
+                }
+            }
+        }
+        double csx = (double) sx + t0 * ddx, csy = (double) sy + t0 * ddy;
+        double cex = (double) sx + t1 * ddx, cey = (double) sy + t1 * ddy;
+        double cdx = cex - csx, cdy = cey - csy;
+        int maxSteps = Math.max(mW, mH) * 2 + sw * 4 + 16;
+        int steps = Math.max(1, Math.min(maxSteps, (int) Math.ceil(Math.max(Math.abs(cdx), Math.abs(cdy)))));
         for (int i = 0; i <= steps; i++) {
-            int px = Math.round(sx + dx * i / steps);
-            int py = Math.round(sy + dy * i / steps);
+            int px = (int) Math.round(csx + cdx * i / steps);
+            int py = (int) Math.round(csy + cdy * i / steps);
             if (sw == 1) {
                 plot(px, py, color);
             } else {
@@ -253,6 +701,18 @@ public class Canvas {
                         plot(px + ox, py + oy, color);
             }
         }
+    }
+
+    public void drawLines(float[] pts, int offset, int count, Paint paint) {
+        if (pts == null || paint == null || offset < 0 || count < 4) return;
+        int end = Math.min(pts.length, offset + count);
+        for (int i = offset; i + 3 < end; i += 4) {
+            drawLine(pts[i], pts[i + 1], pts[i + 2], pts[i + 3], paint);
+        }
+    }
+
+    public void drawLines(float[] pts, Paint paint) {
+        if (pts != null) drawLines(pts, 0, pts.length, paint);
     }
 
     public void drawPath(Path path, Paint p) {
@@ -277,8 +737,8 @@ public class Canvas {
                 float[] pt = path.mPts.get(i);
                 if (cmd == Path.CMD_MOVE) {
                     if (has && (cx != sx || cy != sy) && nEdges < maxEdges) {
-                        ex0[nEdges] = cx + mTx; ey0[nEdges] = cy + mTy;
-                        ex1[nEdges] = sx + mTx; ey1[nEdges] = sy + mTy;
+                        ex0[nEdges] = mapX(cx, cy); ey0[nEdges] = mapY(cx, cy);
+                        ex1[nEdges] = mapX(sx, sy); ey1[nEdges] = mapY(sx, sy);
                         minY = Math.min(minY, Math.min(ey0[nEdges], ey1[nEdges]));
                         maxY = Math.max(maxY, Math.max(ey0[nEdges], ey1[nEdges]));
                         nEdges++;
@@ -286,8 +746,8 @@ public class Canvas {
                     cx = sx = pt[0]; cy = sy = pt[1]; has = true;
                 } else if (cmd == Path.CMD_LINE && has) {
                     if ((cx != pt[0] || cy != pt[1]) && nEdges < maxEdges) {
-                        ex0[nEdges] = cx + mTx; ey0[nEdges] = cy + mTy;
-                        ex1[nEdges] = pt[0] + mTx; ey1[nEdges] = pt[1] + mTy;
+                        ex0[nEdges] = mapX(cx, cy); ey0[nEdges] = mapY(cx, cy);
+                        ex1[nEdges] = mapX(pt[0], pt[1]); ey1[nEdges] = mapY(pt[0], pt[1]);
                         minY = Math.min(minY, Math.min(ey0[nEdges], ey1[nEdges]));
                         maxY = Math.max(maxY, Math.max(ey0[nEdges], ey1[nEdges]));
                         nEdges++;
@@ -295,8 +755,8 @@ public class Canvas {
                     cx = pt[0]; cy = pt[1];
                 } else if (cmd == Path.CMD_CLOSE && has) {
                     if ((cx != sx || cy != sy) && nEdges < maxEdges) {
-                        ex0[nEdges] = cx + mTx; ey0[nEdges] = cy + mTy;
-                        ex1[nEdges] = sx + mTx; ey1[nEdges] = sy + mTy;
+                        ex0[nEdges] = mapX(cx, cy); ey0[nEdges] = mapY(cx, cy);
+                        ex1[nEdges] = mapX(sx, sy); ey1[nEdges] = mapY(sx, sy);
                         minY = Math.min(minY, Math.min(ey0[nEdges], ey1[nEdges]));
                         maxY = Math.max(maxY, Math.max(ey0[nEdges], ey1[nEdges]));
                         nEdges++;
@@ -305,8 +765,8 @@ public class Canvas {
                 }
             }
             if (has && (cx != sx || cy != sy) && nEdges < maxEdges) {
-                ex0[nEdges] = cx + mTx; ey0[nEdges] = cy + mTy;
-                ex1[nEdges] = sx + mTx; ey1[nEdges] = sy + mTy;
+                ex0[nEdges] = mapX(cx, cy); ey0[nEdges] = mapY(cx, cy);
+                ex1[nEdges] = mapX(sx, sy); ey1[nEdges] = mapY(sx, sy);
                 minY = Math.min(minY, Math.min(ey0[nEdges], ey1[nEdges]));
                 maxY = Math.max(maxY, Math.max(ey0[nEdges], ey1[nEdges]));
                 nEdges++;
@@ -368,25 +828,48 @@ public class Canvas {
 
     public void drawText(String text, float x, float y, Paint p) {
         if (mPixels == null || text == null || text.isEmpty() || p == null) return;
-        float dx = x + mTx;
-        if (p.getTextAlign() == Paint.Align.CENTER) dx -= p.measureText(text) * 0.5f;
-        else if (p.getTextAlign() == Paint.Align.RIGHT) dx -= p.measureText(text);
+        float dx = mapX(x, y);
+        float dy = mapY(x, y);
+        float sz = Math.max(1f, p.getTextSize() * linearScale());
+        if (p.getTextAlign() == Paint.Align.CENTER) dx -= p.measureText(text) * linearScale() * 0.5f;
+        else if (p.getTextAlign() == Paint.Align.RIGHT) dx -= p.measureText(text) * linearScale();
         boolean bold = p.getTypeface() != null && p.getTypeface().isBold();
         try {
             if (com.afw.AfwHost.drawTextTtf(mPixels, mW, mH, mClipL, mClipT, mClipR, mClipB,
-                                            text, dx, y + mTy, p.getTextSize(), p.getColor(), bold) == 0) {
+                                            text, dx, dy, sz, p.getColor(), bold) == 0) {
                 return;
             }
         } catch (Throwable ignored) {}
         AfwFont.drawText(mPixels, mW, mH, mClipL, mClipT, mClipR, mClipB,
-                         text, dx, y + mTy, p.getTextSize(), p.getColor(), bold);
+                         text, dx, dy, sz, p.getColor(), bold);
+    }
+
+    public void drawText(String text, int start, int end, float x, float y, Paint p) {
+        if (text == null || start < 0 || end > text.length() || start >= end) return;
+        drawText(text.substring(start, end), x, y, p);
+    }
+
+    public void drawText(CharSequence text, int start, int end, float x, float y, Paint p) {
+        if (text == null || start < 0 || end > text.length() || start >= end) return;
+        drawText(text.subSequence(start, end).toString(), x, y, p);
+    }
+
+    public void drawText(char[] text, int index, int count, float x, float y, Paint p) {
+        if (text == null || index < 0 || count <= 0 || index + count > text.length) return;
+        drawText(new String(text, index, count), x, y, p);
     }
 
     public void drawBitmap(Bitmap bmp, float left, float top, Paint p) {
         if (mPixels == null || bmp == null) return;
+        if (!isTranslateOnly()) {
+            Matrix m = new Matrix();
+            m.setTranslate(left, top);
+            drawBitmap(bmp, m, p);
+            return;
+        }
         int[] src = bmp.getPixelsArray();
         int bw = bmp.getWidth(), bh = bmp.getHeight();
-        int ox = Math.round(left + mTx), oy = Math.round(top + mTy);
+        int ox = Math.round(left + m02), oy = Math.round(top + m12);
         for (int y = 0; y < bh; y++) {
             int dy = oy + y;
             if (dy < mClipT || dy >= mClipB || dy < 0 || dy >= mH) continue;
@@ -399,6 +882,40 @@ public class Canvas {
         }
     }
 
+    public void drawBitmap(Bitmap bmp, Matrix matrix, Paint p) {
+        if (mPixels == null || bmp == null) return;
+        int bw = bmp.getWidth(), bh = bmp.getHeight();
+        if (bw <= 0 || bh <= 0) return;
+        save();
+        if (matrix != null) concat(matrix);
+        float x0 = mapX(0, 0), y0 = mapY(0, 0);
+        float x1 = mapX(bw, 0), y1 = mapY(bw, 0);
+        float x2 = mapX(bw, bh), y2 = mapY(bw, bh);
+        float x3 = mapX(0, bh), y3 = mapY(0, bh);
+        int dstL = Math.max(Math.max(0, mClipL), (int) Math.floor(Math.min(Math.min(x0, x1), Math.min(x2, x3))));
+        int dstT = Math.max(Math.max(0, mClipT), (int) Math.floor(Math.min(Math.min(y0, y1), Math.min(y2, y3))));
+        int dstR = Math.min(Math.min(mW, mClipR), (int) Math.ceil(Math.max(Math.max(x0, x1), Math.max(x2, x3))));
+        int dstB = Math.min(Math.min(mH, mClipB), (int) Math.ceil(Math.max(Math.max(y0, y1), Math.max(y2, y3))));
+        float det = m00 * m11 - m01 * m10;
+        if (dstL < dstR && dstT < dstB && Math.abs(det) >= 1e-12f) {
+            float inv = 1f / det;
+            int[] src = bmp.getPixelsArray();
+            for (int y = dstT; y < dstB; y++) {
+                float dy = (y + 0.5f) - m12;
+                int drow = y * mW;
+                for (int x = dstL; x < dstR; x++) {
+                    float dx = (x + 0.5f) - m02;
+                    int sx = (int) Math.floor(( m11 * dx - m01 * dy) * inv);
+                    int sy = (int) Math.floor((-m10 * dx + m00 * dy) * inv);
+                    if (sx >= 0 && sx < bw && sy >= 0 && sy < bh) {
+                        mPixels[drow + x] = AfwFont.blend(mPixels[drow + x], src[sy * bw + sx]);
+                    }
+                }
+            }
+        }
+        restore();
+    }
+
     public void drawBitmap(Bitmap bmp, Rect srcRect, Rect dstRect, Paint p) {
         if (mPixels == null || bmp == null || dstRect == null || dstRect.isEmpty()) return;
         int[] src = bmp.getPixelsArray();
@@ -409,8 +926,46 @@ public class Canvas {
         int sy1 = (srcRect != null) ? Math.min(bh, srcRect.bottom) : bh;
         int sw = sx1 - sx0, sh = sy1 - sy0;
         if (sw <= 0 || sh <= 0) return;
-        int dx0 = Math.round(dstRect.left + mTx), dy0 = Math.round(dstRect.top + mTy);
-        int dw = dstRect.width(), dh = dstRect.height();
+
+        if (m01 != 0f || m10 != 0f || m00 < 0f || m11 < 0f) {
+            float x0 = mapX(dstRect.left, dstRect.top), y0 = mapY(dstRect.left, dstRect.top);
+            float x1 = mapX(dstRect.right, dstRect.top), y1 = mapY(dstRect.right, dstRect.top);
+            float x2 = mapX(dstRect.right, dstRect.bottom), y2 = mapY(dstRect.right, dstRect.bottom);
+            float x3 = mapX(dstRect.left, dstRect.bottom), y3 = mapY(dstRect.left, dstRect.bottom);
+            int dstL = Math.max(Math.max(0, mClipL), (int) Math.floor(Math.min(Math.min(x0, x1), Math.min(x2, x3))));
+            int dstT = Math.max(Math.max(0, mClipT), (int) Math.floor(Math.min(Math.min(y0, y1), Math.min(y2, y3))));
+            int dstR = Math.min(Math.min(mW, mClipR), (int) Math.ceil(Math.max(Math.max(x0, x1), Math.max(x2, x3))));
+            int dstB = Math.min(Math.min(mH, mClipB), (int) Math.ceil(Math.max(Math.max(y0, y1), Math.max(y2, y3))));
+            float det = m00 * m11 - m01 * m10;
+            float dwf = dstRect.width(), dhf = dstRect.height();
+            if (dstL < dstR && dstT < dstB && Math.abs(det) >= 1e-12f && dwf > 0f && dhf > 0f) {
+                float inv = 1f / det;
+                float uScale = sw / dwf, vScale = sh / dhf;
+                for (int y = dstT; y < dstB; y++) {
+                    float dy = (y + 0.5f) - m12;
+                    int drow = y * mW;
+                    for (int x = dstL; x < dstR; x++) {
+                        float dx = (x + 0.5f) - m02;
+                        float lx = ( m11 * dx - m01 * dy) * inv;
+                        float ly = (-m10 * dx + m00 * dy) * inv;
+                        if (lx >= dstRect.left && lx < dstRect.right && ly >= dstRect.top && ly < dstRect.bottom) {
+                            int sx = sx0 + (int) ((lx - dstRect.left) * uScale);
+                            int sy = sy0 + (int) ((ly - dstRect.top) * vScale);
+                            if (sx >= sx0 && sx < sx1 && sy >= sy0 && sy < sy1) {
+                                mPixels[drow + x] = AfwFont.blend(mPixels[drow + x], src[sy * bw + sx]);
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        int dx0 = Math.round(mapX(dstRect.left, dstRect.top));
+        int dy0 = Math.round(mapY(dstRect.left, dstRect.top));
+        int dx1 = Math.round(mapX(dstRect.right, dstRect.bottom));
+        int dy1 = Math.round(mapY(dstRect.right, dstRect.bottom));
+        int dw = dx1 - dx0, dh = dy1 - dy0;
         if (dw <= 0 || dh <= 0) return;
         int yStart = Math.max(0, Math.max(mClipT, 0) - dy0);
         int yEnd = Math.min(dh, Math.min(mClipB, mH) - dy0);
