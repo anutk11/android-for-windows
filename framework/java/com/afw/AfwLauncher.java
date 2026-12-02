@@ -44,6 +44,7 @@ public final class AfwLauncher {
     private static Map<Integer, Integer> sResTypes = new HashMap<>();
     private static final Map<String, String> sArm64Libs = new HashMap<>();
     private static Application sApplication;
+    private static final java.util.List<android.content.ContentProvider> sContentProviders = new java.util.ArrayList<>();
     private static final Deque<Activity> sActivityStack = new ArrayDeque<>();
     private static boolean sRunning = true;
     private static long sTouchDownTime = 0;
@@ -254,6 +255,56 @@ public final class AfwLauncher {
         }
     }
 
+    private static String toUnixAbsPath(String p) {
+        if (p == null || p.isEmpty()) return "/";
+        String norm = p.replace('\\', '/');
+        if (norm.startsWith("/")) return norm;
+        if (norm.length() >= 2 && norm.charAt(1) == ':') {
+            char drv = norm.charAt(0);
+            if ((drv >= 'A' && drv <= 'Z') || (drv >= 'a' && drv <= 'z')) {
+                String rest = norm.substring(2);
+                if (rest.isEmpty()) rest = "/";
+                else if (!rest.startsWith("/")) rest = "/" + rest;
+                return "/__afw_drv__/" + drv + rest;
+            }
+        }
+        return "/" + norm;
+    }
+
+    private static void installContentProviders() {
+        sContentProviders.clear();
+        if (sManifest == null || sManifest.providers.isEmpty() || sApplication == null) return;
+        java.util.List<AfwAxml.ProviderEntry> ordered = new java.util.ArrayList<>();
+        for (AfwAxml.ProviderEntry pe : sManifest.providers) {
+            if (pe.enabled) ordered.add(pe);
+        }
+        if (ordered.isEmpty()) return;
+        // Android initializes providers in descending initOrder (higher first; ties preserve manifest order).
+        java.util.Collections.sort(ordered, new java.util.Comparator<AfwAxml.ProviderEntry>() {
+            @Override public int compare(AfwAxml.ProviderEntry a, AfwAxml.ProviderEntry b) {
+                return Integer.compare(b.initOrder, a.initOrder);
+            }
+        });
+        android.content.pm.PackageManager pm = sApplication.getPackageManager();
+        for (AfwAxml.ProviderEntry pe : ordered) {
+            try {
+                Class<?> cls = Class.forName(pe.name, true, sAppClassLoader);
+                if (!android.content.ContentProvider.class.isAssignableFrom(cls)) continue;
+                java.lang.reflect.Constructor<?> ctor = cls.getDeclaredConstructor();
+                ctor.setAccessible(true);
+                android.content.ContentProvider cp = (android.content.ContentProvider) ctor.newInstance();
+                android.content.pm.ProviderInfo pi = pm.getProviderInfo(
+                    new android.content.ComponentName(sManifest.packageName, pe.name),
+                    android.content.pm.PackageManager.GET_META_DATA);
+                cp.attachInfo(sApplication, pi);
+                sContentProviders.add(cp);
+                System.out.println("[afw] provider ready: " + pe.name);
+            } catch (Throwable t) {
+                System.err.println("[afw] provider init warning (" + pe.name + "): " + t);
+            }
+        }
+    }
+
     public static int launch(String apkPath, String dataDirPath) {
         return launch(apkPath, dataDirPath, null);
     }
@@ -261,6 +312,13 @@ public final class AfwLauncher {
     public static int launch(String apkPath, String dataDirPath, String compatJarPath) {
         java.util.List<ZipFile> splitZips = new java.util.ArrayList<>();
         try {
+            // Ensure sun.nio.fs.UnixFileSystem always sees a Unix-absolute user.dir.
+            String curUserDir = System.getProperty("user.dir");
+            if (curUserDir == null || !curUserDir.startsWith("/")) {
+                String fallback = (curUserDir != null && !curUserDir.isEmpty()) ? curUserDir : dataDirPath;
+                System.setProperty("user.dir", toUnixAbsPath(fallback));
+            }
+
             sApkPath = apkPath;
             sDataDir = new File(dataDirPath);
             if (!sDataDir.exists()) sDataDir.mkdirs();
@@ -302,11 +360,12 @@ public final class AfwLauncher {
             }
 
             byte[] manifestBytes = readZipEntry(sApkZip, "AndroidManifest.xml");
-            sManifest = AfwAxml.parseManifest(manifestBytes, sResStrings);
+            sManifest = AfwAxml.parseManifest(manifestBytes, sResStrings, sResInts, sResTypes);
             System.out.println("[afw] APK package:  " + sManifest.packageName);
             System.out.println("[afw] APK label:    " + sManifest.appLabel);
             System.out.println("[afw] APK activity: " + sManifest.mainActivity);
-            System.out.println("[afw] Native libs:  " + nLibs + " (arm64=" + sArm64Libs.size() + ", dex=" + (1 + nExtraDex) + ")");
+            System.out.println("[afw] Native libs:  " + nLibs + " (arm64=" + sArm64Libs.size() +
+                ", dex=" + (1 + nExtraDex) + ", providers=" + sManifest.providers.size() + ")");
 
             if (sManifest.mainActivity == null) {
                 System.err.println("[afw] FAIL: no launchable Activity found in AndroidManifest.xml");
@@ -345,6 +404,8 @@ public final class AfwLauncher {
                 sApplication = new Application();
             }
             sApplication.initAfw(sManifest.packageName, sDataDir, res, am);
+            sApplication.attachBaseAfw();
+            installContentProviders();
             sApplication.onCreate();
 
             Class<?> actCls = Class.forName(sManifest.mainActivity, true, sAppClassLoader);

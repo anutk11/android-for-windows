@@ -69,14 +69,72 @@ public class Application extends ContextWrapper implements android.content.Compo
         @Override public Display getDefaultDisplay() { return mDisplay; }
     };
     private final Map<String, SharedPreferences> mPrefs = new HashMap<>();
+    private boolean mBaseAttached = false;
 
     public Application() { super(null); }
+
+    public static String getProcessName() {
+        com.afw.AfwAxml.ManifestInfo mi = com.afw.AfwLauncher.getManifest();
+        if (mi != null && mi.packageName != null && !mi.packageName.isEmpty()) {
+            return mi.packageName;
+        }
+        Application app = com.afw.AfwLauncher.getApplication();
+        if (app != null && app.mPackageName != null && !app.mPackageName.isEmpty()) {
+            return app.mPackageName;
+        }
+        return "com.afw.app";
+    }
 
     public void initAfw(String pkg, File dataDir, Resources res, AssetManager am) {
         mPackageName = pkg;
         mDataDir = dataDir;
         mResources = res;
         mAssets = am;
+    }
+
+    /**
+     * Attaches a recursion-safe base Context so Application subclasses that
+     * override attachBaseContext(Context) (e.g. locale managers, MultiDex)
+     * initialize cleanly before ContentProviders and Application.onCreate().
+     */
+    public void attachBaseAfw() {
+        if (mBaseAttached) return;
+        mBaseAttached = true;
+        attachBaseContext(new BaseAppContext());
+    }
+
+    private final class BaseAppContext extends Context {
+        @Override public Context getApplicationContext() { return Application.this; }
+        @Override public String getPackageName() { return Application.this.mPackageName; }
+        @Override public Resources getResources() { return Application.this.mResources; }
+        @Override public AssetManager getAssets() { return Application.this.mAssets; }
+        @Override public PackageManager getPackageManager() { return Application.this.mPm; }
+        @Override public ApplicationInfo getApplicationInfo() {
+            return Application.this.mPm.getApplicationInfo(Application.this.mPackageName, 0);
+        }
+        @Override public android.content.ContentResolver getContentResolver() {
+            return Application.this.mContentResolver;
+        }
+        @Override public File getFilesDir() { return Application.this.getFilesDirInternal(); }
+        @Override public File getCacheDir() { return Application.this.getCacheDirInternal(); }
+        @Override public File getExternalFilesDir(String type) {
+            return Application.this.getExternalFilesDirInternal(type);
+        }
+        @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+            return Application.this.getSharedPreferencesInternal(name, mode);
+        }
+        @Override public Object getSystemService(String name) {
+            return Application.this.getSystemServiceInternal(name);
+        }
+        @Override public android.os.Looper getMainLooper() {
+            return android.os.Looper.getMainLooper();
+        }
+        @Override public ClassLoader getClassLoader() {
+            return com.afw.AfwLauncher.getAppClassLoader();
+        }
+        @Override public void startActivity(android.content.Intent intent) {
+            com.afw.AfwLauncher.startActivity(null, intent);
+        }
     }
 
     public interface ActivityLifecycleCallbacks {
@@ -140,26 +198,36 @@ public class Application extends ContextWrapper implements android.content.Compo
     @Override public ApplicationInfo getApplicationInfo() { return mPm.getApplicationInfo(mPackageName, 0); }
     @Override public android.content.ContentResolver getContentResolver() { return mContentResolver; }
 
-    @Override public File getFilesDir() {
+    @Override public File getFilesDir() { return getFilesDirInternal(); }
+
+    private File getFilesDirInternal() {
         File f = new File(mDataDir, "files");
         f.mkdirs();
         return f;
     }
 
-    @Override public File getCacheDir() {
+    @Override public File getCacheDir() { return getCacheDirInternal(); }
+
+    private File getCacheDirInternal() {
         File f = new File(mDataDir, "cache");
         f.mkdirs();
         return f;
     }
 
-    @Override public File getExternalFilesDir(String type) {
-        File f = new File(getFilesDir(), type != null ? type : "external");
+    @Override public File getExternalFilesDir(String type) { return getExternalFilesDirInternal(type); }
+
+    private File getExternalFilesDirInternal(String type) {
+        File f = new File(getFilesDirInternal(), type != null ? type : "external");
         f.mkdirs();
         return f;
     }
 
     @Override
-    public synchronized SharedPreferences getSharedPreferences(String name, int mode) {
+    public SharedPreferences getSharedPreferences(String name, int mode) {
+        return getSharedPreferencesInternal(name, mode);
+    }
+
+    private synchronized SharedPreferences getSharedPreferencesInternal(String name, int mode) {
         String key = (name != null && !name.isEmpty()) ? name : "default";
         SharedPreferences sp = mPrefs.get(key);
         if (sp == null) {
@@ -173,6 +241,10 @@ public class Application extends ContextWrapper implements android.content.Compo
 
     @Override
     public Object getSystemService(String name) {
+        return getSystemServiceInternal(name);
+    }
+
+    private Object getSystemServiceInternal(String name) {
         if (AUDIO_SERVICE.equals(name)) return mAudioManager;
         if (WINDOW_SERVICE.equals(name)) return mWindowManager;
         if (LAYOUT_INFLATER_SERVICE.equals(name)) return new LayoutInflater(this);

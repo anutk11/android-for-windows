@@ -68,7 +68,28 @@ public final class AfwAxml {
     public static final class ServiceEntry {
         public final String name;
         public final List<String> actions = new ArrayList<>();
+        public final Map<String, Object> metaData = new HashMap<>();
         public ServiceEntry(String name) { this.name = name; }
+    }
+
+    public static final class ProviderEntry {
+        public final String name;
+        public final String authorities;
+        public final int initOrder;
+        public final boolean enabled;
+        public final boolean exported;
+        public final boolean grantUriPermissions;
+        public final Map<String, Object> metaData = new HashMap<>();
+
+        public ProviderEntry(String name, String authorities, int initOrder,
+                             boolean enabled, boolean exported, boolean grantUriPermissions) {
+            this.name = name;
+            this.authorities = authorities;
+            this.initOrder = initOrder;
+            this.enabled = enabled;
+            this.exported = exported;
+            this.grantUriPermissions = grantUriPermissions;
+        }
     }
 
     public static final class ManifestInfo {
@@ -80,6 +101,8 @@ public final class AfwAxml {
         public int versionCode = 1;
         public String versionName = "1.0";
         public final List<ServiceEntry> services = new ArrayList<>();
+        public final List<ProviderEntry> providers = new ArrayList<>();
+        public final Map<String, Object> appMetaData = new HashMap<>();
     }
 
     private static int u16(byte[] b, int off) {
@@ -333,7 +356,98 @@ public final class AfwAxml {
         return cls;
     }
 
+    private static String resolveAttrString(Attr a, Map<Integer, String> resStrings) {
+        if (a == null) return null;
+        if (a.valueType == TYPE_REFERENCE && resStrings != null && resStrings.containsKey(a.valueData)) {
+            return resStrings.get(a.valueData);
+        }
+        return a.stringValue;
+    }
+
+    private static int resolveAttrInt(Attr a, Map<Integer, Integer> resInts, int def) {
+        if (a == null) return def;
+        if (a.valueType == TYPE_INT_DEC || a.valueType == TYPE_INT_HEX) {
+            return a.valueData;
+        }
+        if (a.valueType == TYPE_REFERENCE && resInts != null && resInts.containsKey(a.valueData)) {
+            return resInts.get(a.valueData);
+        }
+        if (a.stringValue != null && !a.stringValue.isEmpty()) {
+            try { return Integer.parseInt(a.stringValue.trim()); } catch (NumberFormatException ignored) {}
+        }
+        return def;
+    }
+
+    private static boolean resolveAttrBoolean(Attr a, Map<Integer, Integer> resInts, boolean def) {
+        if (a == null) return def;
+        if (a.valueType == TYPE_INT_BOOLEAN || a.valueType == TYPE_INT_DEC || a.valueType == TYPE_INT_HEX) {
+            return a.valueData != 0;
+        }
+        if (a.valueType == TYPE_REFERENCE && resInts != null && resInts.containsKey(a.valueData)) {
+            return resInts.get(a.valueData) != 0;
+        }
+        if (a.stringValue != null) {
+            if ("true".equalsIgnoreCase(a.stringValue)) return true;
+            if ("false".equalsIgnoreCase(a.stringValue)) return false;
+        }
+        return def;
+    }
+
+    private static void parseMetaData(Node parent, Map<Integer, String> resStrings,
+                                      Map<Integer, Integer> resInts, Map<Integer, Integer> resTypes,
+                                      Map<String, Object> out) {
+        for (Node c : parent.children) {
+            if (!"meta-data".equals(c.tag)) continue;
+            String key = resolveAttrString(c.attr("name"), resStrings);
+            if (key == null || key.isEmpty()) continue;
+            Attr resAttr = c.attr("resource");
+            if (resAttr != null && resAttr.valueType == TYPE_REFERENCE && resAttr.valueData != 0) {
+                out.put(key, Integer.valueOf(resAttr.valueData));
+                continue;
+            }
+            Attr val = c.attr("value");
+            if (val == null) continue;
+            if (val.valueType == TYPE_STRING) {
+                out.put(key, val.stringValue != null ? val.stringValue : "");
+            } else if (val.valueType == TYPE_REFERENCE) {
+                if (resStrings != null && resStrings.containsKey(val.valueData)) {
+                    out.put(key, resStrings.get(val.valueData));
+                } else if (resInts != null && resInts.containsKey(val.valueData)) {
+                    int raw = resInts.get(val.valueData);
+                    Integer rt = resTypes != null ? resTypes.get(val.valueData) : null;
+                    if (rt != null && rt == TYPE_INT_BOOLEAN) {
+                        out.put(key, Boolean.valueOf(raw != 0));
+                    } else if (rt != null && rt == TYPE_FLOAT) {
+                        out.put(key, Float.valueOf(Float.intBitsToFloat(raw)));
+                    } else {
+                        out.put(key, Integer.valueOf(raw));
+                    }
+                } else {
+                    out.put(key, Integer.valueOf(val.valueData));
+                }
+            } else if (val.valueType == TYPE_INT_BOOLEAN) {
+                out.put(key, Boolean.valueOf(val.valueData != 0));
+            } else if (val.valueType == TYPE_FLOAT) {
+                out.put(key, Float.valueOf(Float.intBitsToFloat(val.valueData)));
+            } else if (val.valueType >= 0x10 && val.valueType <= 0x1f) {
+                out.put(key, Integer.valueOf(val.valueData));
+            } else if (val.stringValue != null) {
+                out.put(key, val.stringValue);
+            }
+        }
+    }
+
     public static ManifestInfo parseManifest(byte[] axmlBytes, Map<Integer, String> resStrings) {
+        return parseManifest(axmlBytes, resStrings, null, null);
+    }
+
+    public static ManifestInfo parseManifest(byte[] axmlBytes, Map<Integer, String> resStrings,
+                                             Map<Integer, Integer> resInts) {
+        return parseManifest(axmlBytes, resStrings, resInts, null);
+    }
+
+    public static ManifestInfo parseManifest(byte[] axmlBytes, Map<Integer, String> resStrings,
+                                             Map<Integer, Integer> resInts, Map<Integer, Integer> resTypes) {
         ManifestInfo info = new ManifestInfo();
         Node root = parseXml(axmlBytes);
         if (root == null) return info;
@@ -361,11 +475,27 @@ public final class AfwAxml {
             if (appCls != null && !appCls.isEmpty()) {
                 info.applicationClass = resolveClassName(info.packageName, appCls);
             }
+            parseMetaData(child, resStrings, resInts, resTypes, info.appMetaData);
             for (Node comp : child.children) {
+                if ("provider".equals(comp.tag)) {
+                    String pname = resolveClassName(info.packageName, comp.attrString("name"));
+                    if (pname != null) {
+                        String auth = resolveAttrString(comp.attr("authorities"), resStrings);
+                        int initOrder = resolveAttrInt(comp.attr("initOrder"), resInts, 0);
+                        boolean enabled = resolveAttrBoolean(comp.attr("enabled"), resInts, true);
+                        boolean exported = resolveAttrBoolean(comp.attr("exported"), resInts, false);
+                        boolean grantUriPermissions = resolveAttrBoolean(comp.attr("grantUriPermissions"), resInts, false);
+                        ProviderEntry pe = new ProviderEntry(pname, auth, initOrder, enabled, exported, grantUriPermissions);
+                        parseMetaData(comp, resStrings, resInts, resTypes, pe.metaData);
+                        info.providers.add(pe);
+                    }
+                    continue;
+                }
                 if ("service".equals(comp.tag)) {
                     String sname = resolveClassName(info.packageName, comp.attrString("name"));
                     if (sname != null) {
                         ServiceEntry se = new ServiceEntry(sname);
+                        parseMetaData(comp, resStrings, resInts, resTypes, se.metaData);
                         for (Node f : comp.children) {
                             if (!"intent-filter".equals(f.tag)) continue;
                             for (Node item : f.children) {

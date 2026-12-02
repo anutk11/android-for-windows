@@ -96,6 +96,39 @@ int main(void) {
     chk("fcntl(F_GETFL) returns exact O_RDWR|O_LARGEFILE (0x8002)",
         afw_fd_fcntl(fd, LNX_F_GETFL, 0) == (AFW_O_RDWR | LNX_O_LARGEFILE));
     chk("fcntl(unknown) -> -ENOSYS", afw_fd_fcntl(fd, 999, 0) == -LNX_ENOSYS);
+    {
+        struct {
+            int16_t l_type;
+            int16_t l_whence;
+            int32_t pad0;
+            int64_t l_start;
+            int64_t l_len;
+            int32_t l_pid;
+            int32_t pad1;
+        } fl;
+        memset(&fl, 0, sizeof fl);
+        fl.l_type = 1; /* F_WRLCK */
+        fl.l_whence = AFW_SEEK_SET;
+        chk("fcntl(F_SETLK, NULL) -> -EFAULT", afw_fd_fcntl(fd, 6, 0) == -LNX_EFAULT);
+        chk("fcntl(F_SETLK, F_WRLCK) succeeds on O_RDWR", afw_fd_fcntl(fd, 6, (int64_t)(uintptr_t)&fl) == 0);
+        chk("fcntl(F_SETLKW, F_WRLCK) succeeds", afw_fd_fcntl(fd, 7, (int64_t)(uintptr_t)&fl) == 0);
+        chk("fcntl(F_GETLK) reports F_UNLCK", afw_fd_fcntl(fd, 5, (int64_t)(uintptr_t)&fl) == 0 && fl.l_type == 2);
+        chk("fcntl(F_GETLK, F_UNLCK) -> -EINVAL", afw_fd_fcntl(fd, 5, (int64_t)(uintptr_t)&fl) == -LNX_EINVAL);
+        fl.l_type = 1;
+        fl.l_pid = 0;
+        chk("fcntl(F_OFD_SETLKW, l_pid=0) succeeds", afw_fd_fcntl(fd, 38, (int64_t)(uintptr_t)&fl) == 0);
+        fl.l_pid = 42;
+        chk("fcntl(F_OFD_SETLK, l_pid!=0) -> -EINVAL", afw_fd_fcntl(fd, 37, (int64_t)(uintptr_t)&fl) == -LNX_EINVAL);
+        fl.l_pid = 0;
+        fl.l_type = 99;
+        chk("fcntl(F_SETLK, bad l_type) -> -EINVAL", afw_fd_fcntl(fd, 6, (int64_t)(uintptr_t)&fl) == -LNX_EINVAL);
+        chk("flock(LOCK_EX) succeeds", afw_fd_flock(fd, 2) == 0);
+        chk("flock(LOCK_SH|LOCK_NB) succeeds", afw_fd_flock(fd, 1 | 4) == 0);
+        chk("flock(LOCK_UN) succeeds", afw_fd_flock(fd, 8) == 0);
+        chk("flock(bad fd) -> -EBADF", afw_fd_flock(99, 2) == -LNX_EBADF);
+        chk("flock(bad op 0) -> -EINVAL", afw_fd_flock(fd, 0) == -LNX_EINVAL);
+        chk("flock(LOCK_SH|LOCK_EX) -> -EINVAL", afw_fd_flock(fd, 1 | 2) == -LNX_EINVAL);
+    }
 
     /* 4. write, lseek, read, fstat, newfstatat */
     r = afw_fd_write(fd, "hello-afw-", 10);

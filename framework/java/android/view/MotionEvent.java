@@ -16,6 +16,12 @@ public final class MotionEvent {
     public static final int ACTION_POINTER_INDEX_MASK = 0xFF00;
     public static final int ACTION_POINTER_INDEX_SHIFT = 8;
 
+    public static final int AXIS_X = 0;
+    public static final int AXIS_Y = 1;
+    public static final int AXIS_VSCROLL = 9;
+    public static final int AXIS_HSCROLL = 10;
+    public static final int AXIS_SCROLL = 26;
+
     private final long mDownTime;
     private final long mEventTime;
     private int mAction;
@@ -58,8 +64,12 @@ public final class MotionEvent {
     public float getY(int pointerIndex) { return mY; }
     public float getRawX() { return mX; }
     public float getRawY() { return mY; }
-    public float getAxisValue(int axis) { return 0f; }
-    public float getAxisValue(int axis, int pointerIndex) { return 0f; }
+    public float getAxisValue(int axis) {
+        if (axis == AXIS_X) return mX;
+        if (axis == AXIS_Y) return mY;
+        return 0f;
+    }
+    public float getAxisValue(int axis, int pointerIndex) { return getAxisValue(axis); }
     public int getSource() { return mSource; }
     public void setSource(int source) { mSource = source; }
     public int getEdgeFlags() { return 0; }

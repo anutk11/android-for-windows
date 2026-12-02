@@ -606,7 +606,25 @@ static int64_t sys_getcwd(char *buf, uint64_t size) {
         DWORD i;
         if (n == 0 || n >= sizeof(tmp)) return -LNX_ERANGE;
         for (i = 0; i < n; i++) if (tmp[i] == '\\') tmp[i] = '/';
-        len = (size_t)n;
+        if (((tmp[0] >= 'A' && tmp[0] <= 'Z') || (tmp[0] >= 'a' && tmp[0] <= 'z')) &&
+            tmp[1] == ':' && (tmp[2] == '/' || tmp[2] == '\0')) {
+            char unix_tmp[4096];
+            size_t rest_len = (size_t)n - 2;
+            if (14 + (rest_len ? rest_len : 1) + 1 > sizeof(unix_tmp)) return -LNX_ERANGE;
+            memcpy(unix_tmp, "/__afw_drv__/", 13);
+            unix_tmp[13] = tmp[0];
+            if (rest_len > 0) {
+                memcpy(unix_tmp + 14, tmp + 2, rest_len + 1);
+            } else {
+                unix_tmp[14] = '/';
+                unix_tmp[15] = '\0';
+                rest_len = 1;
+            }
+            len = 14 + rest_len;
+            memcpy(tmp, unix_tmp, len + 1);
+        } else {
+            len = (size_t)n;
+        }
     }
 #else
     if (!getcwd(tmp, sizeof tmp)) return -(int64_t)errno;
@@ -1045,6 +1063,7 @@ static int64_t dispatch_ex(int64_t nr, int64_t *a, const afw_clone_regs *regs, u
                                    (uint64_t)a[3], (uint64_t)a[4], regs);
     case 63:  return sys_uname((void *)(uintptr_t)a[0]);
     case 72:  return afw_fd_fcntl(a[0], a[1], a[2]);
+    case 73:  return afw_fd_flock(a[0], a[1]);
     case 74:  case 75: return 0; /* fsync, fdatasync */
     case 79:  return sys_getcwd((char *)(uintptr_t)a[0], (uint64_t)a[1]);
     case 82:  return (a[0] && a[1]) ? afw_os_rename((const char *)(uintptr_t)a[0], (const char *)(uintptr_t)a[1]) : -LNX_EFAULT;

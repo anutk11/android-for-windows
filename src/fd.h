@@ -46,6 +46,7 @@ int64_t afw_fd_fstat(int64_t fd, void *statbuf);
 int64_t afw_fd_newfstatat(int64_t dirfd, const char *path, void *statbuf, int64_t flags);
 int64_t afw_fd_unlinkat(int64_t dirfd, const char *path, int64_t flags);
 int64_t afw_fd_fcntl(int64_t fd, int64_t cmd, int64_t arg);
+int64_t afw_fd_flock(int64_t fd, int64_t op);
 int64_t afw_fd_pread(int64_t fd, void *buf, uint64_t len, int64_t off);
 int64_t afw_fd_pwrite(int64_t fd, const void *buf, uint64_t len, int64_t off);
 int64_t afw_fd_faccessat(int64_t dirfd, const char *path, int64_t mode, int64_t flags);

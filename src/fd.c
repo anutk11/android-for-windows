@@ -42,10 +42,43 @@ _Static_assert(offsetof(afw_lnx_stat, st_ctime_s) == 104, "st_ctim offset");
 #define LNX_F_STATUS_STORED_MASK \
     (AFW_O_ACCMODE | AFW_O_APPEND | LNX_O_LARGEFILE | AFW_O_DIRECTORY | AFW_O_NOFOLLOW)
 
-#define LNX_F_GETFD 1
-#define LNX_F_SETFD 2
-#define LNX_F_GETFL 3
-#define LNX_F_SETFL 4
+#define LNX_F_GETFD      1
+#define LNX_F_SETFD      2
+#define LNX_F_GETFL      3
+#define LNX_F_SETFL      4
+#define LNX_F_GETLK      5
+#define LNX_F_SETLK      6
+#define LNX_F_SETLKW     7
+#define LNX_F_OFD_GETLK  36
+#define LNX_F_OFD_SETLK  37
+#define LNX_F_OFD_SETLKW 38
+
+#define LNX_F_RDLCK      0
+#define LNX_F_WRLCK      1
+#define LNX_F_UNLCK      2
+
+#define LNX_LOCK_SH      1
+#define LNX_LOCK_EX      2
+#define LNX_LOCK_NB      4
+#define LNX_LOCK_UN      8
+
+/* Linux x86_64 UAPI struct flock (32 bytes). */
+typedef struct {
+    int16_t l_type;
+    int16_t l_whence;
+    int32_t __pad0;
+    int64_t l_start;
+    int64_t l_len;
+    int32_t l_pid;
+    int32_t __pad1;
+} afw_lnx_flock;
+
+_Static_assert(sizeof(afw_lnx_flock) == 32, "Linux x86_64 struct flock must be 32 bytes");
+_Static_assert(offsetof(afw_lnx_flock, l_type) == 0, "l_type offset");
+_Static_assert(offsetof(afw_lnx_flock, l_whence) == 2, "l_whence offset");
+_Static_assert(offsetof(afw_lnx_flock, l_start) == 8, "l_start offset");
+_Static_assert(offsetof(afw_lnx_flock, l_len) == 16, "l_len offset");
+_Static_assert(offsetof(afw_lnx_flock, l_pid) == 24, "l_pid offset");
 
 #define LNX_MAX_RW_COUNT 0x7ffff000u
 
@@ -562,12 +595,80 @@ int64_t afw_fd_fcntl(int64_t fd, int64_t cmd, int64_t arg) {
         r = 0;
         break;
     }
+    case LNX_F_GETLK:
+    case LNX_F_OFD_GETLK: {
+        afw_lnx_flock *fl = (afw_lnx_flock *)(uintptr_t)arg;
+        if (!fl) { r = -LNX_EFAULT; break; }
+        if (fl->l_type != LNX_F_RDLCK && fl->l_type != LNX_F_WRLCK) {
+            r = -LNX_EINVAL;
+            break;
+        }
+        if (fl->l_whence != AFW_SEEK_SET && fl->l_whence != AFW_SEEK_CUR && fl->l_whence != AFW_SEEK_END) {
+            r = -LNX_EINVAL;
+            break;
+        }
+        if (cmd == LNX_F_OFD_GETLK && fl->l_pid != 0) {
+            r = -LNX_EINVAL;
+            break;
+        }
+        /* Single-process runtime: no external conflicting lock exists. */
+        fl->l_type = LNX_F_UNLCK;
+        r = 0;
+        break;
+    }
+    case LNX_F_SETLK:
+    case LNX_F_SETLKW:
+    case LNX_F_OFD_SETLK:
+    case LNX_F_OFD_SETLKW: {
+        const afw_lnx_flock *fl = (const afw_lnx_flock *)(uintptr_t)arg;
+        int acc = g_fds[fd].flags & AFW_O_ACCMODE;
+        if (!fl) { r = -LNX_EFAULT; break; }
+        if (fl->l_type != LNX_F_RDLCK && fl->l_type != LNX_F_WRLCK && fl->l_type != LNX_F_UNLCK) {
+            r = -LNX_EINVAL;
+            break;
+        }
+        if (fl->l_whence != AFW_SEEK_SET && fl->l_whence != AFW_SEEK_CUR && fl->l_whence != AFW_SEEK_END) {
+            r = -LNX_EINVAL;
+            break;
+        }
+        if ((cmd == LNX_F_OFD_SETLK || cmd == LNX_F_OFD_SETLKW) && fl->l_pid != 0) {
+            r = -LNX_EINVAL;
+            break;
+        }
+        if (fl->l_type == LNX_F_RDLCK && acc == AFW_O_WRONLY) {
+            r = -LNX_EBADF;
+            break;
+        }
+        if (fl->l_type == LNX_F_WRLCK && acc == AFW_O_RDONLY) {
+            r = -LNX_EBADF;
+            break;
+        }
+        /* Single-process advisory lock succeeds. */
+        r = 0;
+        break;
+    }
     default:
         r = -LNX_ENOSYS;
         break;
     }
     afw_fd_unlock();
     return r;
+}
+
+int64_t afw_fd_flock(int64_t fd, int64_t op) {
+    int64_t base_op;
+    afw_fd_lock();
+    fds_ensure_init();
+    if (!valid_fd_locked(fd)) { afw_fd_unlock(); return -LNX_EBADF; }
+    afw_fd_unlock();
+    if (op & ~(int64_t)(LNX_LOCK_SH | LNX_LOCK_EX | LNX_LOCK_NB | LNX_LOCK_UN)) {
+        return -LNX_EINVAL;
+    }
+    base_op = op & ~(int64_t)LNX_LOCK_NB;
+    if (base_op != LNX_LOCK_SH && base_op != LNX_LOCK_EX && base_op != LNX_LOCK_UN) {
+        return -LNX_EINVAL;
+    }
+    return 0;
 }
 
 int64_t afw_fd_pread(int64_t fd, void *buf, uint64_t len, int64_t off) {

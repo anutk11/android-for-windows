@@ -34,6 +34,36 @@ public class PackageManager {
         public NameNotFoundException(String msg) { super(msg); }
     }
 
+    private static void populateMetaData(Bundle b, java.util.Map<String, Object> src) {
+        if (b == null || src == null || src.isEmpty()) return;
+        for (java.util.Map.Entry<String, Object> e : src.entrySet()) {
+            String k = e.getKey();
+            Object v = e.getValue();
+            if (k == null || v == null) continue;
+            if (v instanceof String) b.putString(k, (String) v);
+            else if (v instanceof Boolean) b.putBoolean(k, (Boolean) v);
+            else if (v instanceof Integer) b.putInt(k, (Integer) v);
+            else if (v instanceof Float) b.putFloat(k, (Float) v);
+            else b.putString(k, String.valueOf(v));
+        }
+    }
+
+    private ProviderInfo buildProviderInfo(AfwAxml.ManifestInfo mi, AfwAxml.ProviderEntry pe) {
+        ProviderInfo pi = new ProviderInfo();
+        pi.packageName = mi.packageName;
+        pi.name = pe.name;
+        pi.authority = pe.authorities;
+        pi.initOrder = pe.initOrder;
+        pi.enabled = pe.enabled;
+        pi.exported = pe.exported;
+        pi.grantUriPermissions = pe.grantUriPermissions;
+        pi.processName = mi.packageName;
+        pi.applicationInfo = getApplicationInfo(mi.packageName, 0);
+        pi.metaData = new Bundle();
+        populateMetaData(pi.metaData, pe.metaData);
+        return pi;
+    }
+
     public PackageInfo getPackageInfo(String pkg, int flags) throws NameNotFoundException {
         AfwAxml.ManifestInfo mi = AfwLauncher.getManifest();
         PackageInfo pi = new PackageInfo();
@@ -41,14 +71,27 @@ public class PackageManager {
         if (mi != null) {
             pi.versionCode = mi.versionCode;
             pi.versionName = mi.versionName;
+            if ((flags & GET_PROVIDERS) != 0 && mi.packageName.equals(pi.packageName) && !mi.providers.isEmpty()) {
+                java.util.List<ProviderInfo> list = new java.util.ArrayList<>();
+                for (AfwAxml.ProviderEntry pe : mi.providers) {
+                    if (pe.enabled || (flags & MATCH_DISABLED_COMPONENTS) != 0) {
+                        list.add(buildProviderInfo(mi, pe));
+                    }
+                }
+                pi.providers = list.toArray(new ProviderInfo[0]);
+            }
         }
         pi.applicationInfo = getApplicationInfo(pi.packageName, flags);
         return pi;
     }
 
     public ApplicationInfo getApplicationInfo(String pkg, int flags) {
+        AfwAxml.ManifestInfo mi = AfwLauncher.getManifest();
         ApplicationInfo ai = new ApplicationInfo();
         ai.packageName = pkg != null ? pkg : "com.afw.app";
+        ai.processName = ai.packageName;
+        ai.enabled = true;
+        ai.uid = android.os.Process.myUid();
         ai.sourceDir = AfwLauncher.getApkPath();
         ai.publicSourceDir = ai.sourceDir;
         File d = AfwLauncher.getDataDir();
@@ -56,6 +99,9 @@ public class PackageManager {
         ai.nativeLibraryDir = new File(ai.dataDir, "lib64").getPath();
         ai.targetSdkVersion = 34;
         ai.metaData = new Bundle();
+        if (mi != null && mi.packageName.equals(ai.packageName)) {
+            populateMetaData(ai.metaData, mi.appMetaData);
+        }
         return ai;
     }
 
@@ -79,6 +125,7 @@ public class PackageManager {
                     si.name = se.name;
                     si.applicationInfo = getApplicationInfo(mi.packageName, 0);
                     si.metaData = new Bundle();
+                    populateMetaData(si.metaData, se.metaData);
                     return si;
                 }
             }
@@ -87,6 +134,18 @@ public class PackageManager {
     }
 
     public ProviderInfo getProviderInfo(ComponentName component, int flags) throws NameNotFoundException {
+        AfwAxml.ManifestInfo mi = AfwLauncher.getManifest();
+        if (component != null && mi != null) {
+            String pkg = component.getPackageName();
+            if (pkg == null || pkg.isEmpty() || mi.packageName.equals(pkg)) {
+                String want = component.getClassName();
+                for (AfwAxml.ProviderEntry pe : mi.providers) {
+                    if (pe.name.equals(want) && (pe.enabled || (flags & MATCH_DISABLED_COMPONENTS) != 0)) {
+                        return buildProviderInfo(mi, pe);
+                    }
+                }
+            }
+        }
         throw new NameNotFoundException(component != null ? component.flattenToShortString() : "null");
     }
 
@@ -95,7 +154,20 @@ public class PackageManager {
     }
 
     public ResolveInfo resolveActivity(Intent intent, int flags) { return null; }
-    public ProviderInfo resolveContentProvider(String authority, int flags) { return null; }
+
+    public ProviderInfo resolveContentProvider(String authority, int flags) {
+        AfwAxml.ManifestInfo mi = AfwLauncher.getManifest();
+        if (authority == null || authority.isEmpty() || mi == null) return null;
+        for (AfwAxml.ProviderEntry pe : mi.providers) {
+            if ((!pe.enabled && (flags & MATCH_DISABLED_COMPONENTS) == 0) || pe.authorities == null) continue;
+            for (String part : pe.authorities.split(";")) {
+                if (authority.equals(part.trim())) {
+                    return buildProviderInfo(mi, pe);
+                }
+            }
+        }
+        return null;
+    }
     public List<ResolveInfo> queryIntentActivities(Intent intent, int flags) { return Collections.emptyList(); }
     public List<ResolveInfo> queryIntentActivityOptions(ComponentName caller, Intent[] specifics, Intent intent, int flags) { return Collections.emptyList(); }
     public List<ResolveInfo> queryBroadcastReceivers(Intent intent, int flags) { return Collections.emptyList(); }
@@ -201,6 +273,9 @@ public class PackageManager {
     }
     public ProviderInfo getProviderInfo(ComponentName c, ComponentInfoFlags flags) throws NameNotFoundException {
         return getProviderInfo(c, (int) flags.getValue());
+    }
+    public ProviderInfo resolveContentProvider(String authority, ComponentInfoFlags flags) {
+        return resolveContentProvider(authority, (int) flags.getValue());
     }
     public ResolveInfo resolveActivity(Intent intent, ResolveInfoFlags flags) {
         return resolveActivity(intent, (int) flags.getValue());

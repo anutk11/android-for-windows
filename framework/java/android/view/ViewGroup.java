@@ -465,6 +465,14 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         return false;
     }
 
+    @Override
+    public void dispatchCancelPendingInputEvents() {
+        super.dispatchCancelPendingInputEvents();
+        for (int i = 0; i < mChildren.size(); i++) {
+            mChildren.get(i).dispatchCancelPendingInputEvents();
+        }
+    }
+
     // ViewParent implementation
     @Override public void requestTransparentRegion(View child) {}
     @Override public void invalidateChild(View child, android.graphics.Rect r) { invalidate(); }
