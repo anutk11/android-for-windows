@@ -77,6 +77,10 @@ public class View implements Drawable.Callback {
     public interface OnTouchListener { boolean onTouch(View v, MotionEvent event); }
     public interface OnKeyListener { boolean onKey(View v, int keyCode, KeyEvent event); }
     public interface OnFocusChangeListener { void onFocusChange(View v, boolean hasFocus); }
+    public interface OnCreateContextMenuListener {
+        void onCreateContextMenu(ContextMenu menu, View v, ContextMenu.ContextMenuInfo menuInfo);
+    }
+    public void setOnCreateContextMenuListener(OnCreateContextMenuListener l) {}
     public interface OnLayoutChangeListener {
         void onLayoutChange(View v, int left, int top, int right, int bottom,
                             int oldLeft, int oldTop, int oldRight, int oldBottom);

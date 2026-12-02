@@ -6,7 +6,7 @@ import android.util.AttributeSet;
 import java.util.ArrayList;
 import java.util.List;
 
-public abstract class ViewGroup extends View implements ViewParent {
+public abstract class ViewGroup extends View implements ViewParent, ViewManager {
     public static class LayoutParams {
         public static final int MATCH_PARENT = -1;
         public static final int FILL_PARENT  = -1;
@@ -262,10 +262,52 @@ public abstract class ViewGroup extends View implements ViewParent {
 
     protected void cleanupLayoutState(View child) {}
 
+    private boolean mMotionEventSplittingEnabled = true;
+    private boolean mTransitionGroup = false;
+    private boolean mTouchscreenBlocksFocus = false;
+
     public boolean getClipToPadding() { return mClipToPadding; }
     public void setClipToPadding(boolean clipToPadding) { mClipToPadding = clipToPadding; }
     public boolean getClipChildren() { return mClipChildren; }
     public void setClipChildren(boolean clipChildren) { mClipChildren = clipChildren; }
+    public boolean isMotionEventSplittingEnabled() { return mMotionEventSplittingEnabled; }
+    public void setMotionEventSplittingEnabled(boolean split) { mMotionEventSplittingEnabled = split; }
+    public boolean isTransitionGroup() { return mTransitionGroup; }
+    public void setTransitionGroup(boolean isTransitionGroup) { mTransitionGroup = isTransitionGroup; }
+    public boolean getTouchscreenBlocksFocus() { return mTouchscreenBlocksFocus; }
+    public void setTouchscreenBlocksFocus(boolean touchscreenBlocksFocus) { mTouchscreenBlocksFocus = touchscreenBlocksFocus; }
+    @Override
+    public void updateViewLayout(View view, LayoutParams params) {
+        if (view != null && params != null) {
+            view.setLayoutParams(params);
+            requestLayout();
+        }
+    }
+    public void offsetDescendantRectToMyCoords(View descendant, android.graphics.Rect rect) {
+        if (descendant == null || rect == null) return;
+        View cur = descendant;
+        while (cur != null && cur != this) {
+            ViewParent p = cur.getParent();
+            int psx = (p instanceof View) ? ((View) p).getScrollX() : 0;
+            int psy = (p instanceof View) ? ((View) p).getScrollY() : 0;
+            rect.offset(cur.getLeft() - psx, cur.getTop() - psy);
+            cur = (p instanceof View) ? (View) p : null;
+        }
+    }
+    public void offsetRectIntoDescendantCoords(View descendant, android.graphics.Rect rect) {
+        if (descendant == null || rect == null) return;
+        int dx = 0, dy = 0;
+        View cur = descendant;
+        while (cur != null && cur != this) {
+            ViewParent p = cur.getParent();
+            int psx = (p instanceof View) ? ((View) p).getScrollX() : 0;
+            int psy = (p instanceof View) ? ((View) p).getScrollY() : 0;
+            dx += cur.getLeft() - psx;
+            dy += cur.getTop() - psy;
+            cur = (p instanceof View) ? (View) p : null;
+        }
+        rect.offset(-dx, -dy);
+    }
     public void startViewTransition(View view) {}
     public void endViewTransition(View view) {}
     public View focusSearch(View focused, int direction) { return null; }

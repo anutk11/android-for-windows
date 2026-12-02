@@ -53,6 +53,10 @@ public abstract class Context {
     public static final String LOCALE_SERVICE = "locale";
     public static final String APP_OPS_SERVICE = "appops";
     public static final String LOCATION_SERVICE = "location";
+    public static final String ACCOUNT_SERVICE = "account";
+    public static final String AUTOFILL_SERVICE = "autofill";
+    public static final String BATTERY_SERVICE = "batterymanager";
+    public static final String INPUT_SERVICE = "input";
 
     public abstract Context getApplicationContext();
     public abstract String getPackageName();
@@ -146,6 +150,20 @@ public abstract class Context {
         if ("TelephonyManager".equals(n)) return TELEPHONY_SERVICE;
         if ("InputMethodManager".equals(n)) return INPUT_METHOD_SERVICE;
         if ("AlarmManager".equals(n)) return ALARM_SERVICE;
+        if ("JobScheduler".equals(n)) return JOB_SCHEDULER_SERVICE;
+        if ("UiModeManager".equals(n)) return UI_MODE_SERVICE;
+        if ("UserManager".equals(n)) return USER_SERVICE;
+        if ("StorageManager".equals(n)) return STORAGE_SERVICE;
+        if ("DownloadManager".equals(n)) return DOWNLOAD_SERVICE;
+        if ("KeyguardManager".equals(n)) return KEYGUARD_SERVICE;
+        if ("AppOpsManager".equals(n)) return APP_OPS_SERVICE;
+        if ("AccountManager".equals(n)) return ACCOUNT_SERVICE;
+        if ("AutofillManager".equals(n)) return AUTOFILL_SERVICE;
+        if ("LocaleManager".equals(n)) return LOCALE_SERVICE;
+        if ("SearchManager".equals(n)) return SEARCH_SERVICE;
+        if ("MediaSessionManager".equals(n)) return MEDIA_SESSION_SERVICE;
+        if ("BatteryManager".equals(n)) return BATTERY_SERVICE;
+        if ("InputManager".equals(n)) return INPUT_SERVICE;
         return null;
     }
 

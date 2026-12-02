@@ -27,7 +27,8 @@ import android.widget.Toolbar;
 import com.afw.AfwLauncher;
 
 public class Activity extends ContextThemeWrapper
-        implements Window.Callback, LayoutInflater.Factory2, KeyEvent.Callback {
+        implements Window.Callback, LayoutInflater.Factory2, KeyEvent.Callback,
+                   android.content.ComponentCallbacks2, View.OnCreateContextMenuListener {
     public static final int RESULT_CANCELED = 0;
     public static final int RESULT_OK = -1;
     public static final int RESULT_FIRST_USER = 1;
@@ -194,10 +195,20 @@ public class Activity extends ContextThemeWrapper
 
     private final java.util.List<Application.ActivityLifecycleCallbacks> mLifecycleCallbacks = new java.util.ArrayList<>();
     public void registerActivityLifecycleCallbacks(Application.ActivityLifecycleCallbacks callback) {
-        if (callback != null && !mLifecycleCallbacks.contains(callback)) mLifecycleCallbacks.add(callback);
+        synchronized (mLifecycleCallbacks) {
+            if (callback != null && !mLifecycleCallbacks.contains(callback)) mLifecycleCallbacks.add(callback);
+        }
     }
     public void unregisterActivityLifecycleCallbacks(Application.ActivityLifecycleCallbacks callback) {
-        mLifecycleCallbacks.remove(callback);
+        synchronized (mLifecycleCallbacks) {
+            mLifecycleCallbacks.remove(callback);
+        }
+    }
+    private Application.ActivityLifecycleCallbacks[] snapshotLocalCallbacks() {
+        synchronized (mLifecycleCallbacks) {
+            if (mLifecycleCallbacks.isEmpty()) return null;
+            return mLifecycleCallbacks.toArray(new Application.ActivityLifecycleCallbacks[0]);
+        }
     }
 
     private final android.window.OnBackInvokedDispatcher mBackDispatcher = new android.window.OnBackInvokedDispatcher() {
@@ -208,6 +219,7 @@ public class Activity extends ContextThemeWrapper
 
     public void onBackPressed() { finish(); }
     public boolean requestWindowFeature(int featureId) { return mWindow.requestFeature(featureId); }
+    @Override public void onCreateContextMenu(android.view.ContextMenu menu, View v, android.view.ContextMenu.ContextMenuInfo menuInfo) {}
 
     protected void onCreate(Bundle savedInstanceState) {}
     protected void onPostCreate(Bundle savedInstanceState) {
@@ -225,24 +237,83 @@ public class Activity extends ContextThemeWrapper
     protected void onNewIntent(Intent intent) {}
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {}
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {}
-    public void onConfigurationChanged(Configuration newConfig) {}
-    public void onLowMemory() {}
-    public void onTrimMemory(int level) {}
+    @Override public void onConfigurationChanged(Configuration newConfig) {}
+    @Override public void onLowMemory() {}
+    @Override public void onTrimMemory(int level) {}
+
+    private void invokeCallbacks(int phase, Bundle b) {
+        Application.ActivityLifecycleCallbacks[] local = snapshotLocalCallbacks();
+        Application.ActivityLifecycleCallbacks[] app = (mApplication != null) ? mApplication.snapshotLifecycleCallbacks() : null;
+        if (local != null) for (Application.ActivityLifecycleCallbacks cb : local) invokeOneCallback(cb, phase, b);
+        if (app != null) for (Application.ActivityLifecycleCallbacks cb : app) invokeOneCallback(cb, phase, b);
+    }
+
+    private void invokeOneCallback(Application.ActivityLifecycleCallbacks cb, int phase, Bundle b) {
+        try {
+            switch (phase) {
+                case 0:  cb.onActivityPreCreated(this, b); break;
+                case 1:  cb.onActivityCreated(this, b); break;
+                case 2:  cb.onActivityPostCreated(this, b); break;
+                case 3:  cb.onActivityPreStarted(this); break;
+                case 4:  cb.onActivityStarted(this); break;
+                case 5:  cb.onActivityPostStarted(this); break;
+                case 6:  cb.onActivityPreResumed(this); break;
+                case 7:  cb.onActivityResumed(this); break;
+                case 8:  cb.onActivityPostResumed(this); break;
+                case 9:  cb.onActivityPrePaused(this); break;
+                case 10: cb.onActivityPaused(this); break;
+                case 11: cb.onActivityPostPaused(this); break;
+                case 12: cb.onActivityPreStopped(this); break;
+                case 13: cb.onActivityStopped(this); break;
+                case 14: cb.onActivityPostStopped(this); break;
+                case 15: cb.onActivityPreDestroyed(this); break;
+                case 16: cb.onActivityDestroyed(this); break;
+                case 17: cb.onActivityPostDestroyed(this); break;
+                default: break;
+            }
+        } catch (Throwable t) {
+            System.err.println("[afw] ActivityLifecycleCallbacks phase=" + phase + " error: " + t);
+        }
+    }
 
     public final void dispatchCreate(Bundle b) {
+        invokeCallbacks(0, b);
         onCreate(b);
+        invokeCallbacks(1, b);
+        invokeCallbacks(2, b);
         onPostCreate(b);
     }
-    public final void dispatchStart() { onStart(); }
+    public final void dispatchStart() {
+        invokeCallbacks(3, null);
+        onStart();
+        invokeCallbacks(4, null);
+        invokeCallbacks(5, null);
+    }
     public final void dispatchResume() {
+        invokeCallbacks(6, null);
         onResume();
+        invokeCallbacks(7, null);
+        invokeCallbacks(8, null);
         onPostResume();
     }
-    public final void dispatchPause() { onPause(); }
-    public final void dispatchStop() { onStop(); }
+    public final void dispatchPause() {
+        invokeCallbacks(9, null);
+        onPause();
+        invokeCallbacks(10, null);
+        invokeCallbacks(11, null);
+    }
+    public final void dispatchStop() {
+        invokeCallbacks(12, null);
+        onStop();
+        invokeCallbacks(13, null);
+        invokeCallbacks(14, null);
+    }
     public final void dispatchDestroy() {
         mDestroyed = true;
+        invokeCallbacks(15, null);
         onDestroy();
+        invokeCallbacks(16, null);
+        invokeCallbacks(17, null);
     }
 
     @Override

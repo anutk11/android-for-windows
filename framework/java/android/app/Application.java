@@ -16,7 +16,7 @@ import java.io.File;
 import java.util.HashMap;
 import java.util.Map;
 
-public class Application extends ContextWrapper {
+public class Application extends ContextWrapper implements android.content.ComponentCallbacks2 {
     private String mPackageName = "com.afw.app";
     private File mDataDir = new File(".");
     private Resources mResources;
@@ -49,6 +49,21 @@ public class Application extends ContextWrapper {
     private final android.view.inputmethod.InputMethodManager mImm =
         new android.view.inputmethod.InputMethodManager();
     private final AlarmManager mAlarmManager = new AlarmManager();
+    private final android.app.job.JobScheduler mJobScheduler = new com.afw.AfwJobScheduler();
+    private final UiModeManager mUiModeManager = new UiModeManager();
+    private final android.os.UserManager mUserManager = new android.os.UserManager();
+    private final android.os.storage.StorageManager mStorageManager = new android.os.storage.StorageManager();
+    private final DownloadManager mDownloadManager = new DownloadManager();
+    private final KeyguardManager mKeyguardManager = new KeyguardManager();
+    private final AppOpsManager mAppOpsManager = new AppOpsManager();
+    private final android.accounts.AccountManager mAccountManager = android.accounts.AccountManager.get(null);
+    private final android.view.autofill.AutofillManager mAutofillManager = new android.view.autofill.AutofillManager();
+    private final LocaleManager mLocaleManager = new LocaleManager();
+    private final SearchManager mSearchManager = new SearchManager();
+    private final android.media.session.MediaSessionManager mMediaSessionManager =
+        new android.media.session.MediaSessionManager();
+    private final android.os.BatteryManager mBatteryManager = new android.os.BatteryManager();
+    private final android.hardware.input.InputManager mInputManager = new android.hardware.input.InputManager();
     private final WindowManager mWindowManager = new WindowManager() {
         private final Display mDisplay = new Display();
         @Override public Display getDefaultDisplay() { return mDisplay; }
@@ -65,25 +80,50 @@ public class Application extends ContextWrapper {
     }
 
     public interface ActivityLifecycleCallbacks {
+        default void onActivityPreCreated(Activity activity, android.os.Bundle savedInstanceState) {}
         void onActivityCreated(Activity activity, android.os.Bundle savedInstanceState);
+        default void onActivityPostCreated(Activity activity, android.os.Bundle savedInstanceState) {}
+        default void onActivityPreStarted(Activity activity) {}
         void onActivityStarted(Activity activity);
+        default void onActivityPostStarted(Activity activity) {}
+        default void onActivityPreResumed(Activity activity) {}
         void onActivityResumed(Activity activity);
+        default void onActivityPostResumed(Activity activity) {}
+        default void onActivityPrePaused(Activity activity) {}
         void onActivityPaused(Activity activity);
+        default void onActivityPostPaused(Activity activity) {}
+        default void onActivityPreStopped(Activity activity) {}
         void onActivityStopped(Activity activity);
+        default void onActivityPostStopped(Activity activity) {}
+        default void onActivityPreSaveInstanceState(Activity activity, android.os.Bundle outState) {}
         void onActivitySaveInstanceState(Activity activity, android.os.Bundle outState);
+        default void onActivityPostSaveInstanceState(Activity activity, android.os.Bundle outState) {}
+        default void onActivityPreDestroyed(Activity activity) {}
         void onActivityDestroyed(Activity activity);
+        default void onActivityPostDestroyed(Activity activity) {}
     }
 
     private final java.util.List<ActivityLifecycleCallbacks> mActivityLifecycleCallbacks = new java.util.ArrayList<>();
 
     public void registerActivityLifecycleCallbacks(ActivityLifecycleCallbacks callback) {
-        if (callback != null && !mActivityLifecycleCallbacks.contains(callback)) {
-            mActivityLifecycleCallbacks.add(callback);
+        synchronized (mActivityLifecycleCallbacks) {
+            if (callback != null && !mActivityLifecycleCallbacks.contains(callback)) {
+                mActivityLifecycleCallbacks.add(callback);
+            }
         }
     }
 
     public void unregisterActivityLifecycleCallbacks(ActivityLifecycleCallbacks callback) {
-        mActivityLifecycleCallbacks.remove(callback);
+        synchronized (mActivityLifecycleCallbacks) {
+            mActivityLifecycleCallbacks.remove(callback);
+        }
+    }
+
+    ActivityLifecycleCallbacks[] snapshotLifecycleCallbacks() {
+        synchronized (mActivityLifecycleCallbacks) {
+            if (mActivityLifecycleCallbacks.isEmpty()) return null;
+            return mActivityLifecycleCallbacks.toArray(new ActivityLifecycleCallbacks[0]);
+        }
     }
 
     public void onCreate() {}
@@ -151,6 +191,20 @@ public class Application extends ContextWrapper {
         if (TELEPHONY_SERVICE.equals(name)) return mTelephonyManager;
         if (INPUT_METHOD_SERVICE.equals(name)) return mImm;
         if (ALARM_SERVICE.equals(name)) return mAlarmManager;
+        if (JOB_SCHEDULER_SERVICE.equals(name)) return mJobScheduler;
+        if (UI_MODE_SERVICE.equals(name)) return mUiModeManager;
+        if (USER_SERVICE.equals(name)) return mUserManager;
+        if (STORAGE_SERVICE.equals(name)) return mStorageManager;
+        if (DOWNLOAD_SERVICE.equals(name)) return mDownloadManager;
+        if (KEYGUARD_SERVICE.equals(name)) return mKeyguardManager;
+        if (APP_OPS_SERVICE.equals(name)) return mAppOpsManager;
+        if (ACCOUNT_SERVICE.equals(name)) return mAccountManager;
+        if (AUTOFILL_SERVICE.equals(name)) return mAutofillManager;
+        if (LOCALE_SERVICE.equals(name)) return mLocaleManager;
+        if (SEARCH_SERVICE.equals(name)) return mSearchManager;
+        if (MEDIA_SESSION_SERVICE.equals(name)) return mMediaSessionManager;
+        if (BATTERY_SERVICE.equals(name)) return mBatteryManager;
+        if (INPUT_SERVICE.equals(name)) return mInputManager;
         return null;
     }
 }

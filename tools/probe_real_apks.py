@@ -23,6 +23,9 @@ APPS = [
     ("antennapod",         "https://f-droid.org/repo/de.danoeh.antennapod_3130095.apk"),
     ("aurora_store",       "fdroid:com.aurora.store"),
     ("newpipe",            "fdroid:org.schabi.newpipe"),
+    ("foss_browser",       "fdroid:de.baumann.browser"),
+    ("k9_mail",            "fdroid:com.fsck.k9"),
+    ("gpstest",            "fdroid:com.android.gpstest.osmdroid"),
 ]
 
 

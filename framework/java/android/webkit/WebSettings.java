@@ -1,17 +1,112 @@
 package android.webkit;
 
+import android.content.Context;
+
 public class WebSettings {
+    public static final int LOAD_DEFAULT = -1;
+    public static final int LOAD_CACHE_ELSE_NETWORK = 1;
+    public static final int LOAD_NO_CACHE = 2;
+    public static final int LOAD_CACHE_ONLY = 3;
+
+    public static final int MIXED_CONTENT_ALWAYS_ALLOW = 0;
+    public static final int MIXED_CONTENT_NEVER_ALLOW = 1;
+    public static final int MIXED_CONTENT_COMPATIBILITY_MODE = 2;
+
+    public static final int FORCE_DARK_OFF = 0;
+    public static final int FORCE_DARK_AUTO = 1;
+    public static final int FORCE_DARK_ON = 2;
+
+    public enum LayoutAlgorithm {
+        NORMAL, SINGLE_COLUMN, NARROW_COLUMNS, TEXT_AUTOSIZING
+    }
+
+    public static final String DEFAULT_UA =
+        "Mozilla/5.0 (Linux; Android 14; AFW) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
+
     private boolean mJsEnabled = true;
     private boolean mDomStorage = true;
-    private String mUserAgent = "Mozilla/5.0 (Linux; Android 14; AFW) AppleWebKit/537.36 Chrome/120.0";
+    private boolean mDatabase = true;
+    private boolean mAllowFileAccess = true;
+    private boolean mAllowContentAccess = true;
+    private boolean mSupportZoom = true;
+    private boolean mBuiltInZoom = false;
+    private boolean mDisplayZoom = false;
+    private boolean mWideViewPort = true;
+    private boolean mLoadWithOverview = true;
+    private boolean mLoadsImages = true;
+    private boolean mBlockNetworkImage = false;
+    private boolean mBlockNetworkLoads = false;
+    private boolean mGeolocation = false;
+    private boolean mMultipleWindows = false;
+    private boolean mAutoOpenWindows = false;
+    private boolean mMediaRequiresGesture = true;
+    private boolean mSafeBrowsing = true;
+    private int mCacheMode = LOAD_DEFAULT;
+    private int mMixedContent = MIXED_CONTENT_COMPATIBILITY_MODE;
+    private int mTextZoom = 100;
+    private int mDefaultFontSize = 16;
+    private int mMinimumFontSize = 8;
+    private String mUserAgent = DEFAULT_UA;
+    private LayoutAlgorithm mLayoutAlgorithm = LayoutAlgorithm.TEXT_AUTOSIZING;
+
+    public static String getDefaultUserAgent(Context context) { return DEFAULT_UA; }
 
     public void setJavaScriptEnabled(boolean flag) { mJsEnabled = flag; }
     public boolean getJavaScriptEnabled() { return mJsEnabled; }
     public void setDomStorageEnabled(boolean flag) { mDomStorage = flag; }
     public boolean getDomStorageEnabled() { return mDomStorage; }
-    public void setLoadWithOverviewMode(boolean overview) {}
-    public void setUseWideViewPort(boolean use) {}
-    public void setBuiltInZoomControls(boolean enabled) {}
-    public void setUserAgentString(String ua) { if (ua != null) mUserAgent = ua; }
+    public void setDatabaseEnabled(boolean flag) { mDatabase = flag; }
+    public boolean getDatabaseEnabled() { return mDatabase; }
+    public void setAllowFileAccess(boolean allow) { mAllowFileAccess = allow; }
+    public boolean getAllowFileAccess() { return mAllowFileAccess; }
+    public void setAllowContentAccess(boolean allow) { mAllowContentAccess = allow; }
+    public boolean getAllowContentAccess() { return mAllowContentAccess; }
+    public void setAllowFileAccessFromFileURLs(boolean flag) {}
+    public void setAllowUniversalAccessFromFileURLs(boolean flag) {}
+    public void setSupportZoom(boolean support) { mSupportZoom = support; }
+    public boolean supportZoom() { return mSupportZoom; }
+    public void setBuiltInZoomControls(boolean enabled) { mBuiltInZoom = enabled; }
+    public boolean getBuiltInZoomControls() { return mBuiltInZoom; }
+    public void setDisplayZoomControls(boolean enabled) { mDisplayZoom = enabled; }
+    public boolean getDisplayZoomControls() { return mDisplayZoom; }
+    public void setLoadWithOverviewMode(boolean overview) { mLoadWithOverview = overview; }
+    public boolean getLoadWithOverviewMode() { return mLoadWithOverview; }
+    public void setUseWideViewPort(boolean use) { mWideViewPort = use; }
+    public boolean getUseWideViewPort() { return mWideViewPort; }
+    public void setLoadsImagesAutomatically(boolean flag) { mLoadsImages = flag; }
+    public boolean getLoadsImagesAutomatically() { return mLoadsImages; }
+    public void setBlockNetworkImage(boolean flag) { mBlockNetworkImage = flag; }
+    public boolean getBlockNetworkImage() { return mBlockNetworkImage; }
+    public void setBlockNetworkLoads(boolean flag) { mBlockNetworkLoads = flag; }
+    public boolean getBlockNetworkLoads() { return mBlockNetworkLoads; }
+    public void setGeolocationEnabled(boolean flag) { mGeolocation = flag; }
+    public void setSupportMultipleWindows(boolean support) { mMultipleWindows = support; }
+    public boolean supportMultipleWindows() { return mMultipleWindows; }
+    public void setJavaScriptCanOpenWindowsAutomatically(boolean flag) { mAutoOpenWindows = flag; }
+    public boolean getJavaScriptCanOpenWindowsAutomatically() { return mAutoOpenWindows; }
+    public void setMediaPlaybackRequiresUserGesture(boolean require) { mMediaRequiresGesture = require; }
+    public boolean getMediaPlaybackRequiresUserGesture() { return mMediaRequiresGesture; }
+    public void setSafeBrowsingEnabled(boolean enabled) { mSafeBrowsing = enabled; }
+    public boolean getSafeBrowsingEnabled() { return mSafeBrowsing; }
+    public void setCacheMode(int mode) { mCacheMode = mode; }
+    public int getCacheMode() { return mCacheMode; }
+    public void setMixedContentMode(int mode) { mMixedContent = mode; }
+    public int getMixedContentMode() { return mMixedContent; }
+    public void setTextZoom(int textZoom) { mTextZoom = textZoom > 0 ? textZoom : 100; }
+    public int getTextZoom() { return mTextZoom; }
+    public void setDefaultFontSize(int size) { mDefaultFontSize = size; }
+    public int getDefaultFontSize() { return mDefaultFontSize; }
+    public void setMinimumFontSize(int size) { mMinimumFontSize = size; }
+    public int getMinimumFontSize() { return mMinimumFontSize; }
+    public void setDefaultTextEncodingName(String encoding) {}
+    public String getDefaultTextEncodingName() { return "UTF-8"; }
+    public void setLayoutAlgorithm(LayoutAlgorithm l) { if (l != null) mLayoutAlgorithm = l; }
+    public LayoutAlgorithm getLayoutAlgorithm() { return mLayoutAlgorithm; }
+    public void setSaveFormData(boolean save) {}
+    public void setSavePassword(boolean save) {}
+    public void setNeedInitialFocus(boolean flag) {}
+    public void setForceDark(int forceDark) {}
+    public void setAlgorithmicDarkeningAllowed(boolean allow) {}
+    public void setUserAgentString(String ua) { mUserAgent = (ua != null && !ua.isEmpty()) ? ua : DEFAULT_UA; }
     public String getUserAgentString() { return mUserAgent; }
 }

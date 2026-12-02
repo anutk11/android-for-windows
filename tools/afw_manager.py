@@ -153,6 +153,30 @@ STORE_CATALOG = [
         "desc": "Lightweight open-source YouTube player without Google Play Services.",
         "fdroid": "org.schabi.newpipe",
     },
+    {
+        "id": "foss_browser",
+        "name": "FOSS Browser",
+        "pkg": "de.baumann.browser",
+        "category": "Internet",
+        "desc": "Lightweight open-source Android web browser.",
+        "fdroid": "de.baumann.browser",
+    },
+    {
+        "id": "k9_mail",
+        "name": "K-9 Mail (Thunderbird)",
+        "pkg": "com.fsck.k9",
+        "category": "Internet",
+        "desc": "Open-source IMAP/POP3/SMTP email client.",
+        "fdroid": "com.fsck.k9",
+    },
+    {
+        "id": "gpstest",
+        "name": "GPSTest (GPS & Sensors)",
+        "pkg": "com.android.gpstest.osmdroid",
+        "category": "Navigation",
+        "desc": "Real-time GNSS/GPS & compass visualizer.",
+        "fdroid": "com.android.gpstest.osmdroid",
+    },
 ]
 
 GPS_PRESETS = {
