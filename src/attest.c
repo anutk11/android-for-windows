@@ -82,3 +82,31 @@ const afw_attest *afw_attest_for(const char *sha256_hex, afw_attest *buf, int ma
     *n = m;
     return m ? buf : NULL;
 }
+
+typedef struct {
+    const char *sha256;
+    int         max_unproven;
+    const char *name;
+} art_pin_record;
+
+/* Pinned Android 14 UE1A.230829.036.A1 x86_64 ART runtime system libraries
+ * (measured in bionic-probe CI run 46655042628). Third-party APK libraries are
+ * NEVER in this table and remain strictly gated by afw_gate_ok(). */
+static const art_pin_record g_art_system_pinned[] = {
+    {"cf50ae74f1f5ab98b5145c32204e333d17eafac72aa6de01a7a3f26597f68014", 96, "libart.so"},
+    {"2cbd94a8b8787e500d4c254749608b8bc317709fbd854b147a61b5440b586655", 36, "libartbase.so"},
+    {"08bb2678a1728558a047d9bed2f403f43b17cdd6242b4f437c9dd4bc116b0e55",  2, "libdexfile.so"},
+    {"16f4dcd170af0771c834e458351b26daecd6cf009487d1bb2b92d80d6d0cd8de",  5, "libunwindstack.so"},
+    {"348ad8092d3e91249eef48c81dd78146eb3b4ab2f64867a8c5032845ebd92032",  5, "libprocessgroup.so"},
+};
+
+int afw_attest_art_system_unproven_ok(const char *sha256_hex, int unproven) {
+    int i;
+    if (!sha256_hex || !sha256_hex[0] || unproven < 0) return 0;
+    if (TAMPER("hash")) return 0;
+    for (i = 0; i < (int)(sizeof g_art_system_pinned / sizeof g_art_system_pinned[0]); i++) {
+        if (strcmp(g_art_system_pinned[i].sha256, sha256_hex) == 0)
+            return unproven <= g_art_system_pinned[i].max_unproven;
+    }
+    return 0;
+}

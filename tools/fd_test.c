@@ -96,6 +96,39 @@ int main(void) {
     chk("fcntl(F_GETFL) returns exact O_RDWR|O_LARGEFILE (0x8002)",
         afw_fd_fcntl(fd, LNX_F_GETFL, 0) == (AFW_O_RDWR | LNX_O_LARGEFILE));
     chk("fcntl(unknown) -> -ENOSYS", afw_fd_fcntl(fd, 999, 0) == -LNX_ENOSYS);
+    {
+        struct {
+            int16_t l_type;
+            int16_t l_whence;
+            int32_t pad0;
+            int64_t l_start;
+            int64_t l_len;
+            int32_t l_pid;
+            int32_t pad1;
+        } fl;
+        memset(&fl, 0, sizeof fl);
+        fl.l_type = 1; /* F_WRLCK */
+        fl.l_whence = AFW_SEEK_SET;
+        chk("fcntl(F_SETLK, NULL) -> -EFAULT", afw_fd_fcntl(fd, 6, 0) == -LNX_EFAULT);
+        chk("fcntl(F_SETLK, F_WRLCK) succeeds on O_RDWR", afw_fd_fcntl(fd, 6, (int64_t)(uintptr_t)&fl) == 0);
+        chk("fcntl(F_SETLKW, F_WRLCK) succeeds", afw_fd_fcntl(fd, 7, (int64_t)(uintptr_t)&fl) == 0);
+        chk("fcntl(F_GETLK) reports F_UNLCK", afw_fd_fcntl(fd, 5, (int64_t)(uintptr_t)&fl) == 0 && fl.l_type == 2);
+        chk("fcntl(F_GETLK, F_UNLCK) -> -EINVAL", afw_fd_fcntl(fd, 5, (int64_t)(uintptr_t)&fl) == -LNX_EINVAL);
+        fl.l_type = 1;
+        fl.l_pid = 0;
+        chk("fcntl(F_OFD_SETLKW, l_pid=0) succeeds", afw_fd_fcntl(fd, 38, (int64_t)(uintptr_t)&fl) == 0);
+        fl.l_pid = 42;
+        chk("fcntl(F_OFD_SETLK, l_pid!=0) -> -EINVAL", afw_fd_fcntl(fd, 37, (int64_t)(uintptr_t)&fl) == -LNX_EINVAL);
+        fl.l_pid = 0;
+        fl.l_type = 99;
+        chk("fcntl(F_SETLK, bad l_type) -> -EINVAL", afw_fd_fcntl(fd, 6, (int64_t)(uintptr_t)&fl) == -LNX_EINVAL);
+        chk("flock(LOCK_EX) succeeds", afw_fd_flock(fd, 2) == 0);
+        chk("flock(LOCK_SH|LOCK_NB) succeeds", afw_fd_flock(fd, 1 | 4) == 0);
+        chk("flock(LOCK_UN) succeeds", afw_fd_flock(fd, 8) == 0);
+        chk("flock(bad fd) -> -EBADF", afw_fd_flock(99, 2) == -LNX_EBADF);
+        chk("flock(bad op 0) -> -EINVAL", afw_fd_flock(fd, 0) == -LNX_EINVAL);
+        chk("flock(LOCK_SH|LOCK_EX) -> -EINVAL", afw_fd_flock(fd, 1 | 2) == -LNX_EINVAL);
+    }
 
     /* 4. write, lseek, read, fstat, newfstatat */
     r = afw_fd_write(fd, "hello-afw-", 10);
@@ -488,6 +521,55 @@ int main(void) {
     chk("unlinkat removes file", afw_fd_unlinkat(LNX_AT_FDCWD, path, 0) == 0);
     chk("openat after unlinkat -> -ENOENT", afw_fd_openat(LNX_AT_FDCWD, path, AFW_O_RDONLY, 0) == -LNX_ENOENT);
     chk("newfstatat after unlinkat -> -ENOENT", afw_fd_newfstatat(LNX_AT_FDCWD, path, &st, 0) == -LNX_ENOENT);
+
+    /* 9. G3 pread/pwrite/faccessat and virtual /dev/null + /proc/self/cmdline */
+    {
+        const char *pp = "out/fd_test_pread.dat";
+        int64_t pfd, vfd;
+        char pb[32];
+        (void)afw_fd_unlinkat(LNX_AT_FDCWD, pp, 0);
+        pfd = afw_fd_openat(LNX_AT_FDCWD, pp, AFW_O_RDWR | AFW_O_CREAT | AFW_O_TRUNC, 0644);
+        chk("pwrite at offset 4 + write at 0 preserves cursor",
+            pfd >= 3 && afw_fd_write(pfd, "0123", 4) == 4 &&
+            afw_fd_pwrite(pfd, "WXYZ", 4, 4) == 4 &&
+            afw_fd_lseek(pfd, 0, AFW_SEEK_CUR) == 4);
+        memset(pb, 0, sizeof pb);
+        chk("pread at offset 2 reads \"23WX\" without moving cursor",
+            afw_fd_pread(pfd, pb, 4, 2) == 4 && memcmp(pb, "23WX", 4) == 0 &&
+            afw_fd_lseek(pfd, 0, AFW_SEEK_CUR) == 4);
+        chk("pread negative offset -> -EINVAL", afw_fd_pread(pfd, pb, 4, -1) == -LNX_EINVAL);
+        chk("faccessat existing file -> 0, missing -> -ENOENT",
+            afw_fd_faccessat(LNX_AT_FDCWD, pp, 4, 0) == 0 &&
+            afw_fd_faccessat(LNX_AT_FDCWD, "out/no_such_faccess_file", 0, 0) == -LNX_ENOENT);
+        chk("close + unlink pread test file",
+            afw_fd_close(pfd) == 0 && afw_fd_unlinkat(LNX_AT_FDCWD, pp, 0) == 0);
+
+        vfd = afw_fd_openat(LNX_AT_FDCWD, "/dev/null", AFW_O_RDWR, 0);
+        chk("/dev/null open/write/read/fstat/close",
+            vfd >= 3 && afw_fd_write(vfd, "discard", 7) == 7 &&
+            afw_fd_read(vfd, pb, 8) == 0 && afw_fd_fstat(vfd, &st) == 0 &&
+            afw_fd_close(vfd) == 0);
+
+        vfd = afw_fd_openat(LNX_AT_FDCWD, "/proc/self/cmdline", AFW_O_RDONLY, 0);
+        memset(pb, 0, sizeof pb);
+        chk("/proc/self/cmdline open/read/pread/close",
+            vfd >= 3 && afw_fd_read(vfd, pb, sizeof pb) > 0 &&
+            afw_fd_pread(vfd, pb, 4, 0) == 4 && afw_fd_close(vfd) == 0);
+
+        memset(&st, 0, sizeof st);
+        chk("/__afw_drv__ newfstatat reports S_IFDIR | 0555",
+            afw_fd_newfstatat(LNX_AT_FDCWD, "/__afw_drv__", &st, LNX_AT_SYMLINK_NOFOLLOW) == 0 &&
+            (st.st_mode & S_IFMT_) == S_IFDIR_ && (st.st_mode & 0777u) == 0555u &&
+            st.st_nlink == 2);
+        memset(&st, 0, sizeof st);
+        chk("/__afw_drv__/ trailing-slash newfstatat reports S_IFDIR",
+            afw_fd_newfstatat(LNX_AT_FDCWD, "/__afw_drv__/", &st, 0) == 0 &&
+            (st.st_mode & S_IFMT_) == S_IFDIR_);
+        chk("/__afw_drv__ faccessat allows F_OK/R_OK/X_OK and denies W_OK (-EACCES)",
+            afw_fd_faccessat(LNX_AT_FDCWD, "/__afw_drv__", 0, 0) == 0 &&
+            afw_fd_faccessat(LNX_AT_FDCWD, "/__afw_drv__", 5, 0) == 0 &&
+            afw_fd_faccessat(LNX_AT_FDCWD, "/__afw_drv__", 2, 0) == -13);
+    }
 
     printf("\nfd_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

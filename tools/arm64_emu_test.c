@@ -1,0 +1,336 @@
+/*
+ * arm64_emu_test.c - Host unit tests for src/arm64_emu.c + src/arm64_jit.c:
+ * - ARM64->x86_64 JIT vs Interpreter bit-for-bit equivalence
+ * - 100,000-iteration tight loop native JIT self-chaining + low-RAM cache stats
+ * - ADDS/SUBS flag capture (N/Z/C/V), CSEL, MADD, LDP/STP stack frames, SSE2 FP
+ * - ARMv8.1 LSE Atomics (CAS, LDADD, SWP) & ARMv8.3 PAC/BTI/PRFM hints
+ * - SMULH/UMULH, ADC, CCMP, NEON FP (.4S FADD/FMUL), NEON DUP/UMOV
+ * - JNIEnv vtable callback interception
+ */
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "../src/arm64_emu.h"
+
+static int g_pass = 0, g_fail = 0;
+static void check(const char *what, int ok) {
+    if (ok) g_pass++;
+    else { g_fail++; fprintf(stderr, "FAIL: %s\n", what); }
+}
+
+static SYSV uint64_t mock_jni_cb(int32_t slot, const uint64_t *xargs, const double *dargs, void *ud) {
+    (void)dargs;
+    int *called = (int *)ud;
+    *called = slot;
+    /* Slot 167 = NewStringUTF(env, const char *str) -> return magic handle 0x7777 + x1 */
+    return 0x77770000ULL + (xargs[1] & 0xFFFFULL);
+}
+
+static void run_both_modes(const char *label, const uint32_t *code,
+                           const uint64_t xargs[8], const double dargs[8],
+                           uint64_t expect_x0, int check_d0, double expect_d0) {
+    uint64_t r_interp = 0, r_jit = 0;
+    double d_interp = 0.0, d_jit = 0.0;
+    int rc_i, rc_j;
+
+    afw_arm64_set_jit(0);
+    rc_i = afw_arm64_exec((uint64_t)(uintptr_t)code, xargs, dargs, NULL, NULL, &r_interp, &d_interp);
+    afw_arm64_set_jit(1);
+    rc_j = afw_arm64_exec((uint64_t)(uintptr_t)code, xargs, dargs, NULL, NULL, &r_jit, &d_jit);
+
+    check(label, rc_i == 0 && rc_j == 0 &&
+          (!check_d0 ? (r_interp == expect_x0 && r_jit == expect_x0)
+                     : (fabs(d_interp - expect_d0) < 1e-9 && fabs(d_jit - expect_d0) < 1e-9)));
+}
+
+int main(void) {
+    /* Test 1: ARM64 tight loop sum(1..n) = n*(n+1)/2 for n=10 (JIT + Interp) and n=100000 (JIT)
+     *   mov x1, #0          ; 0xD2800001
+     * loop:
+     *   cbz x0, done        ; 0xB4000080 (off=+4 insns)
+     *   add x1, x1, x0      ; 0x8B000021
+     *   sub x0, x0, #1      ; 0xD1000400
+     *   b loop              ; 0x17FFFFFD (off=-3 insns -> loops inside JIT block!)
+     * done:
+     *   mov x0, x1          ; 0xAA0103E0
+     *   ret                 ; 0xD65F03C0
+     */
+    {
+        static const uint32_t code[] = {
+            0xD2800001u, 0xB4000080u, 0x8B000021u, 0xD1000400u,
+            0x17FFFFFDu, 0xAA0103E0u, 0xD65F03C0u,
+        };
+        uint64_t args10[8] = { 10, 0, 0, 0, 0, 0, 0, 0 };
+        uint64_t args100k[8] = { 100000, 0, 0, 0, 0, 0, 0, 0 };
+        uint64_t r = 0;
+        run_both_modes("ARM64 loop sum(1..10) == 55 (JIT == Interp)", code, args10, NULL, 55ULL, 0, 0.0);
+        afw_arm64_set_jit(1);
+        check("ARM64 100k-iteration tight loop via JIT executes cleanly",
+              afw_arm64_exec((uint64_t)(uintptr_t)code, args100k, NULL, NULL, NULL, &r, NULL) == 0);
+        check("ARM64 100k-iteration tight loop == 5000050000", r == 5000050000ULL);
+    }
+
+    /* Test 2: SSE2 JIT scalar FP (d0 = (d0 + d1) * d2 / d3 = (3.5 + 1.5) * 4.0 / 2.0 = 10.0)
+     *   fadd d0, d0, d1     ; 0x1E612800
+     *   fmul d0, d0, d2     ; 0x1E620800
+     *   fdiv d0, d0, d3     ; 0x1E631800
+     *   ret                 ; 0xD65F03C0
+     */
+    {
+        static const uint32_t code[] = { 0x1E612800u, 0x1E620800u, 0x1E631800u, 0xD65F03C0u };
+        double dargs[8] = { 3.5, 1.5, 4.0, 2.0, 0, 0, 0, 0 };
+        run_both_modes("ARM64 SSE2 JIT FADD+FMUL+FDIV == 10.0 (JIT == Interp)", code, NULL, dargs, 0, 1, 10.0);
+    }
+
+    /* Test 3: FP FMADD (interpreter fallback seamlessly resumes JIT RET) */
+    {
+        static const uint32_t code[] = { 0x1F410800u, 0xD65F03C0u };
+        double dargs[8] = { 3.5, 2.0, 1.25, 0, 0, 0, 0, 0 };
+        run_both_modes("ARM64 FP fmadd == 8.25 (JIT+fallback == Interp)", code, NULL, dargs, 0, 1, 8.25);
+    }
+
+    /* Test 4: ADDS/SUBS flag capture + B.LT + CSEL + MADD (JIT == Interp)
+     *   subs x2, x0, x1        ; 0xEB010002 (if x0 < x1 -> LT)
+     *   csel x3, x0, x1, lt    ; 0x9A81B003 (min(x0, x1))
+     *   madd x0, x3, x1, x0    ; 0x9B010060 (x3 * x1 + x0)
+     *   ret                    ; 0xD65F03C0
+     */
+    {
+        static const uint32_t code[] = { 0xEB010002u, 0x9A81B003u, 0x9B010060u, 0xD65F03C0u };
+        uint64_t a1[8] = { 5, 9, 0, 0, 0, 0, 0, 0 };  /* min=5 -> 5*9+5 = 50 */
+        uint64_t a2[8] = { 12, 4, 0, 0, 0, 0, 0, 0 }; /* min=4 -> 4*4+12 = 28 */
+        run_both_modes("ARM64 SUBS+CSEL(lt)+MADD case 1 == 50 (JIT == Interp)", code, a1, NULL, 50ULL, 0, 0.0);
+        run_both_modes("ARM64 SUBS+CSEL(lt)+MADD case 2 == 28 (JIT == Interp)", code, a2, NULL, 28ULL, 0, 0.0);
+    }
+
+    /* Test 5: JNIEnv vtable call + LDP/STP stack frame (JIT translates prologue/epilogue!) */
+    {
+        static const uint32_t code[] = {
+            0xA9BF7BFDu, /* stp x29, x30, [sp, #-16]! */
+            0xF9400008u, /* ldr x8, [x0] */
+            0xF9429D08u, /* ldr x8, [x8, #0x538] */
+            0xD2824681u, /* movz x1, #0x1234 */
+            0xD63F0100u, /* blr x8 */
+            0xA8C17BFDu, /* ldp x29, x30, [sp], #16 */
+            0xD65F03C0u, /* ret */
+        };
+        int called_slot = -1;
+        uint64_t r = 0;
+        afw_arm64_set_jit(1);
+        check("ARM64 JNIEnv vtable call via JIT executes cleanly",
+              afw_arm64_exec((uint64_t)(uintptr_t)code, NULL, NULL, mock_jni_cb, &called_slot, &r, NULL) == 0);
+        check("JNI callback received exact slot 167 (NewStringUTF)", called_slot == 167);
+        check("JNI return value propagated in x0", r == 0x77771234ULL);
+    }
+
+    /* Test 6: ARMv8.3 PACIASP / BTI / PRFM hints + CLZ + REV */
+    {
+        static const uint32_t code[] = {
+            0xD503233Fu, /* paciasp */
+            0xD503245Fu, /* bti c */
+            0xF9800000u, /* prfm pldl1keep, [x0] (x0 is NOT a valid pointer — must be NOP!) */
+            0xDAC01001u, /* clz x1, x0 */
+            0xDAC00C02u, /* rev x2, x0 */
+            0x8B020020u, /* add x0, x1, x2 */
+            0xD50323BFu, /* autiasp */
+            0xD65F03C0u, /* ret */
+        };
+        uint64_t args[8] = { 0x0000000100000000ULL, 0, 0, 0, 0, 0, 0, 0 };
+        run_both_modes("ARM64 PACIASP/BTI/PRFM + CLZ + REV == 0x0100001F (JIT == Interp)",
+                       code, args, NULL, 0x0100001FULL, 0, 0.0);
+    }
+
+    /* Test 7: ARMv8.1 LSE Atomics: CASAL + LDADDAL + SWPAL on [x0]
+     *   movz x1, #10           ; 0xD2800141 (expected)
+     *   movz x2, #25           ; 0xD2800322 (desired)
+     *   casal x1, x2, [x0]     ; 0xC8E1FC02 (size=3, L=1, o0=1, Rs=1, Rn=0, Rt=2 -> [x0]: 10->25, x1=10)
+     *   movz x3, #17           ; 0xD2800223
+     *   ldaddal x3, x4, [x0]   ; 0xF8E30004 (size=3, A=1, R=1, Rs=3, o3=0, opc=0, Rn=0, Rt=4 -> [x0]: 25->42, x4=25)
+     *   movz x5, #100          ; 0xD2800C85
+     *   swpal x5, x6, [x0]     ; 0xF8E58006 (size=3, A=1, R=1, Rs=5, o3=1, opc=0, Rn=0, Rt=6 -> [x0]: 42->100, x6=42)
+     *   add x0, x1, x4         ; 0x8B040020 (10 + 25 = 35)
+     *   add x0, x0, x6         ; 0x8B060000 (35 + 42 = 77)
+     *   ret                    ; 0xD65F03C0
+     */
+    {
+        static const uint32_t code[] = {
+            0xD2800141u, 0xD2800322u, 0xC8E1FC02u,
+            0xD2800223u, 0xF8E30004u,
+            0xD2800C85u, 0xF8E58006u,
+            0x8B040020u, 0x8B060000u, 0xD65F03C0u,
+        };
+        uint64_t cell = 10;
+        uint64_t args[8] = { (uint64_t)(uintptr_t)&cell, 0, 0, 0, 0, 0, 0, 0 };
+        uint64_t r = 0;
+        afw_arm64_set_jit(1);
+        check("ARM64 LSE CASAL+LDADDAL+SWPAL executes cleanly",
+              afw_arm64_exec((uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL) == 0);
+        check("ARM64 LSE result == 77 and cell == 100", r == 77ULL && cell == 100ULL);
+    }
+
+    /* Test 8: SMULH/UMULH + ADDS/ADC (128-bit arithmetic) + CCMP
+     *   umulh x2, x0, x1       ; 0x9BC17C02 (0x8000000000000000 * 4 >> 64 = 2)
+     *   adds  x3, x0, x0       ; 0xAB000003 (sets C=1, Z=1)
+     *   adc   x0, x2, xzr      ; 0x9A1F0040 (2 + 0 + C(1) = 3)
+     *   ret                    ; 0xD65F03C0
+     */
+    {
+        static const uint32_t code[] = { 0x9BC17C02u, 0xAB000003u, 0x9A1F0040u, 0xD65F03C0u };
+        uint64_t args[8] = { 0x8000000000000000ULL, 4ULL, 0, 0, 0, 0, 0, 0 };
+        run_both_modes("ARM64 UMULH + ADDS(C=1) + ADC == 3 (JIT == Interp)", code, args, NULL, 3ULL, 0, 0.0);
+    }
+
+    /* Test 9: Atomic exclusive increment (LDXR / ADD / STXR on [x0]) */
+    {
+        static const uint32_t code[] = { 0xC85F7C01u, 0x91001421u, 0xC8027C01u, 0xAA0203E0u, 0xD65F03C0u };
+        uint64_t cell = 37;
+        uint64_t args[8] = { (uint64_t)(uintptr_t)&cell, 0, 0, 0, 0, 0, 0, 0 };
+        uint64_t r = 99;
+        check("ARM64 LDXR/STXR atomic executes cleanly",
+              afw_arm64_exec((uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL) == 0);
+        check("ARM64 STXR status == 0 and cell == 42", r == 0 && cell == 42ULL);
+    }
+
+    /* Test 10: 128-bit NEON SIMD integer (MOVI + ADD.4S) + NEON DUP/UMOV + NEON FP FADD.4S
+     *   ldr  q0, [x0]            ; 0x3DC00000 (4 floats: {1.5, 2.5, 3.5, 4.5})
+     *   ldr  q1, [x1]            ; 0x3DC00021 (4 floats: {0.5, 1.5, 2.5, 3.5})
+     *   fadd v2.4s, v0.4s, v1.4s ; 0x4E21D402 (Q=1,U=0,sz=0,rm=1,opc=26,rn=0,rd=2 -> {2,4,6,8})
+     *   str  q2, [x2]            ; 0x3D800042
+     *   movz w3, #99             ; 0x52800C63
+     *   dup  v4.4s, w3           ; 0x4E040C64 (Q=1,op=0,imm5=4,imm4=1,rn=3,rd=4)
+     *   umov w0, v4.s[2]         ; 0x0E143C80 (Q=0,op=0,imm5=0b10100=0x14,imm4=7,rn=4,rd=0)
+     *   ret                      ; 0xD65F03C0
+     */
+    {
+        static const uint32_t code[] = {
+            0x3DC00000u, 0x3DC00021u, 0x4E21D402u, 0x3D800042u,
+            0x52800C63u, 0x4E040C64u, 0x0E143C80u, 0xD65F03C0u,
+        };
+        float a[4] = { 1.5f, 2.5f, 3.5f, 4.5f };
+        float b[4] = { 0.5f, 1.5f, 2.5f, 3.5f };
+        float out[4] = { 0, 0, 0, 0 };
+        uint64_t args[8] = { (uint64_t)(uintptr_t)a, (uint64_t)(uintptr_t)b, (uint64_t)(uintptr_t)out, 0, 0, 0, 0, 0 };
+        uint64_t r = 0;
+        check("ARM64 NEON FADD.4S + DUP + UMOV executes cleanly",
+              afw_arm64_exec((uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL) == 0);
+        check("ARM64 NEON FADD.4S == {2,4,6,8} and UMOV == 99",
+              fabsf(out[0] - 2.0f) < 1e-6f && fabsf(out[1] - 4.0f) < 1e-6f &&
+              fabsf(out[2] - 6.0f) < 1e-6f && fabsf(out[3] - 8.0f) < 1e-6f && r == 99ULL);
+    }
+
+    /* Test 12: FMOV #imm8 (VFPExpandImm double & single: 1.0 + 2.0 + 1.0f == 4.0) */
+    {
+        static const uint32_t code[] = {
+            0x1E6E1000u, /* fmov d0, #1.0 */
+            0x1E601001u, /* fmov d1, #2.0 */
+            0x1E612800u, /* fadd d0, d0, d1 -> 3.0 */
+            0x1E2E1002u, /* fmov s2, #1.0f */
+            0x1E22C042u, /* fcvt d2, s2 */
+            0x1E622800u, /* fadd d0, d0, d2 -> 4.0 */
+            0xD65F03C0u, /* ret */
+        };
+        run_both_modes("ARM64 FMOV #imm8 (1.0 + 2.0 + 1.0f == 4.0)", code, NULL, NULL, 0, 1, 4.0);
+    }
+
+    /* Test 13: NEON MVNI v0.4s, #0 -> 0xFFFFFFFF */
+    {
+        static const uint32_t code[] = {
+            0x6F000400u, /* mvni v0.4s, #0 */
+            0x0E1C3C00u, /* umov w0, v0.s[3] */
+            0xD65F03C0u, /* ret */
+        };
+        run_both_modes("ARM64 NEON MVNI v0.4s, #0 == 0xFFFFFFFF", code, NULL, NULL, 0xFFFFFFFFULL, 0, 0.0);
+    }
+
+    /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
+    {
+        static const uint64_t ro_val = 100ULL;
+        static const uint32_t code[] = {
+            0xF8BFC001u, /* ldapr x1, [x0] (must not write to ro_val!) */
+            0xF8234044u, /* ldsmax x3, x4, [x2] (signed max(-5, 2) -> cell=2, x4=-5) */
+            0x8B040020u, /* add x0, x1, x4 -> 100 + (-5) = 95 */
+            0xD65F03C0u, /* ret */
+        };
+        int64_t cell = -5;
+        uint64_t args[8] = { (uint64_t)(uintptr_t)&ro_val, 0, (uint64_t)(uintptr_t)&cell, 2ULL, 0, 0, 0, 0 };
+        uint64_t r = 0;
+        afw_arm64_set_jit(1);
+        check("ARM64 LDAPR + LDSMAX executes cleanly",
+              afw_arm64_exec((uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL) == 0);
+        check("ARM64 LDAPR + LDSMAX result == 95 and cell == 2", r == 95ULL && cell == 2);
+    }
+
+    /* Test 15: Variable shifts LSRV / ASRV / RORV via JIT == Interpreter */
+    {
+        static const uint32_t code[] = {
+            0x9AC12402u, /* lsrv x2, x0, x1 */
+            0x9AC12803u, /* asrv x3, x0, x1 */
+            0x9AC12C04u, /* rorv x4, x0, x1 */
+            0xCA030040u, /* eor  x0, x2, x3 */
+            0xCA040000u, /* eor  x0, x0, x4 */
+            0xD65F03C0u, /* ret */
+        };
+        uint64_t args[8] = { 0x8000000000000010ULL, 4ULL, 0, 0, 0, 0, 0, 0 };
+        run_both_modes("ARM64 LSRV+ASRV+RORV == 0xF800000000000001 (JIT == Interp)",
+                       code, args, NULL, 0xF800000000000001ULL, 0, 0.0);
+    }
+
+    /* Test 16: Saturating FCVTZS on NaN, +overflow, -overflow (UBSan-clean) */
+    {
+        static const uint32_t code[] = {
+            0x9E780000u, /* fcvtzs x0, d0 */
+            0xD65F03C0u, /* ret */
+        };
+        double d_nan[8]  = { NAN, 0, 0, 0, 0, 0, 0, 0 };
+        double d_pos[8]  = { 1e30, 0, 0, 0, 0, 0, 0, 0 };
+        double d_neg[8]  = { -1e30, 0, 0, 0, 0, 0, 0, 0 };
+        run_both_modes("ARM64 FCVTZS(NaN) == 0", code, NULL, d_nan, 0ULL, 0, 0.0);
+        run_both_modes("ARM64 FCVTZS(+1e30) == INT64_MAX", code, NULL, d_pos, (uint64_t)INT64_MAX, 0, 0.0);
+        run_both_modes("ARM64 FCVTZS(-1e30) == INT64_MIN", code, NULL, d_neg, (uint64_t)INT64_MIN, 0, 0.0);
+    }
+
+    /* Test 17: Scalar FP upper-64-bit zeroing (JIT == Interpreter) */
+    {
+        static const uint32_t code[] = {
+            0x3DC00000u, /* ldr q0, [x0] (upper 64 bits = 0xDEADBEEFCAFEBABE) */
+            0x1E612800u, /* fadd d0, d0, d1 (must zero upper 64 bits of v0) */
+            0x3D800020u, /* str q0, [x1] */
+            0xF9400420u, /* ldr x0, [x1, #8] */
+            0xD65F03C0u, /* ret */
+        };
+        uint64_t in_q[2]  = { 0x4000000000000000ULL /* 2.0 */, 0xDEADBEEFCAFEBABEULL };
+        uint64_t out_q[2] = { 0, 0x1111111111111111ULL };
+        uint64_t args[8]  = { (uint64_t)(uintptr_t)in_q, (uint64_t)(uintptr_t)out_q, 0, 0, 0, 0, 0, 0 };
+        double dargs[8]   = { 0.0, 3.0, 0, 0, 0, 0, 0, 0 };
+        run_both_modes("ARM64 scalar FADD zeroes upper 64 bits of Vd (JIT == Interp)",
+                       code, args, dargs, 0ULL, 0, 0.0);
+    }
+
+    /* Test 18: Negative test — unimplemented LDXP (o1=1) must return -10, never silent NOP */
+    {
+        static const uint32_t code[] = { 0xC87F0801u, 0xD65F03C0u };
+        uint64_t pair[2] = { 1, 2 };
+        uint64_t args[8] = { (uint64_t)(uintptr_t)pair, 0, 0, 0, 0, 0, 0, 0 };
+        uint64_t r = 0;
+        check("ARM64 unimplemented LDXP fails cleanly with -10",
+              afw_arm64_exec((uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL) == -10);
+    }
+
+    /* Test 19: Verify JIT telemetry and low-RAM footprint (< 2 MB fixed cache) */
+    {
+        uint64_t blocks = 0, jit_insns = 0, interp_insns = 0;
+        uint32_t used = 0, cap = 0;
+        afw_arm64_get_stats(&blocks, &jit_insns, &interp_insns, &used, &cap);
+        printf("arm64_jit_stats: blocks=%llu jit_insns=%llu interp_insns=%llu cache=%u/%u bytes\n",
+               (unsigned long long)blocks, (unsigned long long)jit_insns,
+               (unsigned long long)interp_insns, used, cap);
+        check("JIT compiled native x86_64 blocks", blocks >= 5);
+        check("JIT executed > 400,000 guest ARM64 instructions natively", jit_insns >= 400000ULL);
+        check("JIT cache stays strictly bounded to 2 MB low-RAM cap", cap == 2u * 1024u * 1024u && used > 0 && used < cap);
+    }
+
+    printf("arm64_emu_test: %d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}

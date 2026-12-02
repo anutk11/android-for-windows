@@ -1,0 +1,40 @@
+package android.view;
+
+import android.graphics.Point;
+import android.util.DisplayMetrics;
+import com.afw.AfwHost;
+
+public class Display {
+    public static final int DEFAULT_DISPLAY = 0;
+    public static final int STATE_UNKNOWN = 0;
+    public static final int STATE_OFF = 1;
+    public static final int STATE_ON = 2;
+
+    public int getDisplayId() { return DEFAULT_DISPLAY; }
+    public int getState() { return STATE_ON; }
+    public int getRotation() { return Surface.ROTATION_0; }
+    public float getRefreshRate() { return 60.0f; }
+    public String getName() { return "AFW Primary Display"; }
+
+    public void getMetrics(DisplayMetrics out) {
+        if (out == null) return;
+        out.widthPixels = AfwHost.getWidth();
+        out.heightPixels = AfwHost.getHeight();
+        out.density = 1.0f;
+        out.scaledDensity = 1.0f;
+        out.densityDpi = 160;
+        out.xdpi = 160f;
+        out.ydpi = 160f;
+    }
+
+    public void getRealMetrics(DisplayMetrics out) { getMetrics(out); }
+
+    public void getSize(Point outSize) {
+        if (outSize != null) outSize.set(AfwHost.getWidth(), AfwHost.getHeight());
+    }
+
+    public void getRealSize(Point outSize) { getSize(outSize); }
+
+    public int getWidth() { return AfwHost.getWidth(); }
+    public int getHeight() { return AfwHost.getHeight(); }
+}
