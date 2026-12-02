@@ -390,6 +390,15 @@ public class TypedArray implements AutoCloseable {
         if (a != null && a.valueType == AfwAxml.TYPE_REFERENCE && a.valueData != 0) {
             return a.valueData;
         }
+        if (a == null) {
+            int attrId = mAttrs[index];
+            String name = attrName(index);
+            if (attrId == 0x01010034 || (name != null
+                    && ("textAppearance".equals(name) || name.endsWith("TextAppearance")
+                        || name.startsWith("textAppearance")))) {
+                return 0x0103003e; // android.R.style.TextAppearance
+            }
+        }
         return defValue;
     }
 

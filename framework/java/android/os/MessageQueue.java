@@ -1,0 +1,87 @@
+package android.os;
+
+import java.io.FileDescriptor;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Pure-Java MessageQueue backing Looper.mQueue (used by StrictMode, Jetpack Compose, FragmentManager). */
+public final class MessageQueue {
+    public interface IdleHandler {
+        boolean queueIdle();
+    }
+
+    public interface OnFileDescriptorEventListener {
+        int EVENT_INPUT = 1 << 0;
+        int EVENT_OUTPUT = 1 << 1;
+        int EVENT_ERROR = 1 << 2;
+
+        int onFileDescriptorEvents(FileDescriptor fd, int events);
+    }
+
+    private final Looper mLooper;
+    private final List<IdleHandler> mIdleHandlers = new ArrayList<>();
+    private int mNextBarrierToken = 1;
+
+    MessageQueue() {
+        this(null);
+    }
+
+    MessageQueue(Looper looper) {
+        mLooper = looper;
+    }
+
+    public boolean isIdle() {
+        return mLooper == null || mLooper.isQueueIdle();
+    }
+
+    public void addIdleHandler(IdleHandler handler) {
+        if (handler == null) {
+            throw new NullPointerException("Can't add a null IdleHandler");
+        }
+        synchronized (this) {
+            if (!mIdleHandlers.contains(handler)) {
+                mIdleHandlers.add(handler);
+            }
+        }
+    }
+
+    public void removeIdleHandler(IdleHandler handler) {
+        synchronized (this) {
+            mIdleHandlers.remove(handler);
+        }
+    }
+
+    void runIdleHandlers() {
+        IdleHandler[] snapshot;
+        synchronized (this) {
+            if (mIdleHandlers.isEmpty()) return;
+            snapshot = mIdleHandlers.toArray(new IdleHandler[0]);
+        }
+        for (IdleHandler h : snapshot) {
+            boolean keep = false;
+            try {
+                keep = h.queueIdle();
+            } catch (Throwable ignored) {}
+            if (!keep) {
+                synchronized (this) {
+                    mIdleHandlers.remove(h);
+                }
+            }
+        }
+    }
+
+    public void addOnFileDescriptorEventListener(FileDescriptor fd, int events,
+                                                 OnFileDescriptorEventListener listener) {
+        if (fd == null || listener == null) {
+            throw new IllegalArgumentException("fd and listener must not be null");
+        }
+    }
+
+    public void removeOnFileDescriptorEventListener(FileDescriptor fd) {}
+
+    public synchronized int postSyncBarrier() {
+        return mNextBarrierToken++;
+    }
+
+    public void removeSyncBarrier(int token) {}
+}

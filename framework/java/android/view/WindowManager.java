@@ -53,6 +53,19 @@ public interface WindowManager {
     }
 
     Display getDefaultDisplay();
+    default WindowMetrics getCurrentWindowMetrics() {
+        int w = 420, h = 740;
+        try {
+            int hw = com.afw.AfwHost.getWidth();
+            int hh = com.afw.AfwHost.getHeight();
+            if (hw > 0) w = hw;
+            if (hh > 0) h = hh;
+        } catch (Throwable ignored) {}
+        return new WindowMetrics(new android.graphics.Rect(0, 0, w, h), WindowInsets.CONSUMED);
+    }
+    default WindowMetrics getMaximumWindowMetrics() {
+        return getCurrentWindowMetrics();
+    }
     default void addView(View view, ViewGroup.LayoutParams params) {}
     default void updateViewLayout(View view, ViewGroup.LayoutParams params) {}
     default void removeView(View view) {}

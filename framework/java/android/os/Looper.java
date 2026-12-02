@@ -8,10 +8,14 @@ public final class Looper {
     private static final ThreadLocal<Looper> sThreadLocal = new ThreadLocal<>();
     private static Looper sMainLooper;
     private final Thread mThread;
-    private final List<Message> mQueue = new ArrayList<>();
+    private final List<Message> mMessages = new ArrayList<>();
+    final MessageQueue mQueue;
     private boolean mQuit = false;
 
-    private Looper(Thread t) { mThread = t; }
+    private Looper(Thread t) {
+        mThread = t;
+        mQueue = new MessageQueue(this);
+    }
 
     public static void prepare() {
         if (sThreadLocal.get() == null) sThreadLocal.set(new Looper(Thread.currentThread()));
@@ -29,23 +33,38 @@ public final class Looper {
     }
 
     public static Looper myLooper() { return sThreadLocal.get(); }
+
+    public static MessageQueue myQueue() {
+        Looper l = myLooper();
+        return l != null ? l.mQueue : null;
+    }
+
+    public MessageQueue getQueue() { return mQueue; }
     public Thread getThread() { return mThread; }
+    public boolean isCurrentThread() { return Thread.currentThread() == mThread; }
+
+    boolean isQueueIdle() {
+        long now = SystemClock.uptimeMillis();
+        synchronized (mMessages) {
+            return mMessages.isEmpty() || mMessages.get(0).when > now;
+        }
+    }
 
     void enqueue(Message msg, long uptimeMillis) {
-        synchronized (mQueue) {
+        synchronized (mMessages) {
             msg.when = uptimeMillis;
-            int idx = mQueue.size();
-            for (int i = 0; i < mQueue.size(); i++) {
-                if (uptimeMillis < mQueue.get(i).when) { idx = i; break; }
+            int idx = mMessages.size();
+            for (int i = 0; i < mMessages.size(); i++) {
+                if (uptimeMillis < mMessages.get(i).when) { idx = i; break; }
             }
-            mQueue.add(idx, msg);
-            mQueue.notifyAll();
+            mMessages.add(idx, msg);
+            mMessages.notifyAll();
         }
     }
 
     void removeMessages(Handler h, int what) {
-        synchronized (mQueue) {
-            Iterator<Message> it = mQueue.iterator();
+        synchronized (mMessages) {
+            Iterator<Message> it = mMessages.iterator();
             while (it.hasNext()) {
                 Message m = it.next();
                 if (m.target == h && m.what == what) it.remove();
@@ -54,8 +73,8 @@ public final class Looper {
     }
 
     void removeCallbacks(Handler h, Runnable r) {
-        synchronized (mQueue) {
-            Iterator<Message> it = mQueue.iterator();
+        synchronized (mMessages) {
+            Iterator<Message> it = mMessages.iterator();
             while (it.hasNext()) {
                 Message m = it.next();
                 if (m.target == h && (r == null || m.callback == r)) it.remove();
@@ -64,8 +83,8 @@ public final class Looper {
     }
 
     void removeAll(Handler h) {
-        synchronized (mQueue) {
-            Iterator<Message> it = mQueue.iterator();
+        synchronized (mMessages) {
+            Iterator<Message> it = mMessages.iterator();
             while (it.hasNext()) {
                 if (it.next().target == h) it.remove();
             }
@@ -75,8 +94,8 @@ public final class Looper {
     public void drainDueMessages() {
         long now = SystemClock.uptimeMillis();
         List<Message> due = new ArrayList<>();
-        synchronized (mQueue) {
-            Iterator<Message> it = mQueue.iterator();
+        synchronized (mMessages) {
+            Iterator<Message> it = mMessages.iterator();
             while (it.hasNext()) {
                 Message m = it.next();
                 if (m.when <= now) {
@@ -91,6 +110,9 @@ public final class Looper {
             if (m.target != null) m.target.dispatchMessage(m);
             else if (m.callback != null) m.callback.run();
         }
+        if (isQueueIdle()) {
+            mQueue.runIdleHandlers();
+        }
     }
 
     public static void loop() {
@@ -98,22 +120,22 @@ public final class Looper {
         if (looper == null) throw new RuntimeException("No Looper; Looper.prepare() wasn't called");
         while (!looper.mQuit) {
             looper.drainDueMessages();
-            synchronized (looper.mQueue) {
+            synchronized (looper.mMessages) {
                 if (looper.mQuit) break;
                 try {
                     long wait = 16;
-                    if (!looper.mQueue.isEmpty()) {
-                        long delta = looper.mQueue.get(0).when - SystemClock.uptimeMillis();
+                    if (!looper.mMessages.isEmpty()) {
+                        long delta = looper.mMessages.get(0).when - SystemClock.uptimeMillis();
                         wait = Math.max(1, Math.min(wait, delta));
                     }
-                    looper.mQueue.wait(wait);
+                    looper.mMessages.wait(wait);
                 } catch (InterruptedException ignored) {}
             }
         }
     }
 
     public void quit() {
-        synchronized (mQueue) { mQuit = true; mQueue.notifyAll(); }
+        synchronized (mMessages) { mQuit = true; mMessages.notifyAll(); }
     }
     public void quitSafely() { quit(); }
 }
