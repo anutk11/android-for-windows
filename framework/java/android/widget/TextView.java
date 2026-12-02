@@ -124,7 +124,7 @@ public class TextView extends View {
     public Drawable getTextCursorDrawable() { return mTextCursorDrawable; }
     public void setTextCursorDrawable(Drawable textCursorDrawable) { mTextCursorDrawable = textCursorDrawable; }
     public void setTextCursorDrawable(int textCursorDrawable) {
-        mTextCursorDrawable = (mContext != null && textCursorDrawable != 0)
+        mTextCursorDrawable = (mContext != null && mContext.getResources() != null && textCursorDrawable != 0)
             ? mContext.getDrawable(textCursorDrawable) : null;
     }
 

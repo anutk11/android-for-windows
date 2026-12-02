@@ -3,12 +3,21 @@ package android.app;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.os.Bundle;
+import android.view.ActionMode;
+import android.view.ContextMenu;
+import android.view.KeyEvent;
 import android.view.LayoutInflater;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.view.MotionEvent;
+import android.view.SearchEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityEvent;
 
-public class Dialog implements DialogInterface {
+public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callback, View.OnCreateContextMenuListener {
     protected final Context mContext;
     protected final Window mWindow;
     protected Activity mOwnerActivity;
@@ -31,6 +40,7 @@ public class Dialog implements DialogInterface {
     public Dialog(Context context, int themeResId) {
         mContext = context;
         mWindow = new Window(context);
+        mWindow.setCallback(this);
         if (context instanceof Activity) {
             mOwnerActivity = (Activity) context;
         }
@@ -46,11 +56,27 @@ public class Dialog implements DialogInterface {
     protected void onStart() {}
     protected void onStop() {}
 
+    public Bundle onSaveInstanceState() {
+        Bundle b = new Bundle();
+        b.putBoolean("android:dialogShowing", mShowing);
+        return b;
+    }
+
+    public void onRestoreInstanceState(Bundle savedInstanceState) {
+        if (savedInstanceState != null && savedInstanceState.getBoolean("android:dialogShowing", false)) {
+            show();
+        }
+    }
+
     public void create() {
         if (!mCreated) {
             mCreated = true;
             onCreate(null);
         }
+    }
+
+    public void onBackPressed() {
+        if (mCancelable) cancel();
     }
 
     public void setTitle(CharSequence title) { mTitle = title; }
@@ -87,6 +113,8 @@ public class Dialog implements DialogInterface {
         return mContentView != null ? mContentView.findViewById(id) : null;
     }
 
+    public View getCurrentFocus() { return null; }
+    public void invalidateOptionsMenu() {}
     public boolean requestWindowFeature(int featureId) { return true; }
     public Window getWindow() { return mWindow; }
     public LayoutInflater getLayoutInflater() { return LayoutInflater.from(mContext); }
@@ -147,4 +175,73 @@ public class Dialog implements DialogInterface {
 
     public boolean isShowing() { return mShowing; }
     public Context getContext() { return mContext; }
+
+    // KeyEvent.Callback implementation
+    @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            onBackPressed();
+            return true;
+        }
+        return false;
+    }
+    @Override public boolean onKeyLongPress(int keyCode, KeyEvent event) { return false; }
+    @Override public boolean onKeyUp(int keyCode, KeyEvent event) { return false; }
+    @Override public boolean onKeyMultiple(int keyCode, int count, KeyEvent event) { return false; }
+    public boolean onKeyShortcut(int keyCode, KeyEvent event) { return false; }
+    public boolean onTouchEvent(MotionEvent event) { return false; }
+    public boolean onTrackballEvent(MotionEvent event) { return false; }
+    public boolean onGenericMotionEvent(MotionEvent event) { return false; }
+
+    // View.OnCreateContextMenuListener implementation
+    @Override public void onCreateContextMenu(ContextMenu menu, View v, ContextMenu.ContextMenuInfo menuInfo) {}
+
+    // Window.Callback implementation
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event == null) return false;
+        if (mOnKeyListener != null && mOnKeyListener.onKey(this, event.getKeyCode(), event)) {
+            return true;
+        }
+        if (mWindow != null && mWindow.getDecorView() != null
+                && mWindow.getDecorView().dispatchKeyEvent(event)) {
+            return true;
+        }
+        return event.getAction() == KeyEvent.ACTION_DOWN
+            ? onKeyDown(event.getKeyCode(), event)
+            : onKeyUp(event.getKeyCode(), event);
+    }
+    @Override public boolean dispatchKeyShortcutEvent(KeyEvent event) {
+        return event != null && onKeyShortcut(event.getKeyCode(), event);
+    }
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if (event == null) return false;
+        if (mWindow != null && mWindow.getDecorView() != null
+                && mWindow.getDecorView().dispatchTouchEvent(event)) {
+            return true;
+        }
+        return onTouchEvent(event);
+    }
+    @Override public boolean dispatchTrackballEvent(MotionEvent event) {
+        return event != null && onTrackballEvent(event);
+    }
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        return event != null && onGenericMotionEvent(event);
+    }
+    @Override public boolean dispatchPopulateAccessibilityEvent(AccessibilityEvent event) { return false; }
+    @Override public View onCreatePanelView(int featureId) { return null; }
+    @Override public boolean onCreatePanelMenu(int featureId, Menu menu) { return false; }
+    @Override public boolean onPreparePanel(int featureId, View view, Menu menu) { return false; }
+    @Override public boolean onMenuOpened(int featureId, Menu menu) { return false; }
+    @Override public boolean onMenuItemSelected(int featureId, MenuItem item) { return false; }
+    @Override public void onWindowAttributesChanged(WindowManager.LayoutParams attrs) {}
+    @Override public void onContentChanged() {}
+    @Override public void onWindowFocusChanged(boolean hasFocus) {}
+    @Override public void onAttachedToWindow() {}
+    @Override public void onDetachedFromWindow() {}
+    @Override public void onPanelClosed(int featureId, Menu menu) {}
+    @Override public boolean onSearchRequested() { return false; }
+    @Override public boolean onSearchRequested(SearchEvent searchEvent) { return false; }
+    @Override public ActionMode onWindowStartingActionMode(ActionMode.Callback callback) { return null; }
+    @Override public ActionMode onWindowStartingActionMode(ActionMode.Callback callback, int type) { return null; }
+    @Override public void onActionModeStarted(ActionMode mode) {}
+    @Override public void onActionModeFinished(ActionMode mode) {}
 }

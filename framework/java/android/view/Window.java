@@ -48,6 +48,8 @@ public class Window {
         ActionMode onWindowStartingActionMode(ActionMode.Callback callback, int type);
         void onActionModeStarted(ActionMode mode);
         void onActionModeFinished(ActionMode mode);
+        default void onProvideKeyboardShortcuts(java.util.List<KeyboardShortcutGroup> data, Menu menu, int deviceId) {}
+        default void onPointerCaptureChanged(boolean hasCapture) {}
     }
 
     private final Context mContext;

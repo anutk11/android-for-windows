@@ -53,6 +53,25 @@ public class ActivityManager {
         return Collections.singletonList(info);
     }
 
+    public static class RecentTaskInfo {
+        public int id;
+        public int persistentId;
+        public android.content.Intent baseIntent;
+    }
+
+    public static class AppTask {
+        AppTask() {}
+        public void finishAndRemoveTask() {}
+        public void moveToFront() {}
+        public void setExcludeFromRecents(boolean exclude) {}
+        public void startActivity(android.content.Context context, android.content.Intent intent, android.os.Bundle options) {}
+        public RecentTaskInfo getTaskInfo() { return null; }
+    }
+
+    public List<AppTask> getAppTasks() {
+        return Collections.emptyList();
+    }
+
     public static void getMyMemoryState(RunningAppProcessInfo outState) {
         if (outState != null) {
             outState.importance = RunningAppProcessInfo.IMPORTANCE_FOREGROUND;

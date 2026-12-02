@@ -402,10 +402,14 @@ public class View implements Drawable.Callback {
 
     private AccessibilityDelegate mAccessibilityDelegate;
     private Drawable mForeground;
+    private int mImportantForAutofill = 0;
+    private String[] mAutofillHints;
 
-    public void setAutofillHints(String... autofillHints) {}
-    public void setImportantForAutofill(int mode) {}
-    public int getImportantForAutofill() { return 0; }
+    public void setAutofillHints(String... autofillHints) {
+        mAutofillHints = autofillHints != null ? autofillHints.clone() : null;
+    }
+    public void setImportantForAutofill(int mode) { mImportantForAutofill = mode; }
+    public int getImportantForAutofill() { return mImportantForAutofill; }
     public void setAccessibilityDelegate(AccessibilityDelegate delegate) { mAccessibilityDelegate = delegate; }
     public AccessibilityDelegate getAccessibilityDelegate() { return mAccessibilityDelegate; }
     public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcher() {
@@ -733,6 +737,10 @@ public class View implements Drawable.Callback {
     private CharSequence mStateDescription;
     private boolean mScreenReaderFocusable = false;
     private boolean mAccessibilityHeading = false;
+    private android.view.autofill.AutofillId mAutofillId;
+    private android.view.WindowInsetsAnimation.Callback mWindowInsetsAnimationCallback;
+    private static final java.util.concurrent.atomic.AtomicInteger sNextAutofillId =
+        new java.util.concurrent.atomic.AtomicInteger(1);
 
     public void setAccessibilityPaneTitle(CharSequence accessibilityPaneTitle) {
         mAccessibilityPaneTitle = accessibilityPaneTitle;
@@ -750,6 +758,25 @@ public class View implements Drawable.Callback {
         mAccessibilityHeading = isHeading;
     }
     public boolean isAccessibilityHeading() { return mAccessibilityHeading; }
+
+    public final android.view.autofill.AutofillId getAutofillId() {
+        if (mAutofillId == null) {
+            mAutofillId = new android.view.autofill.AutofillId(sNextAutofillId.getAndIncrement());
+        }
+        return mAutofillId;
+    }
+    public void setAutofillId(android.view.autofill.AutofillId id) { mAutofillId = id; }
+    public final boolean isImportantForAutofill() {
+        int mode = getImportantForAutofill();
+        return mode != 2 && mode != 8;
+    }
+    public String[] getAutofillHints() { return mAutofillHints != null ? mAutofillHints.clone() : null; }
+    public int getAutofillType() { return 0; }
+    public android.view.autofill.AutofillValue getAutofillValue() { return null; }
+
+    public void setWindowInsetsAnimationCallback(android.view.WindowInsetsAnimation.Callback callback) {
+        mWindowInsetsAnimationCallback = callback;
+    }
 
     public void bringToFront() {
         if (mParent != null) mParent.bringChildToFront(this);

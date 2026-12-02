@@ -155,13 +155,25 @@ public class Color {
         return s != 0 ? -val : val;
     }
 
+    private static float linearToSrgb(float c) {
+        if (Float.isNaN(c) || c <= 0f) return 0f;
+        if (c >= 1f) return 1f;
+        return c <= 0.0031308f ? 12.92f * c : (float) (1.055 * Math.pow(c, 1.0 / 2.4) - 0.055);
+    }
+
     public static int toArgb(long color) {
-        if ((color & 0x3FL) == 0L) {
+        int csId = (int) (color & 0x3FL);
+        if (csId == 0) {
             return (int) (color >>> 32);
         }
         float r = halfToFloat((int) ((color >>> 48) & 0xFFFFL));
         float g = halfToFloat((int) ((color >>> 32) & 0xFFFFL));
         float b = halfToFloat((int) ((color >>> 16) & 0xFFFFL));
+        if (csId == 1 || csId == 3) {
+            r = linearToSrgb(r);
+            g = linearToSrgb(g);
+            b = linearToSrgb(b);
+        }
         float a = ((color >>> 6) & 0x3FFL) / 1023.0f;
         int ia = Math.max(0, Math.min(255, Math.round(a * 255.0f)));
         int ir = Float.isNaN(r) ? 0 : Math.max(0, Math.min(255, Math.round(r * 255.0f)));

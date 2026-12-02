@@ -24,10 +24,16 @@ public final class Log {
 
     public static String getStackTraceString(Throwable tr) {
         if (tr == null) return "";
-        Throwable t = tr;
-        while (t != null) {
-            if (t instanceof UnknownHostException) return "";
-            t = t.getCause();
+        Throwable slow = tr;
+        Throwable fast = tr;
+        while (fast != null) {
+            if (fast instanceof UnknownHostException) return "";
+            fast = fast.getCause();
+            if (fast == null) break;
+            if (fast instanceof UnknownHostException) return "";
+            fast = fast.getCause();
+            slow = slow.getCause();
+            if (fast == slow) break;
         }
         StringWriter sw = new StringWriter();
         PrintWriter pw = new PrintWriter(sw);

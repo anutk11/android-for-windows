@@ -166,8 +166,14 @@ public class Paint {
     public int getColor() { return mColor; }
     public long getColorLong() { return mColorLong; }
     public void setAlpha(int a) {
-        mColor = ((a & 0xFF) << 24) | (mColor & 0x00FFFFFF);
-        mColorLong = Color.pack(mColor);
+        int clamped = a & 0xFF;
+        mColor = (clamped << 24) | (mColor & 0x00FFFFFF);
+        if ((mColorLong & 0x3FL) == 0L) {
+            mColorLong = Color.pack(mColor);
+        } else {
+            long a10 = Math.round((clamped / 255.0f) * 1023.0f) & 0x3FFL;
+            mColorLong = (mColorLong & ~(0x3FFL << 6)) | (a10 << 6);
+        }
     }
     public int getAlpha() { return (mColor >>> 24) & 0xFF; }
     public void setARGB(int a, int r, int g, int b) {

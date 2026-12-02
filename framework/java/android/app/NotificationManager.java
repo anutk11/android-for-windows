@@ -16,6 +16,14 @@ public class NotificationManager {
     private final Map<String, NotificationChannel> mChannels = new HashMap<>();
     private final Map<String, NotificationChannelGroup> mChannelGroups = new HashMap<>();
 
+    public void notify(int id, Notification notification) {
+        Log.i("NotificationManager", "[NOTIFY] id=" + id + " " + notification);
+    }
+
+    public void notify(String tag, int id, Notification notification) {
+        Log.i("NotificationManager", "[NOTIFY] tag=" + tag + " id=" + id);
+    }
+
     public void notify(int id, Object notification) {
         Log.i("NotificationManager", "[NOTIFY] id=" + id + " " + notification);
     }

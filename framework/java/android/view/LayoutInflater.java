@@ -304,7 +304,20 @@ public class LayoutInflater {
                 int p = decodeDim(a, 0);
                 if (p > 0) v.setPadding(v.getPaddingLeft(), p, v.getPaddingRight(), p);
             } else if ("animateLayoutChanges".equals(n) && v instanceof ViewGroup) {
-                if (a.valueData != 0 || "true".equalsIgnoreCase(a.stringValue)) {
+                boolean animate = false;
+                if (a.valueType == AfwAxml.TYPE_INT_BOOLEAN || a.valueType == AfwAxml.TYPE_INT_DEC || a.valueType == AfwAxml.TYPE_INT_HEX) {
+                    animate = a.valueData != 0;
+                } else if (a.valueType == AfwAxml.TYPE_STRING) {
+                    animate = "true".equalsIgnoreCase(a.stringValue);
+                } else if (a.valueType == AfwAxml.TYPE_REFERENCE && a.valueData != 0 && mContext != null && mContext.getResources() != null) {
+                    animate = mContext.getResources().getBoolean(a.valueData);
+                } else if (a.valueType == android.util.TypedValue.TYPE_ATTRIBUTE && a.valueData != 0 && mContext != null) {
+                    android.util.TypedValue tv = new android.util.TypedValue();
+                    if (mContext.getTheme().resolveAttribute(a.valueData, tv, true)) {
+                        animate = (tv.type >= 0x10 && tv.type <= 0x12) && tv.data != 0;
+                    }
+                }
+                if (animate) {
                     ((ViewGroup) v).setLayoutTransition(new android.animation.LayoutTransition());
                 }
             }
