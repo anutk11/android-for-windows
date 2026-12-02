@@ -35,6 +35,11 @@ public class View implements Drawable.Callback {
     public static final int FOCUS_RIGHT = 66;
     public static final int FOCUS_FORWARD = 2;
     public static final int FOCUS_BACKWARD = 1;
+    public static final int NOT_FOCUSABLE = 0x00000000;
+    public static final int FOCUSABLE = 0x00000001;
+    public static final int FOCUSABLE_AUTO = 0x00000010;
+    public static final int FOCUSABLES_ALL = 0x00000000;
+    public static final int FOCUSABLES_TOUCH_MODE = 0x00000001;
     public static final int MEASURED_SIZE_MASK = 0x00ffffff;
     public static final int MEASURED_STATE_MASK = 0xff000000;
     public static final int MEASURED_STATE_TOO_SMALL = 0x01000000;
@@ -250,9 +255,58 @@ public class View implements Drawable.Callback {
     public void setClickable(boolean c) { mClickable = c; }
     public boolean isLongClickable() { return mLongClickable; }
     public void setLongClickable(boolean lc) { mLongClickable = lc; }
-    public boolean isFocusable() { return mFocusable; }
-    public void setFocusable(boolean f) { mFocusable = f; }
-    public void setFocusableInTouchMode(boolean f) { mFocusable = f; }
+    private int mFocusableMode = FOCUSABLE_AUTO;
+    private boolean mFocusableInTouchMode = false;
+    private boolean mKeyboardNavigationCluster = false;
+    private boolean mForceDarkAllowed = true;
+    private boolean mPreferKeepClear = false;
+    private List<Rect> mSystemGestureExclusionRects = java.util.Collections.emptyList();
+    private List<Rect> mPreferKeepClearRects = java.util.Collections.emptyList();
+    private int mImportantForContentCapture = 0;
+    private android.view.contentcapture.ContentCaptureSession mContentCaptureSession;
+
+    public final boolean isFocusable() { return mFocusable || mFocusableMode == FOCUSABLE; }
+    public int getFocusable() { return mFocusableMode; }
+    public void setFocusable(boolean f) {
+        mFocusable = f;
+        mFocusableMode = f ? FOCUSABLE : NOT_FOCUSABLE;
+    }
+    public void setFocusable(int focusable) {
+        mFocusableMode = focusable;
+        mFocusable = (focusable == FOCUSABLE);
+    }
+    public void setFocusableInTouchMode(boolean f) {
+        mFocusableInTouchMode = f;
+        if (f) setFocusable(true);
+    }
+    public final boolean isFocusableInTouchMode() { return mFocusableInTouchMode; }
+    public boolean hasFocusable() { return mVisibility == VISIBLE && isFocusable(); }
+    public boolean hasExplicitFocusable() { return mVisibility == VISIBLE && mFocusableMode == FOCUSABLE; }
+    public final boolean isKeyboardNavigationCluster() { return mKeyboardNavigationCluster; }
+    public void setKeyboardNavigationCluster(boolean isCluster) { mKeyboardNavigationCluster = isCluster; }
+    public boolean restoreDefaultFocus() { return requestFocus(); }
+    public boolean isForceDarkAllowed() { return mForceDarkAllowed; }
+    public void setForceDarkAllowed(boolean allow) { mForceDarkAllowed = allow; }
+    public void setSystemGestureExclusionRects(List<Rect> rects) {
+        mSystemGestureExclusionRects = rects != null ? new ArrayList<>(rects) : java.util.Collections.<Rect>emptyList();
+    }
+    public List<Rect> getSystemGestureExclusionRects() { return mSystemGestureExclusionRects; }
+    public final void setPreferKeepClear(boolean preferKeepClear) { mPreferKeepClear = preferKeepClear; }
+    public final boolean isPreferKeepClear() { return mPreferKeepClear; }
+    public final void setPreferKeepClearRects(List<Rect> rects) {
+        mPreferKeepClearRects = rects != null ? new ArrayList<>(rects) : java.util.Collections.<Rect>emptyList();
+    }
+    public final List<Rect> getPreferKeepClearRects() { return mPreferKeepClearRects; }
+    public int getImportantForContentCapture() { return mImportantForContentCapture; }
+    public void setImportantForContentCapture(int mode) { mImportantForContentCapture = mode; }
+    public final boolean isImportantForContentCapture() { return mImportantForContentCapture != 2 && mImportantForContentCapture != 8; }
+    public void setContentCaptureSession(android.view.contentcapture.ContentCaptureSession session) {
+        mContentCaptureSession = session;
+    }
+    public final android.view.contentcapture.ContentCaptureSession getContentCaptureSession() {
+        return mContentCaptureSession;
+    }
+    public void setRenderEffect(android.graphics.RenderEffect renderEffect) {}
     public boolean isPressed() { return mPressed; }
     public void setPressed(boolean p) { mPressed = p; }
     public boolean isSelected() { return mSelected; }

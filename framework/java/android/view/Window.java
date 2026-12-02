@@ -140,10 +140,30 @@ public class Window {
     public void clearFlags(int flags) { mAttributes.flags &= ~flags; }
     public void setSoftInputMode(int mode) { mAttributes.softInputMode = mode; }
     public void setLayout(int width, int height) { mAttributes.width = width; mAttributes.height = height; }
+    public void setGravity(int gravity) { mAttributes.gravity = gravity; }
+    public void setType(int type) { mAttributes.type = type; }
+    public void setFormat(int format) { mAttributes.format = format; }
+    public void setWindowAnimations(int resId) { mAttributes.windowAnimations = resId; }
+    public void setDimAmount(float amount) { mAttributes.dimAmount = amount; }
+    public void setElevation(float elevation) { mDecor.setElevation(elevation); }
+    public void setClipToOutline(boolean clipToOutline) { mDecor.setClipToOutline(clipToOutline); }
+    public void setBackgroundBlurRadius(int blurRadius) {}
+    public void setColorMode(int colorMode) {}
+    public int getColorMode() { return 0; }
+    public boolean isWideColorGamut() { return false; }
+    public void setUiOptions(int uiOptions) {}
+    public void setUiOptions(int uiOptions, int mask) {}
+    public void setIcon(int resId) {}
+    public void setLogo(int resId) {}
+    public void setLocalFocus(boolean hasFocus, boolean inTouchMode) {}
+    public void setContainer(Window container) {}
+    public void setWindowManager(WindowManager wm, android.os.IBinder appToken, String appName) {}
+    public void setWindowManager(WindowManager wm, android.os.IBinder appToken, String appName, boolean hardwareAccelerated) {}
+    public void setMediaController(android.media.session.MediaController controller) {}
     public void setTitle(CharSequence title) {}
     public void setBackgroundDrawable(Drawable d) { mDecor.setBackground(d); }
     public void setBackgroundDrawableResource(int resId) {
-        if (mContext != null) mDecor.setBackground(mContext.getDrawable(resId));
+        if (mContext != null && mContext.getResources() != null) mDecor.setBackground(mContext.getDrawable(resId));
     }
     private boolean mStatusBarContrastEnforced = false;
     private boolean mNavBarContrastEnforced = false;

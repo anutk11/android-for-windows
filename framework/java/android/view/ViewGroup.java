@@ -477,6 +477,17 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         }
     }
 
+    @Override
+    public boolean hasExplicitFocusable() {
+        if (getVisibility() != VISIBLE) return false;
+        if (getFocusable() == FOCUSABLE) return true;
+        if (mDescendantFocusability == FOCUS_BLOCK_DESCENDANTS) return false;
+        for (int i = 0; i < mChildren.size(); i++) {
+            if (mChildren.get(i).hasExplicitFocusable()) return true;
+        }
+        return false;
+    }
+
     // ViewParent implementation
     @Override public void requestTransparentRegion(View child) {}
     @Override public void invalidateChild(View child, android.graphics.Rect r) { invalidate(); }
