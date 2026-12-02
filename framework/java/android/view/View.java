@@ -401,6 +401,49 @@ public class View implements Drawable.Callback {
     private TouchDelegate mTouchDelegate;
     public void setTouchDelegate(TouchDelegate delegate) { mTouchDelegate = delegate; }
     public TouchDelegate getTouchDelegate() { return mTouchDelegate; }
+    private android.view.translation.ViewTranslationCallback mViewTranslationCallback;
+    public void setViewTranslationCallback(android.view.translation.ViewTranslationCallback callback) {
+        mViewTranslationCallback = callback;
+    }
+    public void clearViewTranslationCallback() { mViewTranslationCallback = null; }
+    public android.view.translation.ViewTranslationResponse getViewTranslationResponse() { return null; }
+    public void onCreateViewTranslationRequest(int[] supportedFormats,
+            java.util.function.Consumer<android.view.translation.ViewTranslationRequest> requestsCollector) {}
+    public void onViewTranslationResponse(android.view.translation.ViewTranslationResponse response) {}
+    public void dispatchCreateViewTranslationRequest(java.util.Map<android.view.autofill.AutofillId, long[]> viewIds,
+            int[] supportedFormats, android.view.translation.TranslationCapability capability,
+            java.util.List<android.view.translation.ViewTranslationRequest> requests) {}
+    private android.view.ScrollCaptureCallback mScrollCaptureCallback;
+    private int mScrollCaptureHint = 0;
+    public void setScrollCaptureCallback(android.view.ScrollCaptureCallback callback) {
+        mScrollCaptureCallback = callback;
+    }
+    public void setScrollCaptureHint(int hint) { mScrollCaptureHint = hint; }
+    public int getScrollCaptureHint() { return mScrollCaptureHint; }
+    private String[] mReceiveContentMimeTypes;
+    private OnReceiveContentListener mOnReceiveContentListener;
+    public void setOnReceiveContentListener(String[] mimeTypes, OnReceiveContentListener listener) {
+        mReceiveContentMimeTypes = mimeTypes != null ? mimeTypes.clone() : null;
+        mOnReceiveContentListener = listener;
+    }
+    public String[] getReceiveContentMimeTypes() {
+        return mReceiveContentMimeTypes != null ? mReceiveContentMimeTypes.clone() : null;
+    }
+    public ContentInfo performReceiveContent(ContentInfo payload) {
+        if (mOnReceiveContentListener != null) {
+            return mOnReceiveContentListener.onReceiveContent(this, payload);
+        }
+        return onReceiveContent(payload);
+    }
+    public ContentInfo onReceiveContent(ContentInfo payload) { return payload; }
+    public void dispatchProvideStructure(ViewStructure structure) { onProvideStructure(structure); }
+    public void onProvideStructure(ViewStructure structure) {}
+    public void onProvideVirtualStructure(ViewStructure structure) {}
+    public void dispatchProvideAutofillStructure(ViewStructure structure, int flags) {
+        onProvideAutofillStructure(structure, flags);
+    }
+    public void onProvideAutofillStructure(ViewStructure structure, int flags) {}
+    public void onProvideAutofillVirtualStructure(ViewStructure structure, int flags) {}
     public boolean isSelected() { return mSelected; }
     public void setSelected(boolean s) { mSelected = s; }
     public boolean isActivated() { return mActivated; }
@@ -699,7 +742,6 @@ public class View implements Drawable.Callback {
         mOnSystemUiVisibilityChangeListener = l;
     }
     public void setOnCapturedPointerListener(OnCapturedPointerListener l) { mOnCapturedPointerListener = l; }
-    public void setOnReceiveContentListener(String[] mimeTypes, OnReceiveContentListener listener) {}
     public boolean onDragEvent(DragEvent event) {
         return mOnDragListener != null && event != null && mOnDragListener.onDrag(this, event);
     }

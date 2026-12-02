@@ -66,10 +66,32 @@ public class Path {
     }
     public void rLineTo(float dx, float dy) { lineTo(mLastX + dx, mLastY + dy); }
 
-    public void quadTo(float x1, float y1, float x2, float y2) { lineTo(x2, y2); }
-    public void rQuadTo(float dx1, float dy1, float dx2, float dy2) { rLineTo(dx2, dy2); }
-    public void cubicTo(float x1, float y1, float x2, float y2, float x3, float y3) { lineTo(x3, y3); }
-    public void rCubicTo(float x1, float y1, float x2, float y2, float x3, float y3) { rLineTo(x3, y3); }
+    public void quadTo(float x1, float y1, float x2, float y2) {
+        float x0 = mLastX, y0 = mLastY;
+        final int segs = 8;
+        for (int i = 1; i <= segs; i++) {
+            float t = (float) i / segs;
+            float u = 1f - t;
+            lineTo(u * u * x0 + 2f * u * t * x1 + t * t * x2,
+                   u * u * y0 + 2f * u * t * y1 + t * t * y2);
+        }
+    }
+    public void rQuadTo(float dx1, float dy1, float dx2, float dy2) {
+        quadTo(mLastX + dx1, mLastY + dy1, mLastX + dx2, mLastY + dy2);
+    }
+    public void cubicTo(float x1, float y1, float x2, float y2, float x3, float y3) {
+        float x0 = mLastX, y0 = mLastY;
+        final int segs = 8;
+        for (int i = 1; i <= segs; i++) {
+            float t = (float) i / segs;
+            float u = 1f - t;
+            lineTo(u * u * u * x0 + 3f * u * u * t * x1 + 3f * u * t * t * x2 + t * t * t * x3,
+                   u * u * u * y0 + 3f * u * u * t * y1 + 3f * u * t * t * y2 + t * t * t * y3);
+        }
+    }
+    public void rCubicTo(float x1, float y1, float x2, float y2, float x3, float y3) {
+        cubicTo(mLastX + x1, mLastY + y1, mLastX + x2, mLastY + y2, mLastX + x3, mLastY + y3);
+    }
     public void arcTo(RectF oval, float startAngle, float sweepAngle, boolean forceMoveTo) {
         if (oval == null) return;
         float cx = oval.centerX(), cy = oval.centerY();
