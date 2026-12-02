@@ -12,6 +12,7 @@ public class Path {
     static final int CMD_LINE = 1;
     static final int CMD_CLOSE = 2;
 
+    public final long mNativePath = 0L;
     final List<int[]> mCmds = new ArrayList<>();
     final List<float[]> mPts = new ArrayList<>();
     private FillType mFillType = FillType.WINDING;
@@ -21,8 +22,8 @@ public class Path {
     public Path() {}
     public Path(Path src) { set(src); }
 
-    public long readOnlyNI() { return 0L; }
-    public long mutateNI() { return 0L; }
+    public long readOnlyNI() { return mNativePath; }
+    public long mutateNI() { return mNativePath; }
 
     public void reset() { mCmds.clear(); mPts.clear(); mLastX = 0f; mLastY = 0f; }
     public void rewind() { reset(); }

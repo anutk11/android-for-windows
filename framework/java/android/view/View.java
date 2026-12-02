@@ -77,6 +77,67 @@ public class View implements Drawable.Callback {
     protected static final int[] PRESSED_FOCUSED_SELECTED_WINDOW_FOCUSED_STATE_SET = { 0x010100a7, 0x0101009c, 0x010100a1, 0x0101009d };
     protected static final int[] PRESSED_ENABLED_FOCUSED_SELECTED_WINDOW_FOCUSED_STATE_SET = { 0x010100a7, 0x0101009e, 0x0101009c, 0x010100a1, 0x0101009d };
 
+    public static final android.util.Property<View, Float> ALPHA =
+        new android.util.FloatProperty<View>("alpha") {
+            @Override public void setValue(View v, float value) { v.setAlpha(value); }
+            @Override public Float get(View v) { return v.getAlpha(); }
+        };
+    public static final android.util.Property<View, Float> TRANSLATION_X =
+        new android.util.FloatProperty<View>("translationX") {
+            @Override public void setValue(View v, float value) { v.setTranslationX(value); }
+            @Override public Float get(View v) { return v.getTranslationX(); }
+        };
+    public static final android.util.Property<View, Float> TRANSLATION_Y =
+        new android.util.FloatProperty<View>("translationY") {
+            @Override public void setValue(View v, float value) { v.setTranslationY(value); }
+            @Override public Float get(View v) { return v.getTranslationY(); }
+        };
+    public static final android.util.Property<View, Float> TRANSLATION_Z =
+        new android.util.FloatProperty<View>("translationZ") {
+            @Override public void setValue(View v, float value) { v.setTranslationZ(value); }
+            @Override public Float get(View v) { return v.getTranslationZ(); }
+        };
+    public static final android.util.Property<View, Float> X =
+        new android.util.FloatProperty<View>("x") {
+            @Override public void setValue(View v, float value) { v.setX(value); }
+            @Override public Float get(View v) { return v.getX(); }
+        };
+    public static final android.util.Property<View, Float> Y =
+        new android.util.FloatProperty<View>("y") {
+            @Override public void setValue(View v, float value) { v.setY(value); }
+            @Override public Float get(View v) { return v.getY(); }
+        };
+    public static final android.util.Property<View, Float> Z =
+        new android.util.FloatProperty<View>("z") {
+            @Override public void setValue(View v, float value) { v.setZ(value); }
+            @Override public Float get(View v) { return v.getZ(); }
+        };
+    public static final android.util.Property<View, Float> ROTATION =
+        new android.util.FloatProperty<View>("rotation") {
+            @Override public void setValue(View v, float value) { v.setRotation(value); }
+            @Override public Float get(View v) { return v.getRotation(); }
+        };
+    public static final android.util.Property<View, Float> ROTATION_X =
+        new android.util.FloatProperty<View>("rotationX") {
+            @Override public void setValue(View v, float value) { v.setRotationX(value); }
+            @Override public Float get(View v) { return v.getRotationX(); }
+        };
+    public static final android.util.Property<View, Float> ROTATION_Y =
+        new android.util.FloatProperty<View>("rotationY") {
+            @Override public void setValue(View v, float value) { v.setRotationY(value); }
+            @Override public Float get(View v) { return v.getRotationY(); }
+        };
+    public static final android.util.Property<View, Float> SCALE_X =
+        new android.util.FloatProperty<View>("scaleX") {
+            @Override public void setValue(View v, float value) { v.setScaleX(value); }
+            @Override public Float get(View v) { return v.getScaleX(); }
+        };
+    public static final android.util.Property<View, Float> SCALE_Y =
+        new android.util.FloatProperty<View>("scaleY") {
+            @Override public void setValue(View v, float value) { v.setScaleY(value); }
+            @Override public Float get(View v) { return v.getScaleY(); }
+        };
+
     public interface OnClickListener { void onClick(View v); }
     public interface OnLongClickListener { boolean onLongClick(View v); }
     public interface OnTouchListener { boolean onTouch(View v, MotionEvent event); }
@@ -322,6 +383,24 @@ public class View implements Drawable.Callback {
     public void setRenderEffect(android.graphics.RenderEffect renderEffect) {}
     public boolean isPressed() { return mPressed; }
     public void setPressed(boolean p) { mPressed = p; }
+    private boolean mHovered = false;
+    public boolean isHovered() { return mHovered; }
+    public void setHovered(boolean hovered) {
+        if (mHovered != hovered) {
+            mHovered = hovered;
+            onHoverChanged(hovered);
+        }
+    }
+    public void onHoverChanged(boolean hovered) {}
+    public boolean isInTouchMode() { return true; }
+    public boolean isDirty() { return false; }
+    public boolean isTemporaryDetached() { return false; }
+    public boolean isOpaque() { return false; }
+    public boolean isInLayout() { return false; }
+    public boolean isLayoutDirectionInherited() { return true; }
+    private TouchDelegate mTouchDelegate;
+    public void setTouchDelegate(TouchDelegate delegate) { mTouchDelegate = delegate; }
+    public TouchDelegate getTouchDelegate() { return mTouchDelegate; }
     public boolean isSelected() { return mSelected; }
     public void setSelected(boolean s) { mSelected = s; }
     public boolean isActivated() { return mActivated; }

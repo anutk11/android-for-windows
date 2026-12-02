@@ -545,6 +545,12 @@ public final class AfwAxml {
             if (typesOut != null && !typesOut.containsKey(resId) && typesOut.containsKey(target)) {
                 typesOut.put(resId, typesOut.get(target));
             }
+            if ((target >>> 16) == 0x0106) {
+                int sysCol = android.content.res.Resources.resolveAndroidSystemColor(target);
+                if (sysCol == Integer.MIN_VALUE) sysCol = 0xFF256CEB;
+                if (intsOut != null) intsOut.putIfAbsent(resId, sysCol);
+                if (typesOut != null) typesOut.putIfAbsent(resId, 0x1c); // TYPE_INT_COLOR_ARGB8
+            }
         }
 
         // Materialize resolved string-array and integer-array bags.
@@ -585,6 +591,9 @@ public final class AfwAxml {
                         int id = bag.data[j];
                         if (it == TYPE_REFERENCE && intsOut != null && intsOut.containsKey(id)) {
                             ia[j] = intsOut.get(id);
+                        } else if (it == TYPE_REFERENCE && (id >>> 16) == 0x0106) {
+                            int sysCol = android.content.res.Resources.resolveAndroidSystemColor(id);
+                            if (sysCol != Integer.MIN_VALUE) ia[j] = sysCol;
                         } else if (it >= 0x10 && it <= 0x1f) {
                             ia[j] = id;
                         } else if (bag.directStrings[j] != null) {

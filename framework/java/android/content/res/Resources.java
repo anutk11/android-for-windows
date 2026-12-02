@@ -428,7 +428,7 @@ public class Resources {
         return mAssets.openRawPath(p);
     }
 
-    private static int resolveAndroidSystemColor(int id) {
+    public static int resolveAndroidSystemColor(int id) {
         switch (id) {
             case 0x01060000: return 0xFFAAAAAA; // darker_gray
             case 0x01060001: case 0x01060002: return 0xFFFFFFFF; // primary_text_dark*
