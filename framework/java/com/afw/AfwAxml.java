@@ -546,10 +546,15 @@ public final class AfwAxml {
                 typesOut.put(resId, typesOut.get(target));
             }
             if ((target >>> 16) == 0x0106) {
-                int sysCol = android.content.res.Resources.resolveAndroidSystemColor(target);
-                if (sysCol == Integer.MIN_VALUE) sysCol = 0xFF256CEB;
-                if (intsOut != null) intsOut.putIfAbsent(resId, sysCol);
-                if (typesOut != null) typesOut.putIfAbsent(resId, 0x1c); // TYPE_INT_COLOR_ARGB8
+                boolean hasAny = (stringsOut != null && stringsOut.containsKey(resId))
+                    || (intsOut != null && intsOut.containsKey(resId))
+                    || (typesOut != null && typesOut.containsKey(resId));
+                if (!hasAny) {
+                    int sysCol = android.content.res.Resources.resolveAndroidSystemColor(target);
+                    if (sysCol == Integer.MIN_VALUE) sysCol = 0xFF256CEB;
+                    if (intsOut != null) intsOut.put(resId, sysCol);
+                    if (typesOut != null) typesOut.put(resId, 0x1c); // TYPE_INT_COLOR_ARGB8
+                }
             }
         }
 
@@ -593,7 +598,7 @@ public final class AfwAxml {
                             ia[j] = intsOut.get(id);
                         } else if (it == TYPE_REFERENCE && (id >>> 16) == 0x0106) {
                             int sysCol = android.content.res.Resources.resolveAndroidSystemColor(id);
-                            if (sysCol != Integer.MIN_VALUE) ia[j] = sysCol;
+                            ia[j] = (sysCol != Integer.MIN_VALUE) ? sysCol : 0xFF256CEB;
                         } else if (it >= 0x10 && it <= 0x1f) {
                             ia[j] = id;
                         } else if (bag.directStrings[j] != null) {

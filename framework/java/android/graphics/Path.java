@@ -18,6 +18,8 @@ public class Path {
     private FillType mFillType = FillType.WINDING;
     private float mLastX = 0f;
     private float mLastY = 0f;
+    private float mContourStartX = 0f;
+    private float mContourStartY = 0f;
 
     public Path() {}
     public Path(Path src) { set(src); }
@@ -25,9 +27,14 @@ public class Path {
     public long readOnlyNI() { return mNativePath; }
     public long mutateNI() { return mNativePath; }
 
-    public void reset() { mCmds.clear(); mPts.clear(); mLastX = 0f; mLastY = 0f; }
+    public void reset() {
+        mCmds.clear(); mPts.clear();
+        mLastX = 0f; mLastY = 0f;
+        mContourStartX = 0f; mContourStartY = 0f;
+    }
     public void rewind() { reset(); }
     public void set(Path src) {
+        if (src == this) return;
         reset();
         if (src != null) {
             mFillType = src.mFillType;
@@ -35,6 +42,8 @@ public class Path {
             for (float[] p : src.mPts) mPts.add(p.clone());
             mLastX = src.mLastX;
             mLastY = src.mLastY;
+            mContourStartX = src.mContourStartX;
+            mContourStartY = src.mContourStartY;
         }
     }
 
@@ -56,10 +65,12 @@ public class Path {
         mCmds.add(new int[]{CMD_MOVE});
         mPts.add(new float[]{x, y});
         mLastX = x; mLastY = y;
+        mContourStartX = x; mContourStartY = y;
     }
     public void rMoveTo(float dx, float dy) { moveTo(mLastX + dx, mLastY + dy); }
 
     public void lineTo(float x, float y) {
+        if (mCmds.isEmpty()) moveTo(0f, 0f);
         mCmds.add(new int[]{CMD_LINE});
         mPts.add(new float[]{x, y});
         mLastX = x; mLastY = y;
@@ -67,6 +78,7 @@ public class Path {
     public void rLineTo(float dx, float dy) { lineTo(mLastX + dx, mLastY + dy); }
 
     public void quadTo(float x1, float y1, float x2, float y2) {
+        if (mCmds.isEmpty()) moveTo(0f, 0f);
         float x0 = mLastX, y0 = mLastY;
         final int segs = 8;
         for (int i = 1; i <= segs; i++) {
@@ -80,6 +92,7 @@ public class Path {
         quadTo(mLastX + dx1, mLastY + dy1, mLastX + dx2, mLastY + dy2);
     }
     public void cubicTo(float x1, float y1, float x2, float y2, float x3, float y3) {
+        if (mCmds.isEmpty()) moveTo(0f, 0f);
         float x0 = mLastX, y0 = mLastY;
         final int segs = 8;
         for (int i = 1; i <= segs; i++) {
@@ -110,7 +123,12 @@ public class Path {
         arcTo(new RectF(left, top, right, bottom), startAngle, sweepAngle, forceMoveTo);
     }
 
-    public void close() { mCmds.add(new int[]{CMD_CLOSE}); mPts.add(new float[]{0f, 0f}); }
+    public void close() {
+        mCmds.add(new int[]{CMD_CLOSE});
+        mPts.add(new float[]{0f, 0f});
+        mLastX = mContourStartX;
+        mLastY = mContourStartY;
+    }
 
     public void addRect(RectF rect, Direction dir) {
         if (rect != null) addRect(rect.left, rect.top, rect.right, rect.bottom, dir);

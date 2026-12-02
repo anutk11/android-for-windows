@@ -423,8 +423,13 @@ public class View implements Drawable.Callback {
     private String[] mReceiveContentMimeTypes;
     private OnReceiveContentListener mOnReceiveContentListener;
     public void setOnReceiveContentListener(String[] mimeTypes, OnReceiveContentListener listener) {
-        mReceiveContentMimeTypes = mimeTypes != null ? mimeTypes.clone() : null;
-        mOnReceiveContentListener = listener;
+        if (listener == null || mimeTypes == null || mimeTypes.length == 0) {
+            mReceiveContentMimeTypes = null;
+            mOnReceiveContentListener = null;
+        } else {
+            mReceiveContentMimeTypes = mimeTypes.clone();
+            mOnReceiveContentListener = listener;
+        }
     }
     public String[] getReceiveContentMimeTypes() {
         return mReceiveContentMimeTypes != null ? mReceiveContentMimeTypes.clone() : null;
@@ -436,6 +441,10 @@ public class View implements Drawable.Callback {
         return onReceiveContent(payload);
     }
     public ContentInfo onReceiveContent(ContentInfo payload) { return payload; }
+    public boolean onCheckIsTextEditor() { return false; }
+    public android.view.inputmethod.InputConnection onCreateInputConnection(android.view.inputmethod.EditorInfo outAttrs) {
+        return null;
+    }
     public void dispatchProvideStructure(ViewStructure structure) { onProvideStructure(structure); }
     public void onProvideStructure(ViewStructure structure) {}
     public void onProvideVirtualStructure(ViewStructure structure) {}
@@ -487,7 +496,7 @@ public class View implements Drawable.Callback {
     public ViewPropertyAnimator animate() { return new ViewPropertyAnimator(this); }
     public float getElevation() { return mElevation; }
     public void setElevation(float e) { mElevation = e; }
-    public void setZ(float z) { mElevation = z; }
+    public void setZ(float z) { setTranslationZ(z - mElevation); }
     public float getZ() { return mElevation + mTranslationZ; }
     public static final int OVER_SCROLL_ALWAYS = 0;
     public static final int OVER_SCROLL_IF_CONTENT_SCROLLS = 1;

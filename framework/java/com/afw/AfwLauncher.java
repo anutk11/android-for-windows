@@ -527,6 +527,14 @@ public final class AfwLauncher {
         } catch (Throwable t) {
             System.err.println("[afw] UNCAUGHT EXCEPTION in AfwLauncher:");
             t.printStackTrace();
+            System.err.println("[afw] UNCAUGHT SUMMARY: " + t);
+            StackTraceElement[] st = t.getStackTrace();
+            for (int i = 0; i < Math.min(st.length, 6); i++) {
+                System.err.println("[afw]   top[" + i + "]: " + st[i]);
+            }
+            if (t.getCause() != null) {
+                System.err.println("[afw] UNCAUGHT CAUSE: " + t.getCause());
+            }
             return 1;
         } finally {
             for (ZipFile sz : splitZips) {

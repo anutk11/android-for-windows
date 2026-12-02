@@ -15,6 +15,7 @@ public class TypedArray implements AutoCloseable {
     private final int[] mAttrs;
     private final AfwAxml.Attr[] mResolved;
     private final int[] mResolvedResIds;
+    private final boolean[] mExplicitNull;
     private final int[] mPresentIndices;
     private boolean mRecycled = false;
 
@@ -33,6 +34,7 @@ public class TypedArray implements AutoCloseable {
         mAttrs = attrs != null ? attrs : new int[0];
         mResolved = new AfwAxml.Attr[mAttrs.length];
         mResolvedResIds = new int[mAttrs.length];
+        mExplicitNull = new boolean[mAttrs.length];
         AfwAxml.Node node = (set instanceof AfwNodeHolder) ? ((AfwNodeHolder) set).getAfwNode() : null;
 
         int xmlStyleRes = 0;
@@ -67,6 +69,7 @@ public class TypedArray implements AutoCloseable {
                 // @null (TYPE_REFERENCE, 0) or TYPE_NULL explicitly clears the attribute
                 if (match.valueType == TypedValue.TYPE_NULL
                         || (match.valueType == AfwAxml.TYPE_REFERENCE && match.valueData == 0)) {
+                    mExplicitNull[i] = true;
                     continue;
                 }
                 if (match.valueType == TypedValue.TYPE_ATTRIBUTE && theme != null && match.valueData != 0) {
@@ -160,8 +163,17 @@ public class TypedArray implements AutoCloseable {
         return mResources.getResourceEntryName(mAttrs[index]);
     }
 
+    private boolean isTextAppearanceAttr(int index) {
+        if (index < 0 || index >= mAttrs.length || mExplicitNull[index]) return false;
+        int attrId = mAttrs[index];
+        if (attrId == 0x01010034) return true; // android.R.attr.textAppearance
+        String name = attrName(index);
+        return name != null && ("textAppearance".equals(name)
+            || name.endsWith("TextAppearance") || name.startsWith("textAppearance"));
+    }
+
     private boolean isThemeCheckAttr(int index) {
-        if (index < 0 || index >= mAttrs.length) return false;
+        if (index < 0 || index >= mAttrs.length || mExplicitNull[index]) return false;
         int attrId = mAttrs[index];
         if (attrId == 0x01010056) return true; // android.R.attr.windowNoTitle
         String name = attrName(index);
@@ -173,8 +185,7 @@ public class TypedArray implements AutoCloseable {
             || "colorSecondary".equals(name)
             || "colorSurface".equals(name)
             || "isMaterialTheme".equals(name)
-            || "isMaterial3Theme".equals(name)
-            || "textAppearance".equals(name);
+            || "isMaterial3Theme".equals(name);
     }
 
     public Resources getResources() { return mResources; }
@@ -186,7 +197,8 @@ public class TypedArray implements AutoCloseable {
 
     public boolean hasValue(int index) {
         if (index < 0 || index >= mAttrs.length) return false;
-        return mResolved[index] != null || isThemeCheckAttr(index);
+        if (mExplicitNull[index]) return false;
+        return mResolved[index] != null || isThemeCheckAttr(index) || isTextAppearanceAttr(index);
     }
 
     public boolean hasValueOrEmpty(int index) { return hasValue(index); }
@@ -385,19 +397,14 @@ public class TypedArray implements AutoCloseable {
 
     public int getResourceId(int index, int defValue) {
         if (index < 0 || index >= mResolved.length) return defValue;
+        if (mExplicitNull[index]) return defValue;
         if (mResolvedResIds[index] != 0) return mResolvedResIds[index];
         AfwAxml.Attr a = mResolved[index];
         if (a != null && a.valueType == AfwAxml.TYPE_REFERENCE && a.valueData != 0) {
             return a.valueData;
         }
-        if (a == null) {
-            int attrId = mAttrs[index];
-            String name = attrName(index);
-            if (attrId == 0x01010034 || (name != null
-                    && ("textAppearance".equals(name) || name.endsWith("TextAppearance")
-                        || name.startsWith("textAppearance")))) {
-                return 0x0103003e; // android.R.style.TextAppearance
-            }
+        if (a == null && isTextAppearanceAttr(index)) {
+            return 0x0103003e; // android.R.style.TextAppearance
         }
         return defValue;
     }
@@ -416,6 +423,7 @@ public class TypedArray implements AutoCloseable {
 
     public boolean getValue(int index, TypedValue outValue) {
         if (outValue == null || index < 0 || index >= mAttrs.length) return false;
+        if (mExplicitNull[index]) return false;
         AfwAxml.Attr a = mResolved[index];
         if (a != null) {
             outValue.type = a.valueType;
@@ -426,6 +434,13 @@ public class TypedArray implements AutoCloseable {
             if (mResources != null && outValue.type == TypedValue.TYPE_REFERENCE) {
                 mResources.dereferenceTypedValue(outValue, mTheme, true, 0);
             }
+            return true;
+        }
+        if (isTextAppearanceAttr(index)) {
+            outValue.type = TypedValue.TYPE_REFERENCE;
+            outValue.data = 0x0103003e;
+            outValue.resourceId = 0x0103003e;
+            outValue.string = null;
             return true;
         }
         if (isThemeCheckAttr(index)) {

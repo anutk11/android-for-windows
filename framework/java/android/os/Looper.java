@@ -10,7 +10,8 @@ public final class Looper {
     private final Thread mThread;
     private final List<Message> mMessages = new ArrayList<>();
     final MessageQueue mQueue;
-    private boolean mQuit = false;
+    private volatile boolean mQuit = false;
+    private boolean mIdleDirty = true;
 
     private Looper(Thread t) {
         mThread = t;
@@ -58,6 +59,7 @@ public final class Looper {
                 if (uptimeMillis < mMessages.get(i).when) { idx = i; break; }
             }
             mMessages.add(idx, msg);
+            mIdleDirty = true;
             mMessages.notifyAll();
         }
     }
@@ -92,25 +94,30 @@ public final class Looper {
     }
 
     public void drainDueMessages() {
-        long now = SystemClock.uptimeMillis();
-        List<Message> due = new ArrayList<>();
-        synchronized (mMessages) {
-            Iterator<Message> it = mMessages.iterator();
-            while (it.hasNext()) {
-                Message m = it.next();
-                if (m.when <= now) {
-                    due.add(m);
-                    it.remove();
-                } else {
-                    break;
+        long cutoff = SystemClock.uptimeMillis();
+        int dispatched = 0;
+        final int maxPerTick = 512;
+        while (dispatched < maxPerTick) {
+            Message next = null;
+            synchronized (mMessages) {
+                if (!mMessages.isEmpty() && mMessages.get(0).when <= cutoff) {
+                    next = mMessages.remove(0);
+                    mIdleDirty = true;
                 }
             }
+            if (next == null) break;
+            dispatched++;
+            if (next.target != null) next.target.dispatchMessage(next);
+            else if (next.callback != null) next.callback.run();
         }
-        for (Message m : due) {
-            if (m.target != null) m.target.dispatchMessage(m);
-            else if (m.callback != null) m.callback.run();
+        boolean runIdle = false;
+        synchronized (mMessages) {
+            if (mIdleDirty && (mMessages.isEmpty() || mMessages.get(0).when > SystemClock.uptimeMillis())) {
+                mIdleDirty = false;
+                runIdle = true;
+            }
         }
-        if (isQueueIdle()) {
+        if (runIdle) {
             mQueue.runIdleHandlers();
         }
     }
@@ -126,7 +133,8 @@ public final class Looper {
                     long wait = 16;
                     if (!looper.mMessages.isEmpty()) {
                         long delta = looper.mMessages.get(0).when - SystemClock.uptimeMillis();
-                        wait = Math.max(1, Math.min(wait, delta));
+                        if (delta <= 0) continue;
+                        wait = Math.min(wait, delta);
                     }
                     looper.mMessages.wait(wait);
                 } catch (InterruptedException ignored) {}

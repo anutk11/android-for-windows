@@ -20,6 +20,7 @@ public final class MessageQueue {
 
     private final Looper mLooper;
     private final List<IdleHandler> mIdleHandlers = new ArrayList<>();
+    private boolean mRunningIdle = false;
     private int mNextBarrierToken = 1;
 
     MessageQueue() {
@@ -54,18 +55,32 @@ public final class MessageQueue {
     void runIdleHandlers() {
         IdleHandler[] snapshot;
         synchronized (this) {
-            if (mIdleHandlers.isEmpty()) return;
+            if (mRunningIdle || mIdleHandlers.isEmpty()) return;
+            mRunningIdle = true;
             snapshot = mIdleHandlers.toArray(new IdleHandler[0]);
         }
-        for (IdleHandler h : snapshot) {
-            boolean keep = false;
-            try {
-                keep = h.queueIdle();
-            } catch (Throwable ignored) {}
-            if (!keep) {
+        try {
+            for (IdleHandler h : snapshot) {
+                boolean active;
                 synchronized (this) {
-                    mIdleHandlers.remove(h);
+                    active = mIdleHandlers.contains(h);
                 }
+                if (!active) continue;
+                boolean keep = false;
+                try {
+                    keep = h.queueIdle();
+                } catch (RuntimeException ex) {
+                    System.err.println("[afw] IdleHandler exception: " + ex);
+                }
+                if (!keep) {
+                    synchronized (this) {
+                        mIdleHandlers.remove(h);
+                    }
+                }
+            }
+        } finally {
+            synchronized (this) {
+                mRunningIdle = false;
             }
         }
     }

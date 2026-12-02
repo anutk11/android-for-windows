@@ -164,7 +164,9 @@ public class PathParser {
     }
 
     private static float[] getFloats(String s) {
-        if (s.charAt(0) == 'z' || s.charAt(0) == 'Z') return new float[0];
+        char cmd = s.charAt(0);
+        if (cmd == 'z' || cmd == 'Z') return new float[0];
+        boolean isArc = (cmd == 'a' || cmd == 'A');
         List<Float> results = new ArrayList<>();
         int len = s.length();
         int startPosition = 1;
@@ -175,6 +177,24 @@ public class PathParser {
                 startPosition++;
             }
             if (startPosition >= len) break;
+            // SVG arc grammar: parameters 3 (large-arc-flag) and 4 (sweep-flag) in each 7-tuple
+            // are single '0'/'1' flags with no required delimiter before the next parameter.
+            if (isArc) {
+                int mod = results.size() % 7;
+                if (mod == 3 || mod == 4) {
+                    char fc = s.charAt(startPosition);
+                    if (fc == '0' || fc == '1') {
+                        results.add(fc == '1' ? 1f : 0f);
+                        startPosition++;
+                        if (startPosition < len && (s.charAt(startPosition) == ' ' || s.charAt(startPosition) == ','
+                                || s.charAt(startPosition) == '\t' || s.charAt(startPosition) == '\n'
+                                || s.charAt(startPosition) == '\r')) {
+                            startPosition++;
+                        }
+                        continue;
+                    }
+                }
+            }
             int idx = startPosition;
             boolean foundSeparator = false;
             boolean secondDot = false;
@@ -204,6 +224,7 @@ public class PathParser {
                     case 'e':
                     case 'E':
                         isExp = true;
+                        secondDot = true; // exponents cannot contain a decimal point
                         break;
                     default:
                         break;
@@ -239,6 +260,7 @@ public class PathParser {
                 path.close();
                 cx = startX; cy = startY;
                 ctrlX = startX; ctrlY = startY;
+                path.moveTo(cx, cy);
                 current[0] = cx; current[1] = cy;
                 current[2] = ctrlX; current[3] = ctrlY;
                 return;

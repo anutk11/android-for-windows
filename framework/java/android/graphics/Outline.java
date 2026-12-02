@@ -42,6 +42,7 @@ public final class Outline {
     }
 
     public void set(Outline src) {
+        if (src == this) return;
         if (src == null) { setEmpty(); return; }
         mMode = src.mMode;
         if (src.mMode == MODE_PATH) {

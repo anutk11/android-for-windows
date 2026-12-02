@@ -2,7 +2,7 @@ package android.view;
 
 import android.os.IBinder;
 
-public interface WindowManager {
+public interface WindowManager extends ViewManager {
     class LayoutParams extends ViewGroup.LayoutParams {
         public static final int FLAG_DIM_BEHIND = 0x00000002;
         public static final int FLAG_NOT_FOCUSABLE = 0x00000008;

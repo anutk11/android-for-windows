@@ -26,6 +26,9 @@ public class EditText extends TextView {
     public EditText(Context ctx, AttributeSet attrs, int defStyleAttr, int defStyleRes) { this(ctx); }
 
     @Override
+    public boolean onCheckIsTextEditor() { return true; }
+
+    @Override
     public Editable getText() {
         return mEditable;
     }
