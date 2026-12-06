@@ -102,11 +102,35 @@ public class WebSettings {
     public String getDefaultTextEncodingName() { return "UTF-8"; }
     public void setLayoutAlgorithm(LayoutAlgorithm l) { if (l != null) mLayoutAlgorithm = l; }
     public LayoutAlgorithm getLayoutAlgorithm() { return mLayoutAlgorithm; }
+    public enum RenderPriority { NORMAL, HIGH, LOW }
+
+    private int mForceDark = FORCE_DARK_AUTO;
+    private boolean mAlgorithmicDarkening = false;
+    private boolean mOffscreenPreRaster = false;
+    private int mDisabledActionModeMenuItems = 0;
+    private String mStandardFontFamily = "sans-serif";
+    private int mDefaultFixedFontSize = 13;
+    private int mMinimumLogicalFontSize = 8;
+
     public void setSaveFormData(boolean save) {}
+    public boolean getSaveFormData() { return false; }
     public void setSavePassword(boolean save) {}
     public void setNeedInitialFocus(boolean flag) {}
-    public void setForceDark(int forceDark) {}
-    public void setAlgorithmicDarkeningAllowed(boolean allow) {}
+    public void setForceDark(int forceDark) { mForceDark = forceDark; }
+    public int getForceDark() { return mForceDark; }
+    public void setAlgorithmicDarkeningAllowed(boolean allow) { mAlgorithmicDarkening = allow; }
+    public boolean isAlgorithmicDarkeningAllowed() { return mAlgorithmicDarkening; }
+    public void setOffscreenPreRaster(boolean enabled) { mOffscreenPreRaster = enabled; }
+    public boolean getOffscreenPreRaster() { return mOffscreenPreRaster; }
+    public void setDisabledActionModeMenuItems(int menuItems) { mDisabledActionModeMenuItems = menuItems; }
+    public int getDisabledActionModeMenuItems() { return mDisabledActionModeMenuItems; }
+    public void setStandardFontFamily(String font) { if (font != null) mStandardFontFamily = font; }
+    public String getStandardFontFamily() { return mStandardFontFamily; }
+    public void setDefaultFixedFontSize(int size) { mDefaultFixedFontSize = size; }
+    public int getDefaultFixedFontSize() { return mDefaultFixedFontSize; }
+    public void setMinimumLogicalFontSize(int size) { mMinimumLogicalFontSize = size; }
+    public int getMinimumLogicalFontSize() { return mMinimumLogicalFontSize; }
+    @Deprecated public void setRenderPriority(RenderPriority priority) {}
     public void setUserAgentString(String ua) { mUserAgent = (ua != null && !ua.isEmpty()) ? ua : DEFAULT_UA; }
     public String getUserAgentString() { return mUserAgent; }
 }

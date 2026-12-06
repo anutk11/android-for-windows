@@ -509,10 +509,19 @@ public class View implements Drawable.Callback {
     public static final int SCROLL_INDICATOR_START = 0x10;
     public static final int SCROLL_INDICATOR_END = 0x20;
 
+    public static final int SCROLLBARS_INSIDE_OVERLAY = 0x00000000;
+    public static final int SCROLLBARS_INSIDE_INSET = 0x01000000;
+    public static final int SCROLLBARS_OUTSIDE_OVERLAY = 0x02000000;
+    public static final int SCROLLBARS_OUTSIDE_INSET = 0x03000000;
+
     private boolean mHorizontalScrollBarEnabled = false;
     private boolean mVerticalScrollBarEnabled = false;
     private int mOverScrollMode = OVER_SCROLL_ALWAYS;
     private int mScrollIndicators = 0;
+    private int mScrollBarStyle = SCROLLBARS_INSIDE_OVERLAY;
+
+    public void setScrollBarStyle(int style) { mScrollBarStyle = style; }
+    public int getScrollBarStyle() { return mScrollBarStyle; }
 
     public void setScrollIndicators(int indicators) {
         setScrollIndicators(indicators, SCROLL_INDICATOR_TOP | SCROLL_INDICATOR_BOTTOM
@@ -1052,6 +1061,8 @@ public class View implements Drawable.Callback {
 
     protected void onDraw(Canvas canvas) {}
     protected void dispatchDraw(Canvas canvas) {}
+
+    public final boolean isShowingLayoutBounds() { return false; }
 
     public void onDrawForeground(Canvas canvas) {
         if (mForeground != null) {

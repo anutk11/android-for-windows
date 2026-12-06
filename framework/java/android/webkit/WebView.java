@@ -43,6 +43,36 @@ public class WebView extends AbsoluteLayout
     public static final String SCHEME_MAILTO = "mailto:";
     public static final String SCHEME_GEO = "geo:0,0?q=";
 
+    public static final int RENDERER_PRIORITY_WAIVED = 0;
+    public static final int RENDERER_PRIORITY_BOUND = 1;
+    public static final int RENDERER_PRIORITY_IMPORTANT = 2;
+
+    public interface FindListener {
+        void onFindResultReceived(int activeMatchOrdinal, int numberOfMatches, boolean isDoneCounting);
+    }
+
+    public static class HitTestResult {
+        public static final int UNKNOWN_TYPE = 0;
+        public static final int PHONE_TYPE = 2;
+        public static final int GEO_TYPE = 3;
+        public static final int EMAIL_TYPE = 4;
+        public static final int IMAGE_TYPE = 5;
+        public static final int SRC_ANCHOR_TYPE = 7;
+        public static final int SRC_IMAGE_ANCHOR_TYPE = 8;
+        public static final int EDIT_TEXT_TYPE = 9;
+
+        private int mType = UNKNOWN_TYPE;
+        private String mExtra;
+
+        public int getType() { return mType; }
+        public String getExtra() { return mExtra; }
+    }
+
+    private int mRendererPriority = RENDERER_PRIORITY_IMPORTANT;
+    private boolean mRendererPriorityWaivedWhenNotVisible = false;
+    private FindListener mFindListener;
+    private int mScrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY;
+
     private static final class RenderLine {
         final String text;
         final String href;
@@ -201,10 +231,48 @@ public class WebView extends AbsoluteLayout
     public void setNetworkAvailable(boolean networkUp) {}
     public void addJavascriptInterface(Object obj, String name) {}
     public void removeJavascriptInterface(String name) {}
+    public boolean canZoomIn() { return false; }
+    public boolean canZoomOut() { return false; }
     public boolean zoomIn() { return false; }
     public boolean zoomOut() { return false; }
-    public void findAllAsync(String find) {}
+    public void zoomBy(float zoomFactor) {}
+    public void invokeZoomPicker() {}
+    public void flingScroll(int vx, int vy) {}
+    public void setFindListener(FindListener listener) { mFindListener = listener; }
+    public int findAll(String find) { return 0; }
+    public void findAllAsync(String find) {
+        if (mFindListener != null) mFindListener.onFindResultReceived(0, 0, true);
+    }
     public void findNext(boolean forward) {}
+    public HitTestResult getHitTestResult() { return new HitTestResult(); }
+    public void setRendererPriorityPolicy(int rendererRequestedPriority, boolean waivedWhenNotVisible) {
+        mRendererPriority = rendererRequestedPriority;
+        mRendererPriorityWaivedWhenNotVisible = waivedWhenNotVisible;
+    }
+    public int getRendererRequestedPriority() { return mRendererPriority; }
+    public boolean getRendererPriorityWaivedWhenNotVisible() { return mRendererPriorityWaivedWhenNotVisible; }
+    public void setScrollBarStyle(int style) { mScrollBarStyle = style; }
+    public int getScrollBarStyle() { return mScrollBarStyle; }
+    public void setHorizontalScrollbarOverlay(boolean overlay) {}
+    public void setVerticalScrollbarOverlay(boolean overlay) {}
+    public boolean overlayHorizontalScrollbar() { return true; }
+    public boolean overlayVerticalScrollbar() { return true; }
+    public static void setDataDirectorySuffix(String suffix) {}
+    public static void startSafeBrowsing(Context context, ValueCallback<Boolean> callback) {
+        if (callback != null) callback.onReceiveValue(Boolean.TRUE);
+    }
+    public static void setSafeBrowsingWhitelist(List<String> hosts, ValueCallback<Boolean> callback) {
+        if (callback != null) callback.onReceiveValue(Boolean.TRUE);
+    }
+    public static Uri getSafeBrowsingPrivacyPolicyUrl() {
+        return Uri.parse("https://policies.google.com/privacy");
+    }
+    public android.os.Bundle saveState(android.os.Bundle outState) { return null; }
+    public android.os.Bundle restoreState(android.os.Bundle inState) { return null; }
+    public void saveWebArchive(String filename) {}
+    public void saveWebArchive(String basename, boolean autoname, ValueCallback<String> callback) {
+        if (callback != null) callback.onReceiveValue(null);
+    }
 
     public boolean pageUp(boolean top) {
         mScrollOffset = top ? 0 : Math.max(0, mScrollOffset - Math.max(120, getHeight() - 40));
