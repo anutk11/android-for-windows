@@ -22,8 +22,14 @@ public class LayoutInflater {
     private final Context mContext;
     private Factory mFactory;
     private Factory2 mFactory2;
+    private Factory2 mPrivateFactory;
 
-    public LayoutInflater(Context ctx) { mContext = ctx; }
+    public LayoutInflater(Context ctx) {
+        mContext = ctx;
+        if (ctx instanceof Factory2) {
+            mPrivateFactory = (Factory2) ctx;
+        }
+    }
 
     public static LayoutInflater from(Context ctx) {
         if (ctx != null) {
@@ -34,11 +40,18 @@ public class LayoutInflater {
     }
 
     public Context getContext() { return mContext; }
-    public LayoutInflater cloneInContext(Context newContext) { return new LayoutInflater(newContext); }
+    public LayoutInflater cloneInContext(Context newContext) {
+        LayoutInflater clone = new LayoutInflater(newContext);
+        clone.mFactory = mFactory;
+        clone.mFactory2 = mFactory2;
+        if (clone.mPrivateFactory == null) clone.mPrivateFactory = mPrivateFactory;
+        return clone;
+    }
     public Factory getFactory() { return mFactory; }
     public Factory2 getFactory2() { return mFactory2; }
     public void setFactory(Factory factory) { mFactory = factory; }
     public void setFactory2(Factory2 factory) { mFactory2 = factory; mFactory = factory; }
+    public void setPrivateFactory(Factory2 factory) { mPrivateFactory = factory; }
 
     public View inflate(int resource, ViewGroup root) {
         return inflate(resource, root, root != null);
@@ -162,19 +175,21 @@ public class LayoutInflater {
             }
             return holder;
         }
-        if ("fragment".equals(tag)) {
-            FrameLayout f = new FrameLayout(mContext);
-            AfwAxml.Attr ida = node.attr("id");
-            if (ida != null) f.setId(ida.valueData);
-            return f;
-        }
-
         AttributeSet attrs = new AfwAttrSet(node);
         View v = null;
         if (mFactory2 != null) {
             try { v = mFactory2.onCreateView(parent, tag, mContext, attrs); } catch (Throwable ignored) {}
         } else if (mFactory != null) {
             try { v = mFactory.onCreateView(tag, mContext, attrs); } catch (Throwable ignored) {}
+        }
+        if (v == null && mPrivateFactory != null && mPrivateFactory != mFactory2) {
+            try { v = mPrivateFactory.onCreateView(parent, tag, mContext, attrs); } catch (Throwable ignored) {}
+        }
+        if (v == null && "fragment".equals(tag)) {
+            FrameLayout f = new FrameLayout(mContext, attrs);
+            AfwAxml.Attr ida = node.attr("id");
+            if (ida != null) f.setId(ida.valueData);
+            return f;
         }
 
         if ("view".equals(tag)) {
