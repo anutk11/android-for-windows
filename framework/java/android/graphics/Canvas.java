@@ -1096,7 +1096,10 @@ public class Canvas {
 
     public void drawTextRun(android.graphics.text.MeasuredText text, int start, int end,
                             int contextStart, int contextEnd, float x, float y, boolean isRtl, Paint paint) {
-        // MeasuredText software fallback no-op
+        if (text == null || paint == null) return;
+        char[] chars = text.getChars();
+        if (chars == null || start < 0 || end <= start || end > chars.length) return;
+        drawText(chars, start, end - start, x, y, paint);
     }
 
     public void drawTextOnPath(String text, Path path, float hOffset, float vOffset, Paint paint) {

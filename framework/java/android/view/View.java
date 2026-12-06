@@ -502,9 +502,31 @@ public class View implements Drawable.Callback {
     public static final int OVER_SCROLL_IF_CONTENT_SCROLLS = 1;
     public static final int OVER_SCROLL_NEVER = 2;
 
+    public static final int SCROLL_INDICATOR_TOP = 0x1;
+    public static final int SCROLL_INDICATOR_BOTTOM = 0x2;
+    public static final int SCROLL_INDICATOR_LEFT = 0x4;
+    public static final int SCROLL_INDICATOR_RIGHT = 0x8;
+    public static final int SCROLL_INDICATOR_START = 0x10;
+    public static final int SCROLL_INDICATOR_END = 0x20;
+
     private boolean mHorizontalScrollBarEnabled = false;
     private boolean mVerticalScrollBarEnabled = false;
     private int mOverScrollMode = OVER_SCROLL_ALWAYS;
+    private int mScrollIndicators = 0;
+
+    public void setScrollIndicators(int indicators) {
+        setScrollIndicators(indicators, SCROLL_INDICATOR_TOP | SCROLL_INDICATOR_BOTTOM
+                | SCROLL_INDICATOR_LEFT | SCROLL_INDICATOR_RIGHT
+                | SCROLL_INDICATOR_START | SCROLL_INDICATOR_END);
+    }
+
+    public void setScrollIndicators(int indicators, int mask) {
+        mScrollIndicators = (mScrollIndicators & ~mask) | (indicators & mask);
+    }
+
+    public int getScrollIndicators() {
+        return mScrollIndicators;
+    }
 
     public int getScrollX() { return mScrollX; }
     public int getScrollY() { return mScrollY; }
@@ -1022,6 +1044,9 @@ public class View implements Drawable.Callback {
         }
         onDraw(canvas);
         dispatchDraw(canvas);
+        if (mOverlay != null && !mOverlay.isEmpty()) {
+            mOverlay.draw(canvas);
+        }
         onDrawForeground(canvas);
     }
 
@@ -1029,9 +1054,6 @@ public class View implements Drawable.Callback {
     protected void dispatchDraw(Canvas canvas) {}
 
     public void onDrawForeground(Canvas canvas) {
-        if (mOverlay != null && !mOverlay.isEmpty()) {
-            mOverlay.draw(canvas);
-        }
         if (mForeground != null) {
             mForeground.setBounds(0, 0, getWidth(), getHeight());
             mForeground.draw(canvas);

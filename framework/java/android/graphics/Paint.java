@@ -441,14 +441,13 @@ public class Paint {
     }
 
     public int breakText(char[] text, int index, int count, float maxWidth, float[] measuredWidth) {
-        if (text == null || count == 0) {
+        if (text == null || count == 0 || index < 0 || index >= text.length) {
             if (measuredWidth != null && measuredWidth.length > 0) measuredWidth[0] = 0f;
             return 0;
         }
         boolean forwards = count > 0;
         int absCount = Math.abs(count);
-        int start = forwards ? index : (index - absCount + 1);
-        int s = Math.max(0, start);
+        int s = index;
         int e = Math.min(text.length, s + absCount);
         if (s >= e) {
             if (measuredWidth != null && measuredWidth.length > 0) measuredWidth[0] = 0f;

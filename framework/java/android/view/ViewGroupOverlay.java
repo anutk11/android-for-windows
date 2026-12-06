@@ -19,7 +19,16 @@ public class ViewGroupOverlay extends ViewOverlay {
             throw new IllegalArgumentException("view must be non-null");
         }
         if (view.getParent() instanceof ViewGroup) {
-            ((ViewGroup) view.getParent()).removeView(view);
+            ViewGroup parent = (ViewGroup) view.getParent();
+            if (mHostView != null && parent != mHostView) {
+                int[] pLoc = new int[2];
+                int[] hLoc = new int[2];
+                parent.getLocationOnScreen(pLoc);
+                mHostView.getLocationOnScreen(hLoc);
+                view.offsetLeftAndRight(pLoc[0] - hLoc[0]);
+                view.offsetTopAndBottom(pLoc[1] - hLoc[1]);
+            }
+            parent.removeView(view);
         }
         if (!mViews.contains(view)) {
             mViews.add(view);
