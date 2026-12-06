@@ -401,6 +401,14 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     }
 
     @Override
+    public ViewGroupOverlay getOverlay() {
+        if (mOverlay == null) {
+            mOverlay = new ViewGroupOverlay(this);
+        }
+        return (ViewGroupOverlay) mOverlay;
+    }
+
+    @Override
     protected void dispatchDraw(Canvas canvas) {
         long t = android.os.SystemClock.uptimeMillis();
         for (int i = 0; i < mChildren.size(); i++) {

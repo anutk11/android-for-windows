@@ -1005,6 +1005,15 @@ public class View implements Drawable.Callback {
 
     protected void onLayout(boolean changed, int l, int t, int r, int b) {}
 
+    protected ViewOverlay mOverlay;
+
+    public ViewOverlay getOverlay() {
+        if (mOverlay == null) {
+            mOverlay = new ViewOverlay(this);
+        }
+        return mOverlay;
+    }
+
     public void draw(Canvas canvas) {
         if (mVisibility != VISIBLE) return;
         if (mBackground != null) {
@@ -1013,10 +1022,21 @@ public class View implements Drawable.Callback {
         }
         onDraw(canvas);
         dispatchDraw(canvas);
+        onDrawForeground(canvas);
     }
 
     protected void onDraw(Canvas canvas) {}
     protected void dispatchDraw(Canvas canvas) {}
+
+    public void onDrawForeground(Canvas canvas) {
+        if (mOverlay != null && !mOverlay.isEmpty()) {
+            mOverlay.draw(canvas);
+        }
+        if (mForeground != null) {
+            mForeground.setBounds(0, 0, getWidth(), getHeight());
+            mForeground.draw(canvas);
+        }
+    }
 
     public boolean dispatchTouchEvent(MotionEvent ev) {
         if (mVisibility != VISIBLE || !mEnabled) return false;
