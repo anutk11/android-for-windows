@@ -130,7 +130,7 @@ public class LineBreaker {
     }
 
     private float getLineMaxWidth(ParagraphConstraints constraints, int lineIdx, int startLineNumber) {
-        float w = (lineIdx < constraints.getFirstWidthLineCount() && constraints.getFirstWidth() > 0f)
+        float w = (lineIdx < constraints.getFirstWidthLineCount())
                 ? constraints.getFirstWidth()
                 : constraints.getWidth();
         if (mIndents != null && mIndents.length > 0) {
@@ -167,7 +167,7 @@ public class LineBreaker {
         int lineIdx = 0;
         while (pos < len) {
             float maxW = getLineMaxWidth(constraints, lineIdx, lineNumber);
-            if (!Float.isFinite(maxW) || maxW <= 0f) maxW = Float.MAX_VALUE;
+            if (Float.isNaN(maxW) || maxW < 0f) maxW = 0f;
 
             float lineW = 0f;
             boolean hasTab = false;

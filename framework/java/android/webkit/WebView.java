@@ -71,7 +71,6 @@ public class WebView extends AbsoluteLayout
     private int mRendererPriority = RENDERER_PRIORITY_IMPORTANT;
     private boolean mRendererPriorityWaivedWhenNotVisible = false;
     private FindListener mFindListener;
-    private int mScrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY;
 
     private static final class RenderLine {
         final String text;
@@ -251,8 +250,8 @@ public class WebView extends AbsoluteLayout
     }
     public int getRendererRequestedPriority() { return mRendererPriority; }
     public boolean getRendererPriorityWaivedWhenNotVisible() { return mRendererPriorityWaivedWhenNotVisible; }
-    public void setScrollBarStyle(int style) { mScrollBarStyle = style; }
-    public int getScrollBarStyle() { return mScrollBarStyle; }
+    @Override
+    public void setScrollBarStyle(int style) { super.setScrollBarStyle(style); }
     public void setHorizontalScrollbarOverlay(boolean overlay) {}
     public void setVerticalScrollbarOverlay(boolean overlay) {}
     public boolean overlayHorizontalScrollbar() { return true; }
@@ -267,8 +266,13 @@ public class WebView extends AbsoluteLayout
     public static Uri getSafeBrowsingPrivacyPolicyUrl() {
         return Uri.parse("https://policies.google.com/privacy");
     }
-    public android.os.Bundle saveState(android.os.Bundle outState) { return null; }
-    public android.os.Bundle restoreState(android.os.Bundle inState) { return null; }
+    public static void disableWebView() {}
+    public static String findAddress(String addr) { return null; }
+    public static ClassLoader getWebViewClassLoader() { return WebView.class.getClassLoader(); }
+    public static android.content.pm.PackageInfo getCurrentWebViewPackage() { return null; }
+    public Looper getWebViewLooper() { return Looper.getMainLooper(); }
+    public WebBackForwardList saveState(android.os.Bundle outState) { return null; }
+    public WebBackForwardList restoreState(android.os.Bundle inState) { return null; }
     public void saveWebArchive(String filename) {}
     public void saveWebArchive(String basename, boolean autoname, ValueCallback<String> callback) {
         if (callback != null) callback.onReceiveValue(null);

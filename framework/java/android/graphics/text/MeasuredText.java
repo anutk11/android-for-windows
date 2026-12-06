@@ -111,8 +111,8 @@ public class MeasuredText {
             mAscent = text.mAscent;
             mDescent = text.mDescent;
             mBottom = text.mBottom;
-            mHasMetrics = true;
-            mCurrentOffset = mText.length;
+            mHasMetrics = false;
+            mCurrentOffset = 0;
         }
 
         private void updateMetrics(Paint paint) {
