@@ -542,24 +542,66 @@ public class View implements Drawable.Callback {
     public void scrollTo(int x, int y) { mScrollX = x; mScrollY = y; }
     public void scrollBy(int x, int y) { mScrollX += x; mScrollY += y; }
     public void computeScroll() {}
+    public static final int SCROLLBAR_POSITION_DEFAULT = 0;
+    public static final int SCROLLBAR_POSITION_LEFT = 1;
+    public static final int SCROLLBAR_POSITION_RIGHT = 2;
+
+    private boolean mScrollbarFadingEnabled = true;
+    private int mScrollBarFadeDuration = 250;
+    private int mScrollBarDefaultDelayBeforeFade = 300;
+    private int mScrollBarSize = 4;
+    private int mVerticalScrollbarPosition = SCROLLBAR_POSITION_DEFAULT;
+    private boolean mHorizontalFadingEdgeEnabled = false;
+    private boolean mVerticalFadingEdgeEnabled = false;
+    private int mFadingEdgeLength = 0;
+    private Drawable mVerticalScrollbarThumbDrawable;
+    private Drawable mVerticalScrollbarTrackDrawable;
+    private Drawable mHorizontalScrollbarThumbDrawable;
+    private Drawable mHorizontalScrollbarTrackDrawable;
+
     public boolean canScrollHorizontally(int direction) { return false; }
     public boolean canScrollVertically(int direction) { return false; }
     public void setHorizontalScrollBarEnabled(boolean horizontalScrollBarEnabled) { mHorizontalScrollBarEnabled = horizontalScrollBarEnabled; }
     public boolean isHorizontalScrollBarEnabled() { return mHorizontalScrollBarEnabled; }
     public void setVerticalScrollBarEnabled(boolean verticalScrollBarEnabled) { mVerticalScrollBarEnabled = verticalScrollBarEnabled; }
     public boolean isVerticalScrollBarEnabled() { return mVerticalScrollBarEnabled; }
-    public void setScrollbarFadingEnabled(boolean fadeScrollbars) {}
-    public boolean isScrollbarFadingEnabled() { return true; }
+    public void setScrollbarFadingEnabled(boolean fadeScrollbars) { mScrollbarFadingEnabled = fadeScrollbars; }
+    public boolean isScrollbarFadingEnabled() { return mScrollbarFadingEnabled; }
+    public int getScrollBarFadeDuration() { return mScrollBarFadeDuration; }
+    public void setScrollBarFadeDuration(int scrollBarFadeDuration) { mScrollBarFadeDuration = scrollBarFadeDuration; }
+    public int getScrollBarDefaultDelayBeforeFade() { return mScrollBarDefaultDelayBeforeFade; }
+    public void setScrollBarDefaultDelayBeforeFade(int scrollBarDefaultDelayBeforeFade) { mScrollBarDefaultDelayBeforeFade = scrollBarDefaultDelayBeforeFade; }
+    public int getScrollBarSize() { return mScrollBarSize; }
+    public void setScrollBarSize(int scrollBarSize) { mScrollBarSize = scrollBarSize; }
+    public int getVerticalScrollbarWidth() { return mScrollBarSize; }
+    protected int getHorizontalScrollbarHeight() { return mScrollBarSize; }
+    public void setVerticalScrollbarPosition(int position) { mVerticalScrollbarPosition = position; }
+    public int getVerticalScrollbarPosition() { return mVerticalScrollbarPosition; }
+    public void setVerticalScrollbarThumbDrawable(Drawable drawable) { mVerticalScrollbarThumbDrawable = drawable; }
+    public void setVerticalScrollbarTrackDrawable(Drawable drawable) { mVerticalScrollbarTrackDrawable = drawable; }
+    public void setHorizontalScrollbarThumbDrawable(Drawable drawable) { mHorizontalScrollbarThumbDrawable = drawable; }
+    public void setHorizontalScrollbarTrackDrawable(Drawable drawable) { mHorizontalScrollbarTrackDrawable = drawable; }
+    public Drawable getVerticalScrollbarThumbDrawable() { return mVerticalScrollbarThumbDrawable; }
+    public Drawable getVerticalScrollbarTrackDrawable() { return mVerticalScrollbarTrackDrawable; }
+    public Drawable getHorizontalScrollbarThumbDrawable() { return mHorizontalScrollbarThumbDrawable; }
+    public Drawable getHorizontalScrollbarTrackDrawable() { return mHorizontalScrollbarTrackDrawable; }
     public int getOverScrollMode() { return mOverScrollMode; }
     public void setOverScrollMode(int overScrollMode) { mOverScrollMode = overScrollMode; }
-    public void setFadingEdgeLength(int length) {}
-    public void setHorizontalFadingEdgeEnabled(boolean horizontalFadingEdgeEnabled) {}
-    public void setVerticalFadingEdgeEnabled(boolean verticalFadingEdgeEnabled) {}
-    public int getHorizontalFadingEdgeLength() { return 0; }
-    public int getVerticalFadingEdgeLength() { return 0; }
+    public void setFadingEdgeLength(int length) { mFadingEdgeLength = length; }
+    public void setHorizontalFadingEdgeEnabled(boolean horizontalFadingEdgeEnabled) { mHorizontalFadingEdgeEnabled = horizontalFadingEdgeEnabled; }
+    public boolean isHorizontalFadingEdgeEnabled() { return mHorizontalFadingEdgeEnabled; }
+    public void setVerticalFadingEdgeEnabled(boolean verticalFadingEdgeEnabled) { mVerticalFadingEdgeEnabled = verticalFadingEdgeEnabled; }
+    public boolean isVerticalFadingEdgeEnabled() { return mVerticalFadingEdgeEnabled; }
+    public int getHorizontalFadingEdgeLength() { return mHorizontalFadingEdgeEnabled ? mFadingEdgeLength : 0; }
+    public int getVerticalFadingEdgeLength() { return mVerticalFadingEdgeEnabled ? mFadingEdgeLength : 0; }
+    protected float getTopFadingEdgeStrength() { return 0f; }
+    protected float getBottomFadingEdgeStrength() { return 0f; }
+    protected float getLeftFadingEdgeStrength() { return 0f; }
+    protected float getRightFadingEdgeStrength() { return 0f; }
     protected boolean awakenScrollBars() { return false; }
     protected boolean awakenScrollBars(int startDelay) { return false; }
     protected boolean awakenScrollBars(int startDelay, boolean invalidate) { return false; }
+    protected final void onDrawScrollBars(Canvas canvas) {}
 
     public int getLayoutDirection() { return mLayoutDirection; }
     public void setLayoutDirection(int dir) { mLayoutDirection = dir; }
