@@ -158,7 +158,63 @@ public class WebView extends AbsoluteLayout
     public WebChromeClient getWebChromeClient() { return mChromeClient; }
     public void setDownloadListener(DownloadListener listener) { mDownloadListener = listener; }
 
+    private int mNativeWebViewHandle = 0;
+    private boolean mNativeWebViewTried = false;
+
+    private int ensureNativeWebView() {
+        if (mNativeWebViewHandle > 0) return mNativeWebViewHandle;
+        if (mNativeWebViewTried) return 0;
+        mNativeWebViewTried = true;
+        try {
+            int[] loc = new int[2];
+            getLocationOnScreen(loc);
+            int w = getWidth() > 0 ? getWidth() : 420;
+            int h = getHeight() > 0 ? getHeight() : 740;
+            int hnd = com.afw.AfwHost.webviewCreate(loc[0], loc[1], w, h);
+            if (hnd > 0) {
+                mNativeWebViewHandle = hnd;
+            }
+        } catch (Throwable ignored) {
+            mNativeWebViewHandle = 0;
+        }
+        return mNativeWebViewHandle;
+    }
+
+    private void syncNativeWebViewBounds() {
+        if (mNativeWebViewHandle <= 0) return;
+        try {
+            int[] loc = new int[2];
+            getLocationOnScreen(loc);
+            boolean vis = (getVisibility() == VISIBLE) && getWidth() > 0 && getHeight() > 0;
+            com.afw.AfwHost.webviewSetBounds(mNativeWebViewHandle, loc[0], loc[1], getWidth(), getHeight(), vis);
+        } catch (Throwable ignored) {}
+    }
+
+    @Override
+    protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        syncNativeWebViewBounds();
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        syncNativeWebViewBounds();
+    }
+
+    @Override
+    public void setVisibility(int visibility) {
+        super.setVisibility(visibility);
+        syncNativeWebViewBounds();
+    }
+
     public void evaluateJavascript(String script, ValueCallback<String> resultCallback) {
+        int hnd = ensureNativeWebView();
+        if (hnd > 0 && script != null) {
+            try {
+                com.afw.AfwHost.webviewEvalJs(hnd, script);
+            } catch (Throwable ignored) {}
+        }
         if (resultCallback != null) resultCallback.onReceiveValue("null");
     }
 
@@ -176,19 +232,25 @@ public class WebView extends AbsoluteLayout
     }
 
     public void goBack() {
+        if (mNativeWebViewHandle > 0) {
+            try { com.afw.AfwHost.webviewGoBack(mNativeWebViewHandle); } catch (Throwable ignored) {}
+        }
         String target = null;
         synchronized (this) {
             if (mHistoryIdx > 0) target = mHistory.get(--mHistoryIdx);
         }
-        if (target != null) loadUrlInternal(target, null, false);
+        if (target != null && mNativeWebViewHandle <= 0) loadUrlInternal(target, null, false);
     }
 
     public void goForward() {
+        if (mNativeWebViewHandle > 0) {
+            try { com.afw.AfwHost.webviewGoForward(mNativeWebViewHandle); } catch (Throwable ignored) {}
+        }
         String target = null;
         synchronized (this) {
             if (mHistoryIdx >= 0 && mHistoryIdx + 1 < mHistory.size()) target = mHistory.get(++mHistoryIdx);
         }
-        if (target != null) loadUrlInternal(target, null, false);
+        if (target != null && mNativeWebViewHandle <= 0) loadUrlInternal(target, null, false);
     }
 
     public void goBackOrForward(int steps) {
@@ -215,7 +277,12 @@ public class WebView extends AbsoluteLayout
     }
 
     public void stopLoading() { mLoadSeq.incrementAndGet(); mProgress = 100; }
-    public void reload() { if (mUrl != null && !mUrl.isEmpty()) loadUrlInternal(mUrl, null, false); }
+    public void reload() {
+        if (mNativeWebViewHandle > 0) {
+            try { com.afw.AfwHost.webviewReload(mNativeWebViewHandle); return; } catch (Throwable ignored) {}
+        }
+        if (mUrl != null && !mUrl.isEmpty()) loadUrlInternal(mUrl, null, false);
+    }
     public void onPause() {}
     public void onResume() {}
     public void pauseTimers() {}
@@ -225,7 +292,14 @@ public class WebView extends AbsoluteLayout
     public void clearSslPreferences() {}
     public void clearMatches() {}
     public void clearView() { synchronized (mLines) { mLines.clear(); } invalidate(); }
-    public void destroy() { stopLoading(); }
+    public void destroy() {
+        stopLoading();
+        if (mNativeWebViewHandle > 0) {
+            int h = mNativeWebViewHandle;
+            mNativeWebViewHandle = 0;
+            try { com.afw.AfwHost.webviewDestroy(h); } catch (Throwable ignored) {}
+        }
+    }
     public void setInitialScale(int scaleInPercent) {}
     public void setNetworkAvailable(boolean networkUp) {}
     public void addJavascriptInterface(Object obj, String name) {}
@@ -297,8 +371,13 @@ public class WebView extends AbsoluteLayout
 
     public void loadDataWithBaseURL(String baseUrl, String data, String mimeType, String encoding, String historyUrl) {
         final String url = (baseUrl != null && !baseUrl.isEmpty()) ? baseUrl : "about:blank";
+        final String html = data != null ? data : "";
         final int seq = mLoadSeq.incrementAndGet();
-        final ParsedDoc doc = parseHtmlLinear(url, data != null ? data : "");
+        final int nativeH = ensureNativeWebView();
+        if (nativeH > 0) {
+            try { com.afw.AfwHost.webviewLoadHtml(nativeH, html); } catch (Throwable ignored) {}
+        }
+        final ParsedDoc doc = parseHtmlLinear(url, html);
         postUi(new Runnable() {
             @Override
             public void run() {
@@ -376,6 +455,10 @@ public class WebView extends AbsoluteLayout
         if (url == null) return;
         final String low = url.trim().toLowerCase(Locale.ROOT);
         if (low.startsWith("javascript:")) {
+            int hnd = ensureNativeWebView();
+            if (hnd > 0) {
+                try { com.afw.AfwHost.webviewEvalJs(hnd, url.trim().substring(11)); } catch (Throwable ignored) {}
+            }
             return;
         }
         if (low.startsWith("data:")) {
@@ -390,6 +473,10 @@ public class WebView extends AbsoluteLayout
         if (pushHistory) recordHistory(url);
 
         if ("about:blank".equals(low)) {
+            int hnd = ensureNativeWebView();
+            if (hnd > 0) {
+                try { com.afw.AfwHost.webviewNavigate(hnd, "about:blank"); } catch (Throwable ignored) {}
+            }
             applyParsedDoc(new ParsedDoc("", Collections.<RenderLine>emptyList()));
             mProgress = 100;
             mClient.onPageStarted(this, url, null);
@@ -403,6 +490,20 @@ public class WebView extends AbsoluteLayout
         mClient.onPageStarted(this, url, null);
 
         if (low.startsWith("http://") || low.startsWith("https://")) {
+            int nativeH = ensureNativeWebView();
+            if (nativeH > 0) {
+                try {
+                    if (com.afw.AfwHost.webviewNavigate(nativeH, url.trim()) == 0) {
+                        syncNativeWebViewBounds();
+                        mProgress = 100;
+                        mChromeClient.onProgressChanged(this, 100);
+                        mClient.doUpdateVisitedHistory(this, url, !pushHistory);
+                        mClient.onPageCommitVisible(this, url);
+                        mClient.onPageFinished(this, url);
+                        return;
+                    }
+                } catch (Throwable ignored) {}
+            }
             new Thread(new Runnable() {
                 @Override
                 public void run() {

@@ -45,4 +45,14 @@ public final class AfwHost {
     public static native String pickFile(String mimeFilter);
     public static native int getLocation(double[] out6);
     public static native int openUrl(String url);
+    public static native int verifyUser(String title, String subtitle);
+    public static native int webviewCreate(int x, int y, int width, int height);
+    public static native int webviewNavigate(int handle, String url);
+    public static native int webviewLoadHtml(int handle, String html);
+    public static native int webviewEvalJs(int handle, String script);
+    public static native int webviewSetBounds(int handle, int x, int y, int width, int height, boolean visible);
+    public static native int webviewGoBack(int handle);
+    public static native int webviewGoForward(int handle);
+    public static native int webviewReload(int handle);
+    public static native int webviewDestroy(int handle);
 }

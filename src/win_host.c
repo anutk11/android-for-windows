@@ -1243,7 +1243,7 @@ SYSV int32_t afw_host_pick_file(const char *mime_filter, char *out_path, int32_t
             if (strstr(mime_filter, "pdf"))
                 flt = L"PDF Documents (*.pdf)\0*.pdf\0All Files (*.*)\0*.*\0";
             else if (strstr(mime_filter, "image"))
-                flt = L"Images (*.png;*.jpg;*.jpeg;*.webp;*.gif)\0*.png;*.jpg;*.jpeg;*.webp;*.gif\0All Files (*.*)\0*.*\0";
+                flt = L"Images (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif;*.heic)\0*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif;*.heic\0All Files (*.*)\0*.*\0";
             else if (strstr(mime_filter, "audio"))
                 flt = L"Audio (*.mp3;*.wav;*.ogg;*.flac;*.m4a)\0*.mp3;*.wav;*.ogg;*.flac;*.m4a\0All Files (*.*)\0*.*\0";
             else if (strstr(mime_filter, "android.package"))
@@ -1362,6 +1362,414 @@ SYSV int32_t afw_host_open_url(const char *url) {
         if (n <= 1) return -1;
         return ((INT_PTR)ShellExecuteW(NULL, L"open", wurl, NULL, NULL, SW_SHOWNORMAL) > 32) ? 0 : -1;
     }
+#else
+    return 0;
+#endif
+}
+
+/* ---- Native User Verification Dialog (BiometricPrompt / Banking Consent) ---- */
+SYSV int32_t afw_host_verify_user(const char *title, const char *subtitle) {
+    const char *env = getenv("AFW_BIOMETRIC_ALLOW");
+    if (env && strcmp(env, "1") == 0) return 1;
+    if (g_headless) return 0;
+#if defined(_WIN32)
+    {
+        wchar_t wtitle[256];
+        wchar_t wbody[512];
+        const char *t = (title && title[0]) ? title : "Confirm identity";
+        const char *s = (subtitle && subtitle[0]) ? subtitle : "Allow this app to continue?";
+        int nt = MultiByteToWideChar(CP_UTF8, 0, t, -1, wtitle, (int)(sizeof wtitle / sizeof wtitle[0]));
+        int ns = MultiByteToWideChar(CP_UTF8, 0, s, -1, wbody, (int)(sizeof wbody / sizeof wbody[0]));
+        if (nt <= 1) wcscpy(wtitle, L"Confirm identity");
+        if (ns <= 1) wcscpy(wbody, L"Allow this app to continue?");
+        return (MessageBoxW(g_hwnd, wbody, wtitle,
+                            MB_OKCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND) == IDOK) ? 1 : 0;
+    }
+#else
+    (void)title;
+    (void)subtitle;
+    return 0;
+#endif
+}
+
+/* ---- Track 2: Microsoft Edge WebView2 Native Chromium Bridge (Win32 COM) ---- */
+static int webview_url_allowed(const char *url) {
+    if (!url || !url[0]) return 0;
+    if (strncmp(url, "https://", 8) == 0) return 1;
+    if (strncmp(url, "http://", 7) == 0) return 1;
+    if (strcmp(url, "about:blank") == 0) return 1;
+    if (strncmp(url, "data:text/html", 14) == 0) return 1;
+    return 0;
+}
+
+#if defined(_WIN32)
+typedef struct AfwWv2Env AfwWv2Env;
+typedef struct AfwWv2Ctrl AfwWv2Ctrl;
+typedef struct AfwWv2View AfwWv2View;
+typedef struct AfwWv2EnvCb AfwWv2EnvCb;
+typedef struct AfwWv2CtrlCb AfwWv2CtrlCb;
+
+typedef struct {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(AfwWv2EnvCb *, REFIID, void **);
+    ULONG   (STDMETHODCALLTYPE *AddRef)(AfwWv2EnvCb *);
+    ULONG   (STDMETHODCALLTYPE *Release)(AfwWv2EnvCb *);
+    HRESULT (STDMETHODCALLTYPE *Invoke)(AfwWv2EnvCb *, HRESULT, AfwWv2Env *);
+} AfwWv2EnvCbVtbl;
+
+typedef struct {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(AfwWv2CtrlCb *, REFIID, void **);
+    ULONG   (STDMETHODCALLTYPE *AddRef)(AfwWv2CtrlCb *);
+    ULONG   (STDMETHODCALLTYPE *Release)(AfwWv2CtrlCb *);
+    HRESULT (STDMETHODCALLTYPE *Invoke)(AfwWv2CtrlCb *, HRESULT, AfwWv2Ctrl *);
+} AfwWv2CtrlCbVtbl;
+
+typedef struct {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(AfwWv2Env *, REFIID, void **);
+    ULONG   (STDMETHODCALLTYPE *AddRef)(AfwWv2Env *);
+    ULONG   (STDMETHODCALLTYPE *Release)(AfwWv2Env *);
+    HRESULT (STDMETHODCALLTYPE *CreateCoreWebView2Controller)(AfwWv2Env *, HWND, AfwWv2CtrlCb *);
+} AfwWv2EnvVtbl;
+struct AfwWv2Env { const AfwWv2EnvVtbl *lpVtbl; };
+
+typedef struct {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(AfwWv2Ctrl *, REFIID, void **);
+    ULONG   (STDMETHODCALLTYPE *AddRef)(AfwWv2Ctrl *);
+    ULONG   (STDMETHODCALLTYPE *Release)(AfwWv2Ctrl *);
+    HRESULT (STDMETHODCALLTYPE *get_IsVisible)(AfwWv2Ctrl *, BOOL *);
+    HRESULT (STDMETHODCALLTYPE *put_IsVisible)(AfwWv2Ctrl *, BOOL);
+    HRESULT (STDMETHODCALLTYPE *get_Bounds)(AfwWv2Ctrl *, RECT *);
+    HRESULT (STDMETHODCALLTYPE *put_Bounds)(AfwWv2Ctrl *, RECT);
+    void *pad[17]; /* slots 7..23 */
+    HRESULT (STDMETHODCALLTYPE *Close)(AfwWv2Ctrl *);
+    HRESULT (STDMETHODCALLTYPE *get_CoreWebView2)(AfwWv2Ctrl *, AfwWv2View **);
+} AfwWv2CtrlVtbl;
+struct AfwWv2Ctrl { const AfwWv2CtrlVtbl *lpVtbl; };
+
+typedef struct {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(AfwWv2View *, REFIID, void **);
+    ULONG   (STDMETHODCALLTYPE *AddRef)(AfwWv2View *);
+    ULONG   (STDMETHODCALLTYPE *Release)(AfwWv2View *);
+    void *pad0[2]; /* slots 3..4 */
+    HRESULT (STDMETHODCALLTYPE *Navigate)(AfwWv2View *, LPCWSTR);
+    HRESULT (STDMETHODCALLTYPE *NavigateToString)(AfwWv2View *, LPCWSTR);
+    void *pad1[22]; /* slots 7..28 */
+    HRESULT (STDMETHODCALLTYPE *ExecuteScript)(AfwWv2View *, LPCWSTR, void *);
+    void *pad2[1]; /* slot 30 */
+    HRESULT (STDMETHODCALLTYPE *Reload)(AfwWv2View *);
+    void *pad3[8]; /* slots 32..39 */
+    HRESULT (STDMETHODCALLTYPE *GoBack)(AfwWv2View *);
+    HRESULT (STDMETHODCALLTYPE *GoForward)(AfwWv2View *);
+} AfwWv2ViewVtbl;
+struct AfwWv2View { const AfwWv2ViewVtbl *lpVtbl; };
+
+struct AfwWv2EnvCb { const AfwWv2EnvCbVtbl *lpVtbl; LONG ref; uint32_t gen; };
+struct AfwWv2CtrlCb { const AfwWv2CtrlCbVtbl *lpVtbl; LONG ref; uint32_t gen; };
+
+typedef HRESULT (STDAPICALLTYPE *PFN_CreateCoreWebView2EnvironmentWithOptions)(
+    LPCWSTR browserExecutableFolder, LPCWSTR userDataFolder,
+    void *environmentOptions, AfwWv2EnvCb *handler);
+
+static HMODULE g_wv2_mod = NULL;
+static PFN_CreateCoreWebView2EnvironmentWithOptions g_wv2_create_env = NULL;
+static int g_wv2_probed = 0;
+
+static struct {
+    int active;
+    uint32_t gen;
+    AfwWv2Ctrl *ctrl;
+    AfwWv2View *view;
+    RECT bounds;
+    int visible;
+    wchar_t *pending_url;
+    wchar_t *pending_html;
+} g_wv2;
+
+static wchar_t *wv2_utf8_to_wide(const char *utf8) {
+    int n;
+    wchar_t *w;
+    if (!utf8) return NULL;
+    n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+    if (n <= 0) return NULL;
+    w = (wchar_t *)malloc((size_t)n * sizeof(wchar_t));
+    if (!w) return NULL;
+    if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, n) <= 0) {
+        free(w);
+        return NULL;
+    }
+    return w;
+}
+
+static const GUID AFW_IID_IUnknown =
+    { 0x00000000, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+static const GUID AFW_IID_Wv2EnvCb =
+    { 0x4e8a3389, 0xc9d8, 0x4bd2, { 0xb6, 0xb5, 0x12, 0x4f, 0xee, 0x6c, 0xc1, 0x4d } };
+static const GUID AFW_IID_Wv2CtrlCb =
+    { 0x6c4819f3, 0xc9b7, 0x4260, { 0x81, 0x27, 0xc9, 0xf5, 0xbd, 0xe7, 0xf6, 0x8c } };
+
+static HRESULT STDMETHODCALLTYPE wv2_ctrl_cb_qi(AfwWv2CtrlCb *self, REFIID riid, void **ppv) {
+    if (!ppv) return E_POINTER;
+    if (riid && (memcmp(riid, &AFW_IID_IUnknown, sizeof(GUID)) == 0 ||
+                 memcmp(riid, &AFW_IID_Wv2CtrlCb, sizeof(GUID)) == 0)) {
+        *ppv = self;
+        InterlockedIncrement(&self->ref);
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE wv2_ctrl_cb_addref(AfwWv2CtrlCb *self) {
+    return (ULONG)InterlockedIncrement(&self->ref);
+}
+static ULONG STDMETHODCALLTYPE wv2_ctrl_cb_release(AfwWv2CtrlCb *self) {
+    ULONG r = (ULONG)InterlockedDecrement(&self->ref);
+    if (r == 0) free(self);
+    return r;
+}
+static HRESULT STDMETHODCALLTYPE wv2_ctrl_cb_invoke(AfwWv2CtrlCb *self, HRESULT hr, AfwWv2Ctrl *ctrl) {
+    if (FAILED(hr) || !ctrl || !g_wv2.active || self->gen != g_wv2.gen) {
+        if (ctrl && (!g_wv2.active || self->gen != g_wv2.gen)) {
+            ctrl->lpVtbl->Close(ctrl);
+        }
+        return S_OK;
+    }
+    ctrl->lpVtbl->AddRef(ctrl);
+    g_wv2.ctrl = ctrl;
+    if (SUCCEEDED(ctrl->lpVtbl->get_CoreWebView2(ctrl, &g_wv2.view)) && g_wv2.view) {
+        ctrl->lpVtbl->put_Bounds(ctrl, g_wv2.bounds);
+        ctrl->lpVtbl->put_IsVisible(ctrl, g_wv2.visible ? TRUE : FALSE);
+        if (g_wv2.pending_url) {
+            g_wv2.view->lpVtbl->Navigate(g_wv2.view, g_wv2.pending_url);
+            free(g_wv2.pending_url);
+            g_wv2.pending_url = NULL;
+        } else if (g_wv2.pending_html) {
+            g_wv2.view->lpVtbl->NavigateToString(g_wv2.view, g_wv2.pending_html);
+            free(g_wv2.pending_html);
+            g_wv2.pending_html = NULL;
+        }
+    }
+    return S_OK;
+}
+static const AfwWv2CtrlCbVtbl g_wv2_ctrl_cb_vtbl = {
+    wv2_ctrl_cb_qi, wv2_ctrl_cb_addref, wv2_ctrl_cb_release, wv2_ctrl_cb_invoke
+};
+
+static HRESULT STDMETHODCALLTYPE wv2_env_cb_qi(AfwWv2EnvCb *self, REFIID riid, void **ppv) {
+    if (!ppv) return E_POINTER;
+    if (riid && (memcmp(riid, &AFW_IID_IUnknown, sizeof(GUID)) == 0 ||
+                 memcmp(riid, &AFW_IID_Wv2EnvCb, sizeof(GUID)) == 0)) {
+        *ppv = self;
+        InterlockedIncrement(&self->ref);
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE wv2_env_cb_addref(AfwWv2EnvCb *self) {
+    return (ULONG)InterlockedIncrement(&self->ref);
+}
+static ULONG STDMETHODCALLTYPE wv2_env_cb_release(AfwWv2EnvCb *self) {
+    ULONG r = (ULONG)InterlockedDecrement(&self->ref);
+    if (r == 0) free(self);
+    return r;
+}
+static HRESULT STDMETHODCALLTYPE wv2_env_cb_invoke(AfwWv2EnvCb *self, HRESULT hr, AfwWv2Env *env) {
+    AfwWv2CtrlCb *cb;
+    if (FAILED(hr) || !env || !g_wv2.active || !g_hwnd || self->gen != g_wv2.gen) return S_OK;
+    cb = (AfwWv2CtrlCb *)calloc(1, sizeof(*cb));
+    if (!cb) return S_OK;
+    cb->lpVtbl = &g_wv2_ctrl_cb_vtbl;
+    cb->ref = 1;
+    cb->gen = self->gen;
+    env->lpVtbl->CreateCoreWebView2Controller(env, g_hwnd, cb);
+    cb->lpVtbl->Release(cb);
+    return S_OK;
+}
+static const AfwWv2EnvCbVtbl g_wv2_env_cb_vtbl = {
+    wv2_env_cb_qi, wv2_env_cb_addref, wv2_env_cb_release, wv2_env_cb_invoke
+};
+
+static int ensure_webview2_loader(void) {
+    if (g_wv2_probed) return g_wv2_create_env != NULL;
+    g_wv2_probed = 1;
+    g_wv2_mod = LoadLibraryW(L"WebView2Loader.dll");
+    if (g_wv2_mod) {
+        g_wv2_create_env = (PFN_CreateCoreWebView2EnvironmentWithOptions)
+            GetProcAddress(g_wv2_mod, "CreateCoreWebView2EnvironmentWithOptions");
+    }
+    return g_wv2_create_env != NULL;
+}
+#endif
+
+SYSV int32_t afw_host_webview_create(int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (g_headless) return 0;
+#if defined(_WIN32)
+    if (!g_hwnd || !ensure_webview2_loader()) return 0;
+    if (g_wv2.active) {
+        afw_host_webview_set_bounds(1, x, y, w, h, 1);
+        return 1;
+    }
+    ensure_com_init();
+    {
+        uint32_t next_gen = g_wv2.gen + 1;
+        memset(&g_wv2, 0, sizeof(g_wv2));
+        g_wv2.gen = next_gen;
+        g_wv2.active = 1;
+        g_wv2.visible = 1;
+        g_wv2.bounds.left = x;
+        g_wv2.bounds.top = y;
+        g_wv2.bounds.right = x + (w > 0 ? w : 420);
+        g_wv2.bounds.bottom = y + (h > 0 ? h : 740);
+        {
+            AfwWv2EnvCb *cb = (AfwWv2EnvCb *)calloc(1, sizeof(*cb));
+            HRESULT hr;
+            if (!cb) { g_wv2.active = 0; return 0; }
+            cb->lpVtbl = &g_wv2_env_cb_vtbl;
+            cb->ref = 1;
+            cb->gen = next_gen;
+            hr = g_wv2_create_env(NULL, NULL, NULL, cb);
+            cb->lpVtbl->Release(cb);
+            if (FAILED(hr)) {
+                g_wv2.active = 0;
+                return 0;
+            }
+        }
+    }
+    return 1;
+#else
+    (void)x; (void)y; (void)w; (void)h;
+    return 0;
+#endif
+}
+
+SYSV int32_t afw_host_webview_navigate(int32_t handle, const char *url) {
+    if (handle != 1 || !webview_url_allowed(url)) return -1;
+#if defined(_WIN32)
+    if (!g_wv2.active) return -1;
+    {
+        wchar_t *wurl = wv2_utf8_to_wide(url);
+        if (!wurl) return -1;
+        if (g_wv2.view) {
+            g_wv2.view->lpVtbl->Navigate(g_wv2.view, wurl);
+            free(wurl);
+        } else {
+            free(g_wv2.pending_html);
+            g_wv2.pending_html = NULL;
+            free(g_wv2.pending_url);
+            g_wv2.pending_url = wurl;
+        }
+    }
+    return 0;
+#else
+    return -1;
+#endif
+}
+
+SYSV int32_t afw_host_webview_load_html(int32_t handle, const char *html) {
+    if (handle != 1 || !html) return -1;
+#if defined(_WIN32)
+    if (!g_wv2.active) return -1;
+    {
+        wchar_t *whtml = wv2_utf8_to_wide(html);
+        if (!whtml) return -1;
+        if (g_wv2.view) {
+            g_wv2.view->lpVtbl->NavigateToString(g_wv2.view, whtml);
+            free(whtml);
+        } else {
+            free(g_wv2.pending_url);
+            g_wv2.pending_url = NULL;
+            free(g_wv2.pending_html);
+            g_wv2.pending_html = whtml;
+        }
+    }
+    return 0;
+#else
+    return -1;
+#endif
+}
+
+SYSV int32_t afw_host_webview_eval_js(int32_t handle, const char *script) {
+    if (handle != 1 || !script) return -1;
+#if defined(_WIN32)
+    if (!g_wv2.active || !g_wv2.view) return -1;
+    {
+        wchar_t *ws = wv2_utf8_to_wide(script);
+        if (!ws) return -1;
+        g_wv2.view->lpVtbl->ExecuteScript(g_wv2.view, ws, NULL);
+        free(ws);
+    }
+    return 0;
+#else
+    return -1;
+#endif
+}
+
+SYSV int32_t afw_host_webview_set_bounds(int32_t handle, int32_t x, int32_t y,
+                                         int32_t w, int32_t h, int32_t visible) {
+    if (handle != 1) return -1;
+#if defined(_WIN32)
+    if (!g_wv2.active) return -1;
+    g_wv2.bounds.left = x;
+    g_wv2.bounds.top = y;
+    g_wv2.bounds.right = x + (w > 0 ? w : 1);
+    g_wv2.bounds.bottom = y + (h > 0 ? h : 1);
+    g_wv2.visible = visible ? 1 : 0;
+    if (g_wv2.ctrl) {
+        g_wv2.ctrl->lpVtbl->put_Bounds(g_wv2.ctrl, g_wv2.bounds);
+        g_wv2.ctrl->lpVtbl->put_IsVisible(g_wv2.ctrl, g_wv2.visible ? TRUE : FALSE);
+    }
+    return 0;
+#else
+    (void)x; (void)y; (void)w; (void)h; (void)visible;
+    return -1;
+#endif
+}
+
+SYSV int32_t afw_host_webview_go_back(int32_t handle) {
+    if (handle != 1) return -1;
+#if defined(_WIN32)
+    if (!g_wv2.active || !g_wv2.view) return -1;
+    return SUCCEEDED(g_wv2.view->lpVtbl->GoBack(g_wv2.view)) ? 0 : -1;
+#else
+    return -1;
+#endif
+}
+
+SYSV int32_t afw_host_webview_go_forward(int32_t handle) {
+    if (handle != 1) return -1;
+#if defined(_WIN32)
+    if (!g_wv2.active || !g_wv2.view) return -1;
+    return SUCCEEDED(g_wv2.view->lpVtbl->GoForward(g_wv2.view)) ? 0 : -1;
+#else
+    return -1;
+#endif
+}
+
+SYSV int32_t afw_host_webview_reload(int32_t handle) {
+    if (handle != 1) return -1;
+#if defined(_WIN32)
+    if (!g_wv2.active || !g_wv2.view) return -1;
+    return SUCCEEDED(g_wv2.view->lpVtbl->Reload(g_wv2.view)) ? 0 : -1;
+#else
+    return -1;
+#endif
+}
+
+SYSV int32_t afw_host_webview_destroy(int32_t handle) {
+    if (handle != 1) return -1;
+#if defined(_WIN32)
+    if (!g_wv2.active) return 0;
+    g_wv2.active = 0;
+    free(g_wv2.pending_url);
+    free(g_wv2.pending_html);
+    g_wv2.pending_url = NULL;
+    g_wv2.pending_html = NULL;
+    if (g_wv2.view) { g_wv2.view->lpVtbl->Release(g_wv2.view); g_wv2.view = NULL; }
+    if (g_wv2.ctrl) {
+        g_wv2.ctrl->lpVtbl->Close(g_wv2.ctrl);
+        g_wv2.ctrl->lpVtbl->Release(g_wv2.ctrl);
+        g_wv2.ctrl = NULL;
+    }
+    return 0;
 #else
     return 0;
 #endif

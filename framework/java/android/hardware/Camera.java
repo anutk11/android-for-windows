@@ -179,12 +179,13 @@ public class Camera {
     private final AfwCameraSource mSource;
     private final Parameters mParams = new Parameters();
     private final ArrayDeque<byte[]> mCallbackBuffers = new ArrayDeque<>();
-    private SurfaceHolder mHolder;
+    private volatile SurfaceHolder mHolder;
     private PreviewCallback mPreviewCallback;
     private boolean mOneShot = false;
     private boolean mUseBuffers = false;
     private volatile boolean mPreviewing = false;
     private volatile boolean mReleased = false;
+    private volatile int mPreviewGen = 0;
     private Thread mPreviewThread;
     private int mDisplayOrientation = 0;
     private ErrorCallback mErrorCallback;
@@ -258,15 +259,16 @@ public class Camera {
     public synchronized void startPreview() {
         if (mReleased || mPreviewing) return;
         mPreviewing = true;
+        final int gen = ++mPreviewGen;
         final Handler mainHandler = Looper.getMainLooper() != null ? new Handler(Looper.getMainLooper()) : null;
         mPreviewThread = new Thread(new Runnable() {
             @Override
             public void run() {
-                while (mPreviewing && !mReleased) {
+                while (mPreviewing && !mReleased && mPreviewGen == gen) {
                     Size sz = mParams.getPreviewSize();
                     final byte[] nv21 = mSource.renderNv21(sz.width, sz.height);
                     final SurfaceHolder holder = mHolder;
-                    if (holder != null) {
+                    if (holder != null && mPreviewGen == gen) {
                         try {
                             Canvas c = holder.lockCanvas();
                             if (c != null) {
@@ -281,6 +283,7 @@ public class Camera {
                     final PreviewCallback cb;
                     final byte[] frameBuf;
                     synchronized (Camera.this) {
+                        if (mPreviewGen != gen || !mPreviewing || mReleased) break;
                         cb = mPreviewCallback;
                         if (cb == null) {
                             frameBuf = null;
@@ -301,10 +304,10 @@ public class Camera {
                         if (mainHandler != null) {
                             mainHandler.post(new Runnable() {
                                 @Override public void run() {
-                                    if (!mReleased) cb.onPreviewFrame(frameBuf, Camera.this);
+                                    if (!mReleased && mPreviewGen == gen) cb.onPreviewFrame(frameBuf, Camera.this);
                                 }
                             });
-                        } else {
+                        } else if (!mReleased && mPreviewGen == gen) {
                             cb.onPreviewFrame(frameBuf, Camera.this);
                         }
                     }
@@ -316,11 +319,17 @@ public class Camera {
         mPreviewThread.start();
     }
 
-    public synchronized void stopPreview() {
-        mPreviewing = false;
-        if (mPreviewThread != null) {
-            mPreviewThread.interrupt();
+    public void stopPreview() {
+        Thread prev;
+        synchronized (this) {
+            mPreviewing = false;
+            mPreviewGen++;
+            prev = mPreviewThread;
             mPreviewThread = null;
+        }
+        if (prev != null && prev != Thread.currentThread()) {
+            prev.interrupt();
+            try { prev.join(200); } catch (InterruptedException ignored) {}
         }
     }
 

@@ -178,7 +178,16 @@ public class BiometricPrompt {
             });
             return;
         }
-        final boolean allow = "1".equals(System.getenv("AFW_BIOMETRIC_ALLOW"));
+        final String titleStr = mTitle != null ? mTitle.toString() : "Confirm identity";
+        final String subStr = mSubtitle != null ? mSubtitle.toString()
+                : (mDescription != null ? mDescription.toString() : "Allow this app to continue?");
+        boolean verified = false;
+        try {
+            verified = (com.afw.AfwHost.verifyUser(titleStr, subStr) == 1);
+        } catch (UnsatisfiedLinkError e) {
+            verified = "1".equals(System.getenv("AFW_BIOMETRIC_ALLOW"));
+        }
+        final boolean allow = verified;
         final int authType = ((mAllowedAuthenticators & BiometricManager.Authenticators.DEVICE_CREDENTIAL) != 0)
                 ? AUTHENTICATION_RESULT_TYPE_DEVICE_CREDENTIAL
                 : AUTHENTICATION_RESULT_TYPE_BIOMETRIC;
@@ -191,7 +200,7 @@ public class BiometricPrompt {
                     callback.onAuthenticationSucceeded(new AuthenticationResult(crypto, authType));
                 } else {
                     callback.onAuthenticationError(BIOMETRIC_ERROR_USER_CANCELED,
-                            "User confirmation required (Windows Hello / AFW_BIOMETRIC_ALLOW)");
+                            "User confirmation required (Windows dialog / AFW_BIOMETRIC_ALLOW)");
                 }
             }
         });

@@ -69,5 +69,19 @@ SYSV int32_t   afw_host_clipboard_get(char *buf, int32_t bufsz);
 SYSV int32_t   afw_host_pick_file(const char *mime_filter, char *out_path, int32_t out_cap);
 SYSV int32_t   afw_host_get_location(double out6[6]);
 SYSV int32_t   afw_host_open_url(const char *url);
+SYSV int32_t   afw_host_verify_user(const char *title, const char *subtitle);
+
+/* Track 2: Microsoft Edge WebView2 native Chromium bridge on Windows (falls back
+ * cleanly to pure-Java WebView when headless or WebView2Loader.dll is absent). */
+SYSV int32_t   afw_host_webview_create(int32_t x, int32_t y, int32_t w, int32_t h);
+SYSV int32_t   afw_host_webview_navigate(int32_t handle, const char *url);
+SYSV int32_t   afw_host_webview_load_html(int32_t handle, const char *html);
+SYSV int32_t   afw_host_webview_eval_js(int32_t handle, const char *script);
+SYSV int32_t   afw_host_webview_set_bounds(int32_t handle, int32_t x, int32_t y,
+                                           int32_t w, int32_t h, int32_t visible);
+SYSV int32_t   afw_host_webview_go_back(int32_t handle);
+SYSV int32_t   afw_host_webview_go_forward(int32_t handle);
+SYSV int32_t   afw_host_webview_reload(int32_t handle);
+SYSV int32_t   afw_host_webview_destroy(int32_t handle);
 
 #endif

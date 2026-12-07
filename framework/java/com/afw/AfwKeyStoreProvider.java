@@ -28,7 +28,10 @@ import java.util.Enumeration;
 public final class AfwKeyStoreProvider extends Provider {
     public static final String PROVIDER_NAME = "AndroidKeyStore";
     private static final char[] STORE_PASS = "afw-keystore-v1".toCharArray();
+    private static final Object sLock = new Object();
     private static volatile File sStoreFile;
+    private static File sLoadedFile;
+    private static KeyStore sSharedDelegate;
     private static volatile boolean sInstalled = false;
 
     public AfwKeyStoreProvider() {
@@ -36,13 +39,20 @@ public final class AfwKeyStoreProvider extends Provider {
         put("KeyStore." + PROVIDER_NAME, AfwKeyStoreSpi.class.getName());
     }
 
-    public static synchronized void install(File appDataDir) {
-        if (appDataDir != null) {
-            sStoreFile = new File(appDataDir, "afw_keystore.p12");
-        }
-        if (!sInstalled && Security.getProvider(PROVIDER_NAME) == null) {
-            Security.insertProviderAt(new AfwKeyStoreProvider(), 1);
-            sInstalled = true;
+    public static void install(File appDataDir) {
+        synchronized (sLock) {
+            if (appDataDir != null) {
+                File next = new File(appDataDir, "afw_keystore.p12");
+                if (sStoreFile == null || !sStoreFile.equals(next)) {
+                    sStoreFile = next;
+                    sSharedDelegate = null;
+                    sLoadedFile = null;
+                }
+            }
+            if (!sInstalled && Security.getProvider(PROVIDER_NAME) == null) {
+                Security.insertProviderAt(new AfwKeyStoreProvider(), 1);
+                sInstalled = true;
+            }
         }
     }
 
@@ -51,13 +61,13 @@ public final class AfwKeyStoreProvider extends Provider {
     }
 
     public static final class AfwKeyStoreSpi extends KeyStoreSpi {
-        private KeyStore mDelegate;
-
-        private synchronized KeyStore ensureDelegate() {
-            if (mDelegate != null) return mDelegate;
+        private static KeyStore ensureDelegateLocked() {
+            File f = sStoreFile;
+            if (sSharedDelegate != null && ((f == null && sLoadedFile == null) || (f != null && f.equals(sLoadedFile)))) {
+                return sSharedDelegate;
+            }
             try {
                 KeyStore ks = KeyStore.getInstance("PKCS12");
-                File f = getStoreFile();
                 if (f != null && f.isFile() && f.length() > 0) {
                     try (FileInputStream in = new FileInputStream(f)) {
                         ks.load(in, STORE_PASS);
@@ -67,164 +77,219 @@ public final class AfwKeyStoreProvider extends Provider {
                 } else {
                     ks.load(null, STORE_PASS);
                 }
-                mDelegate = ks;
+                sSharedDelegate = ks;
+                sLoadedFile = f;
             } catch (Throwable t) {
                 throw new IllegalStateException("Failed to initialize AndroidKeyStore delegate", t);
             }
-            return mDelegate;
+            return sSharedDelegate;
         }
 
-        private synchronized void persist() {
-            File f = getStoreFile();
-            if (f == null || mDelegate == null) return;
+        private static void persistLocked() {
+            File f = sStoreFile;
+            if (f == null || sSharedDelegate == null) return;
             File parent = f.getParentFile();
             if (parent != null && !parent.exists()) parent.mkdirs();
-            try (FileOutputStream out = new FileOutputStream(f)) {
-                mDelegate.store(out, STORE_PASS);
-            } catch (Throwable ignored) {}
+            File tmp = new File(parent != null ? parent : new File("."), f.getName() + ".tmp");
+            try {
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
+                    sSharedDelegate.store(out, STORE_PASS);
+                    out.flush();
+                    try { out.getFD().sync(); } catch (Throwable ignored) {}
+                }
+                try {
+                    java.nio.file.Files.move(tmp.toPath(), f.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                } catch (Throwable atomicFallback) {
+                    try {
+                        java.nio.file.Files.move(tmp.toPath(), f.toPath(),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    } catch (Throwable renameFallback) {
+                        if (!tmp.renameTo(f)) {
+                            tmp.delete();
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+                tmp.delete();
+            }
         }
 
         @Override
         public Key engineGetKey(String alias, char[] password) throws NoSuchAlgorithmException, UnrecoverableKeyException {
-            try {
-                return ensureDelegate().getKey(alias, password != null ? password : STORE_PASS);
-            } catch (KeyStoreException e) {
-                return null;
+            synchronized (sLock) {
+                try {
+                    return ensureDelegateLocked().getKey(alias, password != null ? password : STORE_PASS);
+                } catch (KeyStoreException e) {
+                    return null;
+                }
             }
         }
 
         @Override
         public Certificate[] engineGetCertificateChain(String alias) {
-            try {
-                return ensureDelegate().getCertificateChain(alias);
-            } catch (KeyStoreException e) {
-                return null;
+            synchronized (sLock) {
+                try {
+                    return ensureDelegateLocked().getCertificateChain(alias);
+                } catch (KeyStoreException e) {
+                    return null;
+                }
             }
         }
 
         @Override
         public Certificate engineGetCertificate(String alias) {
-            try {
-                return ensureDelegate().getCertificate(alias);
-            } catch (KeyStoreException e) {
-                return null;
+            synchronized (sLock) {
+                try {
+                    return ensureDelegateLocked().getCertificate(alias);
+                } catch (KeyStoreException e) {
+                    return null;
+                }
             }
         }
 
         @Override
         public Date engineGetCreationDate(String alias) {
-            try {
-                return ensureDelegate().getCreationDate(alias);
-            } catch (KeyStoreException e) {
-                return null;
+            synchronized (sLock) {
+                try {
+                    return ensureDelegateLocked().getCreationDate(alias);
+                } catch (KeyStoreException e) {
+                    return null;
+                }
             }
         }
 
         @Override
         public void engineSetKeyEntry(String alias, Key key, char[] password, Certificate[] chain) throws KeyStoreException {
-            ensureDelegate().setKeyEntry(alias, key, password != null ? password : STORE_PASS, chain);
-            persist();
+            synchronized (sLock) {
+                ensureDelegateLocked().setKeyEntry(alias, key, password != null ? password : STORE_PASS, chain);
+                persistLocked();
+            }
         }
 
         @Override
         public void engineSetKeyEntry(String alias, byte[] key, Certificate[] chain) throws KeyStoreException {
-            ensureDelegate().setKeyEntry(alias, key, chain);
-            persist();
+            synchronized (sLock) {
+                ensureDelegateLocked().setKeyEntry(alias, key, chain);
+                persistLocked();
+            }
         }
 
         @Override
         public void engineSetCertificateEntry(String alias, Certificate cert) throws KeyStoreException {
-            ensureDelegate().setCertificateEntry(alias, cert);
-            persist();
+            synchronized (sLock) {
+                ensureDelegateLocked().setCertificateEntry(alias, cert);
+                persistLocked();
+            }
         }
 
         @Override
         public void engineDeleteEntry(String alias) throws KeyStoreException {
-            ensureDelegate().deleteEntry(alias);
-            persist();
+            synchronized (sLock) {
+                ensureDelegateLocked().deleteEntry(alias);
+                persistLocked();
+            }
         }
 
         @Override
         public Enumeration<String> engineAliases() {
-            try {
-                return ensureDelegate().aliases();
-            } catch (KeyStoreException e) {
-                return Collections.emptyEnumeration();
+            synchronized (sLock) {
+                try {
+                    return Collections.enumeration(Collections.list(ensureDelegateLocked().aliases()));
+                } catch (KeyStoreException e) {
+                    return Collections.emptyEnumeration();
+                }
             }
         }
 
         @Override
         public boolean engineContainsAlias(String alias) {
-            try {
-                return alias != null && ensureDelegate().containsAlias(alias);
-            } catch (KeyStoreException e) {
-                return false;
+            synchronized (sLock) {
+                try {
+                    return alias != null && ensureDelegateLocked().containsAlias(alias);
+                } catch (KeyStoreException e) {
+                    return false;
+                }
             }
         }
 
         @Override
         public int engineSize() {
-            try {
-                return ensureDelegate().size();
-            } catch (KeyStoreException e) {
-                return 0;
+            synchronized (sLock) {
+                try {
+                    return ensureDelegateLocked().size();
+                } catch (KeyStoreException e) {
+                    return 0;
+                }
             }
         }
 
         @Override
         public boolean engineIsKeyEntry(String alias) {
-            try {
-                return alias != null && ensureDelegate().isKeyEntry(alias);
-            } catch (KeyStoreException e) {
-                return false;
+            synchronized (sLock) {
+                try {
+                    return alias != null && ensureDelegateLocked().isKeyEntry(alias);
+                } catch (KeyStoreException e) {
+                    return false;
+                }
             }
         }
 
         @Override
         public boolean engineIsCertificateEntry(String alias) {
-            try {
-                return alias != null && ensureDelegate().isCertificateEntry(alias);
-            } catch (KeyStoreException e) {
-                return false;
+            synchronized (sLock) {
+                try {
+                    return alias != null && ensureDelegateLocked().isCertificateEntry(alias);
+                } catch (KeyStoreException e) {
+                    return false;
+                }
             }
         }
 
         @Override
         public String engineGetCertificateAlias(Certificate cert) {
-            try {
-                return ensureDelegate().getCertificateAlias(cert);
-            } catch (KeyStoreException e) {
-                return null;
+            synchronized (sLock) {
+                try {
+                    return ensureDelegateLocked().getCertificateAlias(cert);
+                } catch (KeyStoreException e) {
+                    return null;
+                }
             }
         }
 
         @Override
         public void engineStore(OutputStream stream, char[] password)
                 throws IOException, NoSuchAlgorithmException, CertificateException {
-            try {
-                if (stream != null) {
-                    ensureDelegate().store(stream, password != null ? password : STORE_PASS);
-                } else {
-                    persist();
+            synchronized (sLock) {
+                try {
+                    if (stream != null) {
+                        ensureDelegateLocked().store(stream, password != null ? password : STORE_PASS);
+                    } else {
+                        persistLocked();
+                    }
+                } catch (KeyStoreException e) {
+                    throw new IOException(e);
                 }
-            } catch (KeyStoreException e) {
-                throw new IOException(e);
             }
         }
 
         @Override
         public void engineLoad(InputStream stream, char[] password)
                 throws IOException, NoSuchAlgorithmException, CertificateException {
-            if (stream != null) {
-                try {
-                    KeyStore ks = KeyStore.getInstance("PKCS12");
-                    ks.load(stream, password != null ? password : STORE_PASS);
-                    mDelegate = ks;
-                } catch (KeyStoreException e) {
-                    throw new IOException(e);
+            synchronized (sLock) {
+                if (stream != null) {
+                    try {
+                        KeyStore ks = KeyStore.getInstance("PKCS12");
+                        ks.load(stream, password != null ? password : STORE_PASS);
+                        sSharedDelegate = ks;
+                        sLoadedFile = sStoreFile;
+                    } catch (KeyStoreException e) {
+                        throw new IOException(e);
+                    }
+                } else {
+                    ensureDelegateLocked();
                 }
-            } else {
-                ensureDelegate();
             }
         }
     }

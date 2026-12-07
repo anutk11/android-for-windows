@@ -52,6 +52,16 @@ typedef int32_t   (*fn_clipboard_get)(char *, int32_t);
 typedef int32_t   (*fn_pick_file)(const char *, char *, int32_t);
 typedef int32_t   (*fn_get_location)(double *);
 typedef int32_t   (*fn_open_url)(const char *);
+typedef int32_t   (*fn_verify_user)(const char *, const char *);
+typedef int32_t   (*fn_webview_create)(int32_t, int32_t, int32_t, int32_t);
+typedef int32_t   (*fn_webview_navigate)(int32_t, const char *);
+typedef int32_t   (*fn_webview_load_html)(int32_t, const char *);
+typedef int32_t   (*fn_webview_eval_js)(int32_t, const char *);
+typedef int32_t   (*fn_webview_set_bounds)(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t);
+typedef int32_t   (*fn_webview_go_back)(int32_t);
+typedef int32_t   (*fn_webview_go_forward)(int32_t);
+typedef int32_t   (*fn_webview_reload)(int32_t);
+typedef int32_t   (*fn_webview_destroy)(int32_t);
 
 /* OpenGL ES 2.0 host renderer shims */
 typedef int32_t  (*fn_gles_create_surface)(int32_t, int32_t);
@@ -118,6 +128,16 @@ static fn_clipboard_get g_clipboard_get = nullptr;
 static fn_pick_file     g_pick_file     = nullptr;
 static fn_get_location  g_get_location  = nullptr;
 static fn_open_url      g_open_url      = nullptr;
+static fn_verify_user   g_verify_user   = nullptr;
+static fn_webview_create     g_webview_create     = nullptr;
+static fn_webview_navigate   g_webview_navigate   = nullptr;
+static fn_webview_load_html  g_webview_load_html  = nullptr;
+static fn_webview_eval_js    g_webview_eval_js    = nullptr;
+static fn_webview_set_bounds g_webview_set_bounds = nullptr;
+static fn_webview_go_back    g_webview_go_back    = nullptr;
+static fn_webview_go_forward g_webview_go_forward = nullptr;
+static fn_webview_reload     g_webview_reload     = nullptr;
+static fn_webview_destroy    g_webview_destroy    = nullptr;
 
 static fn_gles_create_surface  g_gles_create_surface = nullptr;
 static fn_gles_resize_surface  g_gles_resize_surface = nullptr;
@@ -181,6 +201,16 @@ static bool resolve_host_shims() {
     g_pick_file     = reinterpret_cast<fn_pick_file>(dlsym(RTLD_DEFAULT, "__afw_host_pick_file"));
     g_get_location  = reinterpret_cast<fn_get_location>(dlsym(RTLD_DEFAULT, "__afw_host_get_location"));
     g_open_url      = reinterpret_cast<fn_open_url>(dlsym(RTLD_DEFAULT, "__afw_host_open_url"));
+    g_verify_user   = reinterpret_cast<fn_verify_user>(dlsym(RTLD_DEFAULT, "__afw_host_verify_user"));
+    g_webview_create     = reinterpret_cast<fn_webview_create>(dlsym(RTLD_DEFAULT, "__afw_host_webview_create"));
+    g_webview_navigate   = reinterpret_cast<fn_webview_navigate>(dlsym(RTLD_DEFAULT, "__afw_host_webview_navigate"));
+    g_webview_load_html  = reinterpret_cast<fn_webview_load_html>(dlsym(RTLD_DEFAULT, "__afw_host_webview_load_html"));
+    g_webview_eval_js    = reinterpret_cast<fn_webview_eval_js>(dlsym(RTLD_DEFAULT, "__afw_host_webview_eval_js"));
+    g_webview_set_bounds = reinterpret_cast<fn_webview_set_bounds>(dlsym(RTLD_DEFAULT, "__afw_host_webview_set_bounds"));
+    g_webview_go_back    = reinterpret_cast<fn_webview_go_back>(dlsym(RTLD_DEFAULT, "__afw_host_webview_go_back"));
+    g_webview_go_forward = reinterpret_cast<fn_webview_go_forward>(dlsym(RTLD_DEFAULT, "__afw_host_webview_go_forward"));
+    g_webview_reload     = reinterpret_cast<fn_webview_reload>(dlsym(RTLD_DEFAULT, "__afw_host_webview_reload"));
+    g_webview_destroy    = reinterpret_cast<fn_webview_destroy>(dlsym(RTLD_DEFAULT, "__afw_host_webview_destroy"));
 
     g_gles_create_surface  = reinterpret_cast<fn_gles_create_surface>(dlsym(RTLD_DEFAULT, "__afw_gles_create_surface"));
     g_gles_resize_surface  = reinterpret_cast<fn_gles_resize_surface>(dlsym(RTLD_DEFAULT, "__afw_gles_resize_surface"));
@@ -435,6 +465,64 @@ static jint JNICALL jni_open_url(JNIEnv *env, jclass, jstring jurl) {
     int32_t rc = u ? g_open_url(u) : -1;
     if (u) env->ReleaseStringUTFChars(jurl, u);
     return rc;
+}
+
+static jint JNICALL jni_verify_user(JNIEnv *env, jclass, jstring jtitle, jstring jsub) {
+    if (!g_verify_user) return 0;
+    const char *t = jtitle ? env->GetStringUTFChars(jtitle, nullptr) : nullptr;
+    const char *s = jsub ? env->GetStringUTFChars(jsub, nullptr) : nullptr;
+    int32_t rc = g_verify_user(t ? t : "", s ? s : "");
+    if (t) env->ReleaseStringUTFChars(jtitle, t);
+    if (s) env->ReleaseStringUTFChars(jsub, s);
+    return rc;
+}
+
+static jint JNICALL jni_webview_create(JNIEnv *, jclass, jint x, jint y, jint w, jint h) {
+    return g_webview_create ? g_webview_create(x, y, w, h) : 0;
+}
+
+static jint JNICALL jni_webview_navigate(JNIEnv *env, jclass, jint handle, jstring jurl) {
+    if (!g_webview_navigate || !jurl) return -1;
+    const char *u = env->GetStringUTFChars(jurl, nullptr);
+    int32_t rc = u ? g_webview_navigate(handle, u) : -1;
+    if (u) env->ReleaseStringUTFChars(jurl, u);
+    return rc;
+}
+
+static jint JNICALL jni_webview_load_html(JNIEnv *env, jclass, jint handle, jstring jhtml) {
+    if (!g_webview_load_html || !jhtml) return -1;
+    const char *h = env->GetStringUTFChars(jhtml, nullptr);
+    int32_t rc = h ? g_webview_load_html(handle, h) : -1;
+    if (h) env->ReleaseStringUTFChars(jhtml, h);
+    return rc;
+}
+
+static jint JNICALL jni_webview_eval_js(JNIEnv *env, jclass, jint handle, jstring jscript) {
+    if (!g_webview_eval_js || !jscript) return -1;
+    const char *s = env->GetStringUTFChars(jscript, nullptr);
+    int32_t rc = s ? g_webview_eval_js(handle, s) : -1;
+    if (s) env->ReleaseStringUTFChars(jscript, s);
+    return rc;
+}
+
+static jint JNICALL jni_webview_set_bounds(JNIEnv *, jclass, jint handle, jint x, jint y, jint w, jint h, jboolean vis) {
+    return g_webview_set_bounds ? g_webview_set_bounds(handle, x, y, w, h, vis ? 1 : 0) : -1;
+}
+
+static jint JNICALL jni_webview_go_back(JNIEnv *, jclass, jint handle) {
+    return g_webview_go_back ? g_webview_go_back(handle) : -1;
+}
+
+static jint JNICALL jni_webview_go_forward(JNIEnv *, jclass, jint handle) {
+    return g_webview_go_forward ? g_webview_go_forward(handle) : -1;
+}
+
+static jint JNICALL jni_webview_reload(JNIEnv *, jclass, jint handle) {
+    return g_webview_reload ? g_webview_reload(handle) : -1;
+}
+
+static jint JNICALL jni_webview_destroy(JNIEnv *, jclass, jint handle) {
+    return g_webview_destroy ? g_webview_destroy(handle) : 0;
 }
 
 /* ---------- OpenGL ES 2.0 JNI bindings (com.afw.AfwGles) ---------- */
@@ -877,7 +965,17 @@ int main(int argc, char **argv) {
         { const_cast<char *>("clipboardGet"),   const_cast<char *>("()Ljava/lang/String;"),                      reinterpret_cast<void *>(jni_clipboard_get) },
         { const_cast<char *>("pickFile"),       const_cast<char *>("(Ljava/lang/String;)Ljava/lang/String;"),    reinterpret_cast<void *>(jni_pick_file) },
         { const_cast<char *>("getLocation"),    const_cast<char *>("([D)I"),                                     reinterpret_cast<void *>(jni_get_location) },
-        { const_cast<char *>("openUrl"),        const_cast<char *>("(Ljava/lang/String;)I"),                     reinterpret_cast<void *>(jni_open_url) },
+        { const_cast<char *>("openUrl"),          const_cast<char *>("(Ljava/lang/String;)I"),                     reinterpret_cast<void *>(jni_open_url) },
+        { const_cast<char *>("verifyUser"),       const_cast<char *>("(Ljava/lang/String;Ljava/lang/String;)I"),   reinterpret_cast<void *>(jni_verify_user) },
+        { const_cast<char *>("webviewCreate"),    const_cast<char *>("(IIII)I"),                                   reinterpret_cast<void *>(jni_webview_create) },
+        { const_cast<char *>("webviewNavigate"),  const_cast<char *>("(ILjava/lang/String;)I"),                    reinterpret_cast<void *>(jni_webview_navigate) },
+        { const_cast<char *>("webviewLoadHtml"),  const_cast<char *>("(ILjava/lang/String;)I"),                    reinterpret_cast<void *>(jni_webview_load_html) },
+        { const_cast<char *>("webviewEvalJs"),    const_cast<char *>("(ILjava/lang/String;)I"),                    reinterpret_cast<void *>(jni_webview_eval_js) },
+        { const_cast<char *>("webviewSetBounds"), const_cast<char *>("(IIIIIZ)I"),                                 reinterpret_cast<void *>(jni_webview_set_bounds) },
+        { const_cast<char *>("webviewGoBack"),    const_cast<char *>("(I)I"),                                      reinterpret_cast<void *>(jni_webview_go_back) },
+        { const_cast<char *>("webviewGoForward"), const_cast<char *>("(I)I"),                                      reinterpret_cast<void *>(jni_webview_go_forward) },
+        { const_cast<char *>("webviewReload"),    const_cast<char *>("(I)I"),                                      reinterpret_cast<void *>(jni_webview_reload) },
+        { const_cast<char *>("webviewDestroy"),   const_cast<char *>("(I)I"),                                      reinterpret_cast<void *>(jni_webview_destroy) },
     };
     if (env->RegisterNatives(host_cls, host_methods,
                              static_cast<jint>(sizeof(host_methods) / sizeof(host_methods[0]))) != 0) {

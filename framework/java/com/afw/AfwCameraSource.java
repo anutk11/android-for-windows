@@ -16,6 +16,8 @@ import java.util.Arrays;
  */
 public final class AfwCameraSource {
     private static final int MAX_IMAGE_BYTES = 32 * 1024 * 1024; // 32 MiB safety cap
+    private static final int MAX_DIM = 8192;
+    private static final long MAX_PIXELS = 33_554_432L; // 32 MP
 
     private final byte[] mRawBytes;
     private final boolean mIsJpeg;
@@ -40,7 +42,7 @@ public final class AfwCameraSource {
         String path = System.getenv("AFW_CAMERA_IMAGE");
         if (path == null || path.trim().isEmpty()) {
             try {
-                path = AfwHost.pickFile("Images (*.jpg;*.jpeg;*.png;*.bmp;*.webp)\0*.jpg;*.jpeg;*.png;*.bmp;*.webp\0All Files (*.*)\0*.*\0");
+                path = AfwHost.pickFile("image/*");
             } catch (Throwable ignored) {
                 path = null;
             }
@@ -76,7 +78,9 @@ public final class AfwCameraSource {
         try {
             px = AfwHost.decodeImage(bytes, wh);
         } catch (Throwable ignored) {}
-        if (px == null || wh[0] <= 0 || wh[1] <= 0 || px.length < wh[0] * wh[1]) {
+        if (px == null || wh[0] <= 0 || wh[1] <= 0) return null;
+        long needed = (long) wh[0] * (long) wh[1];
+        if (needed <= 0 || needed > MAX_PIXELS || needed > px.length) {
             return null;
         }
         boolean isJpeg = (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xD8;
@@ -85,21 +89,43 @@ public final class AfwCameraSource {
 
     /** Creates an in-memory source from raw ARGB pixels (for tests or fallback). */
     public static AfwCameraSource fromArgb(int[] argb, int width, int height) {
-        if (argb == null || width <= 0 || height <= 0 || argb.length < width * height) return null;
-        int[] copy = Arrays.copyOf(argb, width * height);
+        if (argb == null || width <= 0 || height <= 0) return null;
+        long needed = (long) width * (long) height;
+        if (needed <= 0 || needed > MAX_PIXELS || needed > argb.length) return null;
+        int[] copy = Arrays.copyOf(argb, (int) needed);
         return new AfwCameraSource(null, false, copy, width, height);
     }
 
     public int getSourceWidth() { return mSrcW; }
     public int getSourceHeight() { return mSrcH; }
 
+    private static int clampDim(int d, int minVal) {
+        if (d < minVal) return minVal;
+        if (d > MAX_DIM) return MAX_DIM;
+        return d;
+    }
+
+    private static int[] clampPair(int dstW, int dstH, int minVal, boolean even) {
+        int w = clampDim(dstW, minVal);
+        int h = clampDim(dstH, minVal);
+        if (even) { w &= ~1; h &= ~1; if (w < 2) w = 2; if (h < 2) h = 2; }
+        if ((long) w * (long) h > MAX_PIXELS) {
+            double scale = Math.sqrt((double) MAX_PIXELS / ((double) w * (double) h));
+            w = Math.max(minVal, (int) (w * scale));
+            h = Math.max(minVal, (int) (h * scale));
+            if (even) { w &= ~1; h &= ~1; if (w < 2) w = 2; if (h < 2) h = 2; }
+        }
+        return new int[]{ w, h };
+    }
+
     /**
      * Produces a letterboxed ARGB_8888 frame of size (dstW x dstH) preserving the
      * original aspect ratio (centered on black) so scanned checks are never distorted.
      */
     public int[] renderLetterboxedArgb(int dstW, int dstH) {
-        int w = Math.max(1, dstW);
-        int h = Math.max(1, dstH);
+        int[] dims = clampPair(dstW, dstH, 1, false);
+        int w = dims[0];
+        int h = dims[1];
         int[] out = new int[w * h];
         Arrays.fill(out, 0xFF000000);
 
@@ -128,15 +154,21 @@ public final class AfwCameraSource {
      * semi-planar, Y plane followed by interleaved V, U pairs) for Camera preview & OCR/ML analysis.
      */
     public byte[] renderNv21(int dstW, int dstH) {
-        int w = Math.max(2, dstW & ~1);
-        int h = Math.max(2, dstH & ~1);
+        int[] dims = clampPair(dstW, dstH, 2, true);
+        int w = dims[0];
+        int h = dims[1];
         int[] argb = renderLetterboxedArgb(w, h);
         return argbToNv21(argb, w, h);
     }
 
     public static byte[] argbToNv21(int[] argb, int width, int height) {
-        int frameSize = width * height;
-        byte[] nv21 = new byte[frameSize + (frameSize / 2)];
+        if (argb == null || width <= 0 || height <= 0) return new byte[0];
+        long frameSizeL = (long) width * (long) height;
+        if (frameSizeL <= 0 || frameSizeL > MAX_PIXELS || frameSizeL > argb.length) return new byte[0];
+        long totalL = frameSizeL + (frameSizeL / 2L);
+        if (totalL > Integer.MAX_VALUE) return new byte[0];
+        int frameSize = (int) frameSizeL;
+        byte[] nv21 = new byte[(int) totalL];
         int yIndex = 0;
         int uvIndex = frameSize;
 
@@ -171,23 +203,31 @@ public final class AfwCameraSource {
         if (mIsJpeg && mRawBytes != null) {
             return Arrays.copyOf(mRawBytes, mRawBytes.length);
         }
-        int w = Math.max(1, targetW);
-        int h = Math.max(1, targetH);
+        int[] dims = clampPair(targetW, targetH, 1, false);
+        int w = dims[0];
+        int h = dims[1];
         int[] px = renderLetterboxedArgb(w, h);
         return encodeBmp24(px, w, h);
     }
 
     public void drawPreviewToCanvas(Canvas canvas, int dstW, int dstH) {
         if (canvas == null || dstW <= 0 || dstH <= 0) return;
-        int[] argb = renderLetterboxedArgb(dstW, dstH);
-        Bitmap bmp = Bitmap.createBitmap(argb, dstW, dstH, Bitmap.Config.ARGB_8888);
-        canvas.drawBitmap(bmp, new Rect(0, 0, dstW, dstH), new Rect(0, 0, dstW, dstH), null);
+        int[] dims = clampPair(dstW, dstH, 1, false);
+        int w = dims[0];
+        int h = dims[1];
+        int[] argb = renderLetterboxedArgb(w, h);
+        Bitmap bmp = Bitmap.createBitmap(argb, w, h, Bitmap.Config.ARGB_8888);
+        canvas.drawBitmap(bmp, new Rect(0, 0, w, h), new Rect(0, 0, dstW, dstH), null);
     }
 
     private static byte[] encodeBmp24(int[] argb, int w, int h) {
-        int rowStride = ((w * 3) + 3) & ~3;
-        int pixelBytes = rowStride * h;
-        int fileSize = 54 + pixelBytes;
+        long rowStrideL = (((long) w * 3L) + 3L) & ~3L;
+        long pixelBytesL = rowStrideL * (long) h;
+        long fileSizeL = 54L + pixelBytesL;
+        if (pixelBytesL <= 0 || fileSizeL > 128L * 1024L * 1024L) return new byte[0];
+        int rowStride = (int) rowStrideL;
+        int pixelBytes = (int) pixelBytesL;
+        int fileSize = (int) fileSizeL;
         byte[] bmp = new byte[fileSize];
         bmp[0] = 'B'; bmp[1] = 'M';
         putLe32(bmp, 2, fileSize);
