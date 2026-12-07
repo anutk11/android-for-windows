@@ -1,4 +1,5 @@
 @echo off
+chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
@@ -24,7 +25,7 @@ for %%F in (afw-loader.exe afw-manager.exe WebView2Loader.dll afw_apk_launcher a
         copy /y "%%F" "%INSTALL_DIR%\" >nul || (echo ERROR: Failed to copy %%F & pause & exit /b 1)
     )
 )
-for %%F in (fetch_bionic.py ext4_get.py afw_manager.py) do (
+for %%F in (fetch_bionic.py ext4_get.py extract_image.py afw_manager.py) do (
     if exist "tools\%%F" (
         copy /y "tools\%%F" "%INSTALL_DIR%\tools\" >nul || (echo ERROR: Failed to copy tools\%%F & pause & exit /b 1)
     )
@@ -33,13 +34,19 @@ for %%F in (fetch_bionic.py ext4_get.py afw_manager.py) do (
 echo [1/3] Checking Android 14 ART runtime...
 if not exist "%INSTALL_DIR%\runtime\libc.so" (
     if exist "%INSTALL_DIR%\afw-manager.exe" (
-        echo Downloading and extracting Android 14 ART runtime ^(one-time setup^)...
+        echo Downloading and extracting Android 14 ART runtime ^(one-time setup, ~1.5 GB download from Google^)...
+        echo Please wait 1-3 minutes...
         "%INSTALL_DIR%\afw-manager.exe" --setup-runtime
     ) else (
         call "%INSTALL_DIR%\setup_runtime.bat" --no-pause
     )
     if errorlevel 1 (
-        echo ERROR: Failed to extract Android 14 runtime. Make sure internet access is available.
+        echo ERROR: Failed to extract Android 14 runtime.
+        if exist "%INSTALL_DIR%\setup_runtime.log" (
+            echo --- setup_runtime.log ---
+            type "%INSTALL_DIR%\setup_runtime.log"
+            echo -------------------------
+        )
         pause
         exit /b 1
     )

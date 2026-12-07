@@ -865,10 +865,18 @@ def run_gui() -> int:
 
 def run_setup_runtime() -> int:
     """Download and extract Android 14 x86_64 ART runtime into <install_root>/runtime."""
+    import traceback
     install_root = get_install_root()
+    log_path = install_root / "setup_runtime.log"
     prev_cwd = os.getcwd()
     prev_argv = sys.argv[:]
+    prev_out, prev_err = sys.stdout, sys.stderr
+    log_fh = None
     try:
+        log_fh = open(log_path, "w", encoding="utf-8", errors="replace")
+        if getattr(sys, "frozen", False) or sys.stdout is None:
+            sys.stdout = log_fh
+            sys.stderr = log_fh
         tools_dir = str(install_root / "tools")
         if tools_dir not in sys.path:
             sys.path.insert(0, tools_dir)
@@ -878,11 +886,20 @@ def run_setup_runtime() -> int:
         rc = fetch_bionic.main()
         return int(rc) if isinstance(rc, int) else 0
     except SystemExit as se:
+        if isinstance(se.code, str) and se.code:
+            print(se.code, file=sys.stderr, flush=True)
+            return 1
         return int(se.code) if isinstance(se.code, int) else (0 if se.code is None else 1)
-    except Exception as e:
-        print(f"Runtime setup failed: {e}", file=sys.stderr)
+    except Exception:
+        traceback.print_exc(file=sys.stderr)
         return 1
     finally:
+        sys.stdout, sys.stderr = prev_out, prev_err
+        if log_fh is not None:
+            try:
+                log_fh.close()
+            except Exception:
+                pass
         sys.argv = prev_argv
         try:
             os.chdir(prev_cwd)

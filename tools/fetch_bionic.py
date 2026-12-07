@@ -338,6 +338,80 @@ def extract_art_full(system, out):
         print("== unresolved DT_NEEDED (not in APEX or /system/lib64):", sorted(missing))
 
 
+def _download_system_img_direct(out_dir):
+    """Download official Google Android 14 x86_64 system.img directly without Android Studio."""
+    import urllib.request
+    import xml.etree.ElementTree as ET
+
+    base_url = "https://dl.google.com/android/repository/sys-img/android/"
+    xml_url = base_url + "sys-img2-3.xml"
+    print("== querying Google Android SDK repository:", xml_url, flush=True)
+    req = urllib.request.Request(xml_url, headers={"User-Agent": "AndroidForWindows/1.0"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        xml_bytes = resp.read()
+
+    root = ET.fromstring(xml_bytes)
+    zip_name = None
+    best_rev = -1
+    for pkg in root.iter():
+        if not pkg.tag.endswith("remotePackage"):
+            continue
+        if pkg.attrib.get("path") != PKG:
+            continue
+        rev_num = 0
+        for child in pkg.iter():
+            if child.tag.endswith("major") and child.text and child.text.isdigit():
+                rev_num = int(child.text)
+                break
+        for child in pkg.iter():
+            if child.tag.endswith("url") and child.text and child.text.strip().endswith(".zip"):
+                if rev_num >= best_rev:
+                    best_rev = rev_num
+                    zip_name = child.text.strip()
+    if not zip_name:
+        raise RuntimeError("Could not locate %s in Google sys-img2-3.xml" % PKG)
+
+    dl_url = zip_name if zip_name.startswith("http") else (base_url + zip_name)
+    tmp_zip = os.path.join(out_dir, "tmp_sysimg.zip")
+    sys_img = os.path.join(out_dir, "tmp_system.img")
+    print("== downloading official Android %s x86_64 image: %s" % (API, dl_url), flush=True)
+    req2 = urllib.request.Request(dl_url, headers={"User-Agent": "AndroidForWindows/1.0"})
+    with urllib.request.urlopen(req2, timeout=300) as resp, open(tmp_zip, "wb") as f:
+        total = int(resp.headers.get("Content-Length") or 0)
+        got = 0
+        last_mb = -1
+        while True:
+            chunk = resp.read(1 << 20)
+            if not chunk:
+                break
+            f.write(chunk)
+            got += len(chunk)
+            mb = got // (50 * 1024 * 1024)
+            if mb != last_mb:
+                last_mb = mb
+                if total > 0:
+                    print("== downloaded %d / %d MB" % (got // (1024 * 1024), total // (1024 * 1024)), flush=True)
+                else:
+                    print("== downloaded %d MB" % (got // (1024 * 1024)), flush=True)
+
+    print("== extracting system.img from archive...", flush=True)
+    with zipfile.ZipFile(tmp_zip, "r") as zf:
+        target = None
+        for name in zf.namelist():
+            if name.endswith("/system.img") or name == "system.img":
+                target = name
+                break
+        if not target:
+            raise RuntimeError("system.img not found inside %s" % zip_name)
+        with zf.open(target) as src, open(sys_img, "wb") as dst:
+            shutil.copyfileobj(src, dst, 1 << 22)
+    try:
+        os.remove(tmp_zip)
+    except OSError:
+        pass
+    return sys_img
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     want_art = "--art" in sys.argv[1:]
@@ -345,17 +419,31 @@ def main():
     out = args[0] if args else os.path.join("out", "bionic")
     os.makedirs(out, exist_ok=True)
     sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
-    if not sdk:
-        sys.exit("ANDROID_HOME is not set")
-    sm = os.path.join(sdk, "cmdline-tools", "latest", "bin", "sdkmanager" + (".bat" if os.name == "nt" else ""))
-    img_dir = os.path.join(sdk, "system-images", "android-" + API, "default", "x86_64")
-    if not os.path.exists(os.path.join(img_dir, "system.img")):
-        print("== installing", PKG, flush=True)
-        subprocess.run([sm, "--install", PKG], input=b"y\n" * 20, check=True,
-                       stdout=subprocess.DEVNULL, shell=(os.name == "nt"))
+    temp_sys_img = None
+    if sdk:
+        sm = os.path.join(sdk, "cmdline-tools", "latest", "bin", "sdkmanager" + (".bat" if os.name == "nt" else ""))
+        img_dir = os.path.join(sdk, "system-images", "android-" + API, "default", "x86_64")
+        sys_img_path = os.path.join(img_dir, "system.img")
+        if not os.path.exists(sys_img_path):
+            if os.path.exists(sm):
+                print("== installing", PKG, flush=True)
+                subprocess.run([sm, "--install", PKG], input=b"y\n" * 20, check=True,
+                               stdout=subprocess.DEVNULL, shell=(os.name == "nt"))
+            else:
+                temp_sys_img = _download_system_img_direct(out)
+                sys_img_path = temp_sys_img
+    else:
+        temp_sys_img = _download_system_img_direct(out)
+        sys_img_path = temp_sys_img
+
     parts = os.path.join(out, "parts")
-    subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(__file__), "extract_image.py"),
-                    os.path.join(img_dir, "system.img"), parts], check=True)
+    import extract_image  # noqa: E402
+    extract_image.extract_partitions(sys_img_path, parts)
+    if temp_sys_img and os.path.exists(temp_sys_img):
+        try:
+            os.remove(temp_sys_img)
+        except OSError:
+            pass
     system = Ext4(os.path.join(parts, "system.img"))
     data = open_apex(system, ("com.android.runtime.apex", "com.android.runtime.capex"))
     if want_art:
