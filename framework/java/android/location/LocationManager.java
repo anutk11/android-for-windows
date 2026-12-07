@@ -31,7 +31,7 @@ public class LocationManager {
     public static final String EXTRA_GNSS_CAPABILITIES = "android.location.extra.GNSS_CAPABILITIES";
     public static final String KEY_PROVIDER_ENABLED = "providerEnabled";
 
-    private final List<LocationListener> mListeners = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<LocationListener> mListeners = new CopyOnWriteArrayList<>();
 
     public Location queryCurrentLocation(String provider) {
         double[] d = new double[6];
@@ -89,7 +89,9 @@ public class LocationManager {
 
     @Deprecated public boolean addGpsStatusListener(GpsStatus.Listener listener) { return true; }
     @Deprecated public void removeGpsStatusListener(GpsStatus.Listener listener) {}
-    @Deprecated public GpsStatus getGpsStatus(GpsStatus status) { return status; }
+    @Deprecated public GpsStatus getGpsStatus(GpsStatus status) {
+        return status != null ? status : GpsStatus.create(new GnssStatus.Builder().build(), 0);
+    }
 
     public Location getLastKnownLocation(String provider) {
         return queryCurrentLocation(provider);
@@ -121,7 +123,7 @@ public class LocationManager {
     public void requestLocationUpdates(final String provider, long minTimeMs, float minDistanceM,
                                        final LocationListener listener, Looper looper) {
         if (listener == null) return;
-        if (!mListeners.contains(listener)) mListeners.add(listener);
+        mListeners.addIfAbsent(listener);
         Looper target = looper != null ? looper : Looper.getMainLooper();
         new Handler(target).post(new Runnable() {
             @Override public void run() {
@@ -135,7 +137,7 @@ public class LocationManager {
     public void requestLocationUpdates(final String provider, long minTimeMs, float minDistanceM,
                                        Executor executor, final LocationListener listener) {
         if (listener == null || executor == null) return;
-        if (!mListeners.contains(listener)) mListeners.add(listener);
+        mListeners.addIfAbsent(listener);
         executor.execute(new Runnable() {
             @Override public void run() {
                 if (mListeners.contains(listener)) {

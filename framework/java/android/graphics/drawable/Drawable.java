@@ -171,6 +171,7 @@ public abstract class Drawable {
         if (padding != null) padding.set(0, 0, 0, 0);
         return false;
     }
+    public android.graphics.Insets getOpticalInsets() { return android.graphics.Insets.NONE; }
     public void getOutline(Outline outline) {
         if (outline != null) {
             outline.setRect(getBounds());

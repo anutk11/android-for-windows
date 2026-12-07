@@ -320,6 +320,14 @@ public class Activity extends ContextThemeWrapper
         mDestroyed = true;
         invokeCallbacks(15, null);
         onDestroy();
+        if (!mManagedDialogs.isEmpty()) {
+            java.util.List<Dialog> dialogs = new java.util.ArrayList<>(mManagedDialogs.values());
+            mManagedDialogs.clear();
+            for (int i = 0; i < dialogs.size(); i++) {
+                Dialog d = dialogs.get(i);
+                if (d != null) d.dismiss();
+            }
+        }
         invokeCallbacks(16, null);
         invokeCallbacks(17, null);
     }
