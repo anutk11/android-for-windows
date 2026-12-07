@@ -10,40 +10,57 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 public class AssetManager {
-    private final ZipFile mZip;
+    private final List<ZipFile> mZips = new ArrayList<>();
 
-    public AssetManager(ZipFile zip) { mZip = zip; }
+    public AssetManager(ZipFile zip) {
+        if (zip != null) mZips.add(zip);
+    }
+
+    public AssetManager(ZipFile base, List<ZipFile> splits) {
+        if (base != null) mZips.add(base);
+        if (splits != null) {
+            for (ZipFile z : splits) {
+                if (z != null) mZips.add(z);
+            }
+        }
+    }
 
     public InputStream open(String fileName) throws IOException {
-        if (mZip == null || fileName == null) throw new FileNotFoundException(String.valueOf(fileName));
+        if (mZips.isEmpty() || fileName == null) throw new FileNotFoundException(String.valueOf(fileName));
         String key = "assets/" + (fileName.startsWith("/") ? fileName.substring(1) : fileName);
-        ZipEntry e = mZip.getEntry(key);
-        if (e == null) throw new FileNotFoundException(key);
-        return mZip.getInputStream(e);
+        for (ZipFile z : mZips) {
+            ZipEntry e = z.getEntry(key);
+            if (e != null) return z.getInputStream(e);
+        }
+        throw new FileNotFoundException(key);
     }
 
     public InputStream openRawPath(String zipEntryPath) throws IOException {
-        if (mZip == null || zipEntryPath == null) throw new FileNotFoundException(String.valueOf(zipEntryPath));
-        ZipEntry e = mZip.getEntry(zipEntryPath);
-        if (e == null) throw new FileNotFoundException(zipEntryPath);
-        return mZip.getInputStream(e);
+        if (mZips.isEmpty() || zipEntryPath == null) throw new FileNotFoundException(String.valueOf(zipEntryPath));
+        for (ZipFile z : mZips) {
+            ZipEntry e = z.getEntry(zipEntryPath);
+            if (e != null) return z.getInputStream(e);
+        }
+        throw new FileNotFoundException(zipEntryPath);
     }
 
     public String[] list(String path) throws IOException {
-        if (mZip == null) return new String[0];
+        if (mZips.isEmpty()) return new String[0];
         String prefix = "assets/";
         if (path != null && !path.isEmpty()) {
             prefix += path.endsWith("/") ? path : (path + "/");
         }
         List<String> out = new ArrayList<>();
-        Enumeration<? extends ZipEntry> en = mZip.entries();
-        while (en.hasMoreElements()) {
-            String n = en.nextElement().getName();
-            if (n.startsWith(prefix) && n.length() > prefix.length()) {
-                String rest = n.substring(prefix.length());
-                int sl = rest.indexOf('/');
-                String item = sl >= 0 ? rest.substring(0, sl) : rest;
-                if (!out.contains(item)) out.add(item);
+        for (ZipFile z : mZips) {
+            Enumeration<? extends ZipEntry> en = z.entries();
+            while (en.hasMoreElements()) {
+                String n = en.nextElement().getName();
+                if (n.startsWith(prefix) && n.length() > prefix.length()) {
+                    String rest = n.substring(prefix.length());
+                    int sl = rest.indexOf('/');
+                    String item = sl >= 0 ? rest.substring(0, sl) : rest;
+                    if (!out.contains(item)) out.add(item);
+                }
             }
         }
         return out.toArray(new String[0]);

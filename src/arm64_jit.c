@@ -750,7 +750,264 @@ static int translate_insn(x64_buf *b, uint64_t pc, uint32_t insn,
         }
     }
 
-    /* 16. NOP / HINT / PACIASP / AUTIASP / BTI / DMB / DSB / ISB / PRFM */
+    /* 16. TBZ / TBNZ (Test Bit and Branch, with tight-loop backedge support) */
+    if ((insn & 0x7E000000u) == 0x36000000u) {
+        int nz = (int)((insn >> 24) & 1u);
+        int bit = (int)(((insn >> 31) << 5) | ((insn >> 19) & 0x1Fu));
+        int rt = (int)(insn & 31u);
+        int64_t off = jit_sext((insn >> 5) & 0x3FFFu, 14) * 4;
+        uint64_t tgt = (uint64_t)((int64_t)pc + off);
+        uint32_t skip_patch;
+        EMIT_INC_STEP();
+        e_load_guest(b, 0, rt, 1, 0);
+        if (bit < 32) {
+            /* test eax, (1u << bit) */
+            e8(b, 0xA9);
+            e32(b, 1u << bit);
+        } else {
+            /* bt rax, imm8 -> sets CF */
+            e8(b, 0x48); e8(b, 0x0F); e8(b, 0xBA); e8(b, 0xE0); e8(b, (uint8_t)bit);
+        }
+        /* Skip taken path if condition fails */
+        if (bit < 32) {
+            e8(b, 0x0F); e8(b, nz ? 0x84 : 0x85); /* jz / jnz */
+        } else {
+            e8(b, 0x0F); e8(b, nz ? 0x83 : 0x82); /* jnc / jc */
+        }
+        skip_patch = b->pos;
+        e32(b, 0);
+        if (tgt >= block_start_pc && tgt <= pc && ((tgt - block_start_pc) & 3ULL) == 0) {
+            int tidx = (int)((tgt - block_start_pc) / 4ULL);
+            if (tidx >= 0 && tidx <= k) {
+                e_emit_backedge(b, insn_host_off[tidx], tgt);
+            } else {
+                e_exit_const(b, tgt);
+            }
+        } else {
+            e_exit_const(b, tgt);
+        }
+        {
+            int32_t rel = (int32_t)b->pos - (int32_t)(skip_patch + 4u);
+            if (!b->oom) memcpy(b->base + skip_patch, &rel, 4);
+        }
+        return TR_OK;
+    }
+
+    /* 17. Bitfield fast-paths: UBFM / SBFM (LSL #imm, LSR #imm, ASR #imm, UXTB/UXTH/SXTB/SXTH/SXTW) */
+    if ((insn & 0x1F800000u) == 0x13000000u) {
+        int sf = (int)(insn >> 31), opc = (int)((insn >> 29) & 3u), N = (int)((insn >> 22) & 1u);
+        int immr = (int)((insn >> 16) & 0x3Fu), imms = (int)((insn >> 10) & 0x3Fu);
+        int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+        if (N == sf && (opc == 0 || opc == 2)) {
+            int maxb = sf ? 63 : 31;
+            if (opc == 2 && imms == maxb) { /* LSR #immr */
+                EMIT_INC_STEP();
+                e_load_guest(b, 0, rn, sf, 0);
+                e_shift_imm(b, 0, 1, immr, sf);
+                e_store_guest(b, rd, 0, sf, 0);
+                return TR_OK;
+            }
+            if (opc == 0 && imms == maxb) { /* ASR #immr */
+                EMIT_INC_STEP();
+                e_load_guest(b, 0, rn, sf, 0);
+                e_shift_imm(b, 0, 2, immr, sf);
+                e_store_guest(b, rd, 0, sf, 0);
+                return TR_OK;
+            }
+            if (opc == 2 && imms != maxb && immr == imms + 1) { /* LSL #(maxb - imms) */
+                int amt = maxb - imms;
+                EMIT_INC_STEP();
+                e_load_guest(b, 0, rn, sf, 0);
+                e_shift_imm(b, 0, 0, amt, sf);
+                e_store_guest(b, rd, 0, sf, 0);
+                return TR_OK;
+            }
+            if (immr == 0 && (imms == 7 || imms == 15 || (sf && imms == 31))) {
+                /* UXTB / UXTH (opc==2) or SXTB / SXTH / SXTW (opc==0) */
+                EMIT_INC_STEP();
+                e_load_guest(b, 0, rn, sf, 0);
+                if (opc == 2) {
+                    if (imms == 7)       { e8(b, 0x0F); e8(b, 0xB6); e8(b, 0xC0); } /* movzx eax, al */
+                    else if (imms == 15) { e8(b, 0x0F); e8(b, 0xB7); e8(b, 0xC0); } /* movzx eax, ax */
+                    else                 { e8(b, 0x89); e8(b, 0xC0); }              /* mov eax, eax */
+                } else {
+                    if (imms == 7)       { if (sf) e8(b, 0x48); e8(b, 0x0F); e8(b, 0xBE); e8(b, 0xC0); }
+                    else if (imms == 15) { if (sf) e8(b, 0x48); e8(b, 0x0F); e8(b, 0xBF); e8(b, 0xC0); }
+                    else                 { e8(b, 0x48); e8(b, 0x63); e8(b, 0xC0); } /* movsxd rax, eax */
+                }
+                e_store_guest(b, rd, 0, sf, 0);
+                return TR_OK;
+            }
+        }
+    }
+
+    /* 18. Integer Division (UDIV / SDIV) with exact ARM64 div-by-0 -> 0 & INT_MIN/-1 -> INT_MIN */
+    if ((insn & 0x7FE0F800u) == 0x1AC00800u) {
+        int sf = (int)(insn >> 31), rm = (int)((insn >> 16) & 31u);
+        int is_signed = (int)((insn >> 10) & 1u), rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+        uint32_t jz_zero, j_done, j_not_ovf = 0;
+        EMIT_INC_STEP();
+        e_load_guest(b, 0, rn, sf, 0); /* rax = dividend */
+        e_load_guest(b, 1, rm, sf, 0); /* rcx = divisor */
+        if (sf) e8(b, 0x48);
+        e8(b, 0x85); e8(b, 0xC9);      /* test rcx/ecx, rcx/ecx */
+        e8(b, 0x0F); e8(b, 0x84);      /* jz div_zero */
+        jz_zero = b->pos; e32(b, 0);
+        if (is_signed) {
+            /* Guard INT_MIN / -1: if rcx == -1 && rax == INT_MIN -> result is INT_MIN (already in rax) */
+            if (sf) e8(b, 0x48);
+            e8(b, 0x83); e8(b, 0xF9); e8(b, 0xFF); /* cmp rcx/ecx, -1 */
+            e8(b, 0x75); /* jnz do_div (rel8) */
+            j_not_ovf = b->pos; e8(b, 0);
+            /* cmp rax/eax, INT_MIN -> if equal, skip idiv (rax already holds INT_MIN!) */
+            e_mov_r64_imm64(b, 2, sf ? 0x8000000000000000ULL : 0x80000000ULL);
+            if (sf) e8(b, 0x48);
+            e8(b, 0x39); e8(b, 0xD0); /* cmp rax/eax, rdx/edx */
+            e8(b, 0x74); /* je skip_to_store -> patched below */
+            {
+                uint32_t je_ovf = b->pos; e8(b, 0);
+                /* Patch jnz do_div here */
+                if (!b->oom) b->base[j_not_ovf] = (uint8_t)(b->pos - (j_not_ovf + 1u));
+                if (sf) { e8(b, 0x48); e8(b, 0x99); } /* cqo */
+                else    { e8(b, 0x99); }              /* cdq */
+                if (sf) e8(b, 0x48);
+                e8(b, 0xF7); e8(b, 0xF9);             /* idiv rcx/ecx */
+                if (!b->oom) b->base[je_ovf] = (uint8_t)(b->pos - (je_ovf + 1u));
+            }
+        } else {
+            e8(b, 0x31); e8(b, 0xD2); /* xor edx, edx */
+            if (sf) e8(b, 0x48);
+            e8(b, 0xF7); e8(b, 0xF1); /* div rcx/ecx */
+        }
+        e8(b, 0xEB); /* jmp done (rel8) */
+        j_done = b->pos; e8(b, 0);
+        {
+            int32_t r = (int32_t)b->pos - (int32_t)(jz_zero + 4u);
+            if (!b->oom) memcpy(b->base + jz_zero, &r, 4);
+        }
+        e_mov_r64_imm64(b, 0, 0); /* div-by-zero -> 0 */
+        if (!b->oom) b->base[j_done] = (uint8_t)(b->pos - (j_done + 1u));
+        e_store_guest(b, rd, 0, sf, 0);
+        return TR_OK;
+    }
+
+    /* 19. Register-offset Load / Store (LDR/STR Rt, [Rn, Rm{, UXTW/LSL/SXTW #s}]) */
+    if ((insn & 0x3B200C00u) == 0x38200800u) {
+        int size = (int)((insn >> 30) & 3u), is_fp = (int)((insn >> 26) & 1u);
+        int opc = (int)((insn >> 22) & 3u), rm = (int)((insn >> 16) & 31u);
+        int opt = (int)((insn >> 13) & 7u), S = (int)((insn >> 12) & 1u);
+        int rn = (int)((insn >> 5) & 31u), rt = (int)(insn & 31u);
+        if (!is_fp && !(size == 3 && opc == 2) && (opt == 2 || opt == 3 || opt == 6)) {
+            int scale = S ? size : 0;
+            EMIT_INC_STEP();
+            e_load_guest(b, 8, rn, 1, 1); /* r8 = base */
+            e_load_guest(b, 0, rm, opt == 3, 0); /* rax = index */
+            if (opt == 6) { e8(b, 0x48); e8(b, 0x63); e8(b, 0xC0); } /* movsxd rax, eax (SXTW) */
+            if (scale > 0) e_shift_imm(b, 0, 0, scale, 1);
+            e8(b, 0x4C); e8(b, 0x01); e8(b, 0xC0); /* add rax, r8 */
+            if (opc == 0) { /* STR */
+                e_load_guest(b, 1, rt, size == 3, 0);
+                if (size == 0)      { e8(b, 0x88); e8(b, 0x08); }
+                else if (size == 1) { e8(b, 0x66); e8(b, 0x89); e8(b, 0x08); }
+                else if (size == 2) { e8(b, 0x89); e8(b, 0x08); }
+                else                { e8(b, 0x48); e8(b, 0x89); e8(b, 0x08); }
+            } else { /* LDR / LDRS* */
+                int sign = (opc == 2 || opc == 3);
+                int sf = (size == 3) || (opc == 2);
+                if (size == 0) {
+                    if (sign) { e8(b, 0x48); e8(b, 0x0F); e8(b, 0xBE); e8(b, 0x08); }
+                    else      { e8(b, 0x0F); e8(b, 0xB6); e8(b, 0x08); }
+                } else if (size == 1) {
+                    if (sign) { e8(b, 0x48); e8(b, 0x0F); e8(b, 0xBF); e8(b, 0x08); }
+                    else      { e8(b, 0x0F); e8(b, 0xB7); e8(b, 0x08); }
+                } else if (size == 2) {
+                    if (sign) { e8(b, 0x48); e8(b, 0x63); e8(b, 0x08); }
+                    else      { e8(b, 0x8B); e8(b, 0x08); }
+                } else {
+                    e8(b, 0x48); e8(b, 0x8B); e8(b, 0x08);
+                }
+                e_store_guest(b, rt, 1, sf, 0);
+            }
+            return TR_OK;
+        }
+    }
+
+    /* 20. 128-bit NEON Vector Load / Store (LDR Qt / STR Qt, unsigned imm / pre / post / unscaled) */
+    if ((insn & 0xFFC00000u) == 0x3DC00000u || (insn & 0xFFC00000u) == 0x3D800000u ||
+        (insn & 0xFFE00000u) == 0x3CC00000u || (insn & 0xFFE00000u) == 0x3C800000u) {
+        int is_uimm = ((insn & 0x01000000u) != 0);
+        int is_load = ((insn & 0x00400000u) != 0);
+        int idxm = is_uimm ? 2 : (int)((insn >> 10) & 3u);
+        int rn = (int)((insn >> 5) & 31u), rt = (int)(insn & 31u);
+        if (is_uimm || idxm != 2) {
+            int64_t off = is_uimm
+                ? (int64_t)(((uint64_t)(insn >> 10) & 0xFFFu) << 4)
+                : jit_sext((insn >> 12) & 0x1FFu, 9);
+            int wb = (!is_uimm && (idxm == 1 || idxm == 3));
+            EMIT_INC_STEP();
+            e_load_guest(b, 8, rn, 1, 1); /* r8 = base */
+            e8(b, 0x4C); e8(b, 0x89); e8(b, 0xC0); /* mov rax, r8 */
+            if ((is_uimm || idxm != 1) && off != 0) {
+                e_mov_r64_imm64(b, 1, (uint64_t)off);
+                e8(b, 0x48); e8(b, 0x01); e8(b, 0xC8); /* add rax, rcx */
+            }
+            if (is_load) {
+                /* movdqu xmm0, [rax]; movdqu [rbp + OFF_VREG(rt)], xmm0 */
+                e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x6F); e8(b, 0x00);
+                e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x7F); e8(b, 0x85); e32(b, (uint32_t)OFF_VREG(rt));
+            } else {
+                /* movdqu xmm0, [rbp + OFF_VREG(rt)]; movdqu [rax], xmm0 */
+                e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x6F); e8(b, 0x85); e32(b, (uint32_t)OFF_VREG(rt));
+                e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x7F); e8(b, 0x00);
+            }
+            if (wb) {
+                e_mov_r64_imm64(b, 9, (uint64_t)off);
+                e8(b, 0x4D); e8(b, 0x01); e8(b, 0xC8); /* add r8, r9 */
+                e_store_guest(b, rn, 8, 1, 1);
+            }
+            return TR_OK;
+        }
+    }
+
+    /* 21. 128-bit NEON SIMD 3-same via native SSE2 (Q=1: FADD/FSUB/FMUL/FDIV .4S/.2D, ADD/SUB .16B/.8H/.4S/.2D, AND/ORR/EOR .16B) */
+    if ((insn & 0xDF200400u) == 0x4E200400u) { /* Q == 1 */
+        int U = (int)((insn >> 29) & 1u), size = (int)((insn >> 22) & 3u);
+        int rm = (int)((insn >> 16) & 31u), opc = (int)((insn >> 11) & 0x1Fu);
+        int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+        int matched = 0;
+        uint8_t pfx = 0, op2 = 0;
+        if (opc == 3 && ((!U && (size == 0 || size == 2)) || (U && size == 0))) {
+            /* AND (U=0,sz=0 -> 66 0F DB), ORR (U=0,sz=2 -> 66 0F EB), EOR (U=1,sz=0 -> 66 0F EF) */
+            matched = 1; pfx = 0x66;
+            op2 = (U) ? 0xEF : (size == 0) ? 0xDB : 0xEB;
+        } else if (opc == 16) {
+            /* Int ADD (U=0) / SUB (U=1) .16B/.8H/.4S/.2D */
+            static const uint8_t add_ops[4] = { 0xFC, 0xFD, 0xFE, 0xD4 };
+            static const uint8_t sub_ops[4] = { 0xF8, 0xF9, 0xFA, 0xFB };
+            matched = 1; pfx = 0x66;
+            op2 = U ? sub_ops[size] : add_ops[size];
+        } else if ((opc == 26 && !U) || (opc == 27 && U && (size >> 1) == 0) ||
+                   (opc == 31 && U && (size >> 1) == 0)) {
+            /* FP FADD/FSUB (opc=26), FMUL (opc=27), FDIV (opc=31) .4S (sz&1==0) / .2D (sz&1==1) */
+            int is_d = (size & 1), is_sub = (size >> 1) & 1;
+            matched = 1;
+            pfx = is_d ? 0x66 : 0x00;
+            op2 = (opc == 26) ? (is_sub ? 0x5C : 0x58) : (opc == 27) ? 0x59 : 0x5E;
+        }
+        if (matched) {
+            EMIT_INC_STEP();
+            /* movdqu xmm0, [rbp + OFF_VREG(rn)]; movdqu xmm1, [rbp + OFF_VREG(rm)] */
+            e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x6F); e8(b, 0x85); e32(b, (uint32_t)OFF_VREG(rn));
+            e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x6F); e8(b, 0x8D); e32(b, (uint32_t)OFF_VREG(rm));
+            if (pfx) e8(b, pfx);
+            e8(b, 0x0F); e8(b, op2); e8(b, 0xC1); /* sse_op xmm0, xmm1 */
+            /* movdqu [rbp + OFF_VREG(rd)], xmm0 */
+            e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x7F); e8(b, 0x85); e32(b, (uint32_t)OFF_VREG(rd));
+            return TR_OK;
+        }
+    }
+
+    /* 22. NOP / HINT / PACIASP / AUTIASP / BTI / DMB / DSB / ISB / PRFM */
     if ((insn & 0xFFFFF01Fu) == 0xD503201Fu || (insn & 0xFFFFF000u) == 0xD5033000u ||
         (insn & 0xFFC00000u) == 0xF9800000u) {
         EMIT_INC_STEP();
@@ -898,6 +1155,20 @@ static int compile_block_locked(uint64_t guest_pc, uint32_t bucket) {
     return 1;
 }
 
+static uint32_t exec_chain_rdlocked(afw_arm64_cpu *cpu) {
+    uint32_t total = 0;
+    int hops;
+    for (hops = 0; hops < 64 && total < 65536u; hops++) {
+        uint64_t pc = cpu->pc;
+        uint32_t bkt;
+        if (pc == 0 || pc >= ARM64_SENTINEL_MIN || (pc & 3ULL) != 0) break;
+        bkt = pc_hash(pc);
+        if (g_cache[bkt].guest_pc != pc || !g_cache[bkt].fn) break;
+        total += g_cache[bkt].fn(cpu);
+    }
+    return total;
+}
+
 uint32_t afw_arm64_jit_exec_block(afw_arm64_cpu *cpu) {
     uint64_t guest_pc;
     uint32_t bucket;
@@ -910,17 +1181,17 @@ uint32_t afw_arm64_jit_exec_block(afw_arm64_cpu *cpu) {
 
     bucket = pc_hash(guest_pc);
 
-    /* Fast path: execute cached block while holding W^X read lock */
+    /* Fast path: execute a chain of cached blocks under a single W^X read lock */
     afw_libs_rdlock();
     if (afw_os_atomic_load_i32(&g_jit_enabled) &&
         g_cache[bucket].guest_pc == guest_pc && g_cache[bucket].fn) {
-        executed = g_cache[bucket].fn(cpu);
+        executed = exec_chain_rdlocked(cpu);
         afw_libs_rdunlock();
         return executed;
     }
     afw_libs_rdunlock();
 
-    /* Slow path: compile under exclusive write lock, then execute under read lock */
+    /* Slow path: compile under exclusive write lock, then chain-execute under read lock */
     afw_libs_wrlock();
     if (!afw_os_atomic_load_i32(&g_jit_enabled) || !compile_block_locked(guest_pc, bucket)) {
         afw_libs_wrunlock();
@@ -931,7 +1202,7 @@ uint32_t afw_arm64_jit_exec_block(afw_arm64_cpu *cpu) {
     afw_libs_rdlock();
     if (afw_os_atomic_load_i32(&g_jit_enabled) &&
         g_cache[bucket].guest_pc == guest_pc && g_cache[bucket].fn) {
-        executed = g_cache[bucket].fn(cpu);
+        executed = exec_chain_rdlocked(cpu);
     }
     afw_libs_rdunlock();
     return executed;

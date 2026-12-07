@@ -114,6 +114,38 @@ STORE_CATALOG = [
         "fdroid": "net.gsantner.markor",
     },
     {
+        "id": "foss_browser",
+        "name": "FOSS Browser",
+        "pkg": "de.baumann.browser",
+        "category": "Internet",
+        "desc": "Lightweight privacy-focused Android web browser (verified PASS on AFW).",
+        "fdroid": "de.baumann.browser",
+    },
+    {
+        "id": "k9_mail",
+        "name": "K-9 Mail (Thunderbird)",
+        "pkg": "com.fsck.k9",
+        "category": "Communication",
+        "desc": "Full-featured open-source IMAP/POP3 email client (verified PASS on AFW).",
+        "fdroid": "com.fsck.k9",
+    },
+    {
+        "id": "gpstest",
+        "name": "GPSTest (Maps & Navigation)",
+        "pkg": "com.android.gpstest.osmdroid",
+        "category": "Navigation",
+        "desc": "GPS status & OpenStreetMap viewer using AFW GPS bridge (verified PASS).",
+        "fdroid": "com.android.gpstest.osmdroid",
+    },
+    {
+        "id": "newpipe",
+        "name": "NewPipe (YouTube Client)",
+        "pkg": "org.schabi.newpipe",
+        "category": "Media",
+        "desc": "Lightweight open-source YouTube streaming client (verified PASS on AFW).",
+        "fdroid": "org.schabi.newpipe",
+    },
+    {
         "id": "game_2048",
         "name": "2048 (Privacy Friendly)",
         "pkg": "org.secuso.privacyfriendly2048",
@@ -254,7 +286,17 @@ def save_config(cfg: dict) -> None:
     h = int(cfg.get("height", 740))
     if w < 128 or w > 4096 or h < 128 or h > 4096:
         raise ValueError(f"Window dimensions out of range: {w}x{h}")
-    clean_cfg = {"width": w, "height": h, "lat": lat, "lon": lon}
+    cam_img = str(cfg.get("camera_image", "") or "").strip()
+    if any(ord(c) < 32 for c in cam_img):
+        raise ValueError("camera_image path contains invalid control characters")
+    clean_cfg = {
+        "width": w,
+        "height": h,
+        "lat": lat,
+        "lon": lon,
+        "camera_image": cam_img,
+        "spoof_play_installer": bool(cfg.get("spoof_play_installer", False)),
+    }
     _atomic_write_text(home / "config.json", json.dumps(clean_cfg, indent=2, allow_nan=False))
     # Write gps.txt read directly by src/win_host.c afw_host_get_location()
     _atomic_write_text(home / "gps.txt", f"{lat:.6f},{lon:.6f},15.0,0.0,0.0\n")
@@ -438,11 +480,17 @@ def launch_apk(apk_path: str) -> subprocess.Popen:
     loader = root / "afw-loader.exe"
     w = str(int(cfg.get("width", 420)))
     h = str(int(cfg.get("height", 740)))
+    env = os.environ.copy()
+    cam_img = str(cfg.get("camera_image", "") or "").strip()
+    if cam_img and not any(ord(c) < 32 for c in cam_img):
+        env["AFW_CAMERA_IMAGE"] = cam_img
+    if cfg.get("spoof_play_installer"):
+        env["AFW_INSTALLER_PKG"] = "com.android.vending"
     if loader.is_file():
         cmd = [str(loader), "--apk", str(apk_path), f"--runtime-dir={root}", f"--width={w}", f"--height={h}"]
     else:
         cmd = [str(root / "run_apk.bat"), str(apk_path), f"--width={w}", f"--height={h}"]
-    return subprocess.Popen(cmd, cwd=str(root))
+    return subprocess.Popen(cmd, cwd=str(root), env=env)
 
 
 def register_apk_association() -> tuple:
@@ -754,12 +802,13 @@ def run_gui() -> int:
     def on_save_settings():
         try:
             w, h = WINDOW_PRESETS.get(size_var.get(), (420, 740))
-            new_cfg = {
+            new_cfg = load_config()
+            new_cfg.update({
                 "width": w,
                 "height": h,
                 "lat": float(lat_var.get()),
                 "lon": float(lon_var.get()),
-            }
+            })
             save_config(new_cfg)
             status_var.set(f"Saved settings ({w}x{h}, GPS {new_cfg['lat']:.4f}, {new_cfg['lon']:.4f})")
         except Exception as e:

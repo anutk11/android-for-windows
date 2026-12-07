@@ -318,6 +318,114 @@ int main(void) {
               afw_arm64_exec((uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL) == -10);
     }
 
+    /* Test 20: TBZ / TBNZ (bit < 32 and bit >= 32, JIT == Interpreter) */
+    {
+        static const uint32_t code[] = {
+            0x36000040u, /* tbz  x0, #0, +8 (if bit 0 == 0, skip add) */
+            0x91002800u, /* add  x0, x0, #10 */
+            0xB7F80040u, /* tbnz x0, #63, +8 (if bit 63 == 1, skip add) */
+            0x91005000u, /* add  x0, x0, #20 */
+            0xD65F03C0u, /* ret */
+        };
+        uint64_t a1[8] = { 0x8000000000000001ULL, 0, 0, 0, 0, 0, 0, 0 }; /* bit0=1, bit63=1 -> +10 */
+        uint64_t a2[8] = { 0x0000000000000002ULL, 0, 0, 0, 0, 0, 0, 0 }; /* bit0=0, bit63=0 -> +20 */
+        run_both_modes("ARM64 TBZ/TBNZ (bit0=1, bit63=1) -> +10", code, a1, NULL, 0x800000000000000BULL, 0, 0.0);
+        run_both_modes("ARM64 TBZ/TBNZ (bit0=0, bit63=0) -> +20", code, a2, NULL, 22ULL, 0, 0.0);
+    }
+
+    /* Test 21: UBFM / SBFM (LSL #4, LSR #2, ASR #2, UXTB, SXTW, JIT == Interpreter) */
+    {
+        static const uint32_t code[] = {
+            0xD37CE801u, /* lsl  x1, x0, #4  (UBFM x1, x0, #60, #59) -> 0xFFFFFFFF0 */
+            0xD342FC22u, /* lsr  x2, x1, #2  (UBFM x2, x1, #2, #63)  -> 0x3FFFFFFFC */
+            0x9342FC23u, /* asr  x3, x1, #2  (SBFM x3, x1, #2, #63)  -> 0x3FFFFFFFC (pos 64b) */
+            0x53001C04u, /* uxtb w4, w0      (UBFM w4, w0, #0, #7)   -> 0xFF */
+            0x93407C05u, /* sxtw x5, w0      (SBFM x5, x0, #0, #31)  -> -1 */
+            0x8B020060u, /* add  x0, x3, x2 */
+            0x8B040000u, /* add  x0, x0, x4 */
+            0x8B050000u, /* add  x0, x0, x5 */
+            0xD65F03C0u, /* ret */
+        };
+        uint64_t args[8] = { 0xFFFFFFFFULL, 0, 0, 0, 0, 0, 0, 0 };
+        uint64_t expected = 0x3FFFFFFFCULL + 0x3FFFFFFFCULL + 0xFFULL + (uint64_t)-1LL;
+        run_both_modes("ARM64 UBFM/SBFM (LSL/LSR/ASR/UXTB/SXTW) JIT == Interp", code, args, NULL, expected, 0, 0.0);
+    }
+
+    /* Test 22: UDIV / SDIV (including div-by-zero -> 0 and INT64_MIN/-1 -> INT64_MIN) */
+    {
+        static const uint32_t code[] = {
+            0x9AC10C02u, /* sdiv x2, x0, x1 */
+            0x9AC10803u, /* udiv x3, x0, x1 */
+            0x8B030040u, /* add  x0, x2, x3 */
+            0xD65F03C0u, /* ret */
+        };
+        uint64_t a_norm[8] = { 100ULL, 7ULL, 0, 0, 0, 0, 0, 0 };
+        uint64_t a_zero[8] = { 100ULL, 0ULL, 0, 0, 0, 0, 0, 0 };
+        uint64_t a_ovf[8]  = { 0x8000000000000000ULL, (uint64_t)-1LL, 0, 0, 0, 0, 0, 0 };
+        run_both_modes("ARM64 SDIV+UDIV (100/7 == 28)", code, a_norm, NULL, 28ULL, 0, 0.0);
+        run_both_modes("ARM64 SDIV+UDIV (100/0 == 0)", code, a_zero, NULL, 0ULL, 0, 0.0);
+        run_both_modes("ARM64 SDIV+UDIV (INT64_MIN/-1 == INT64_MIN)", code, a_ovf, NULL, 0x8000000000000000ULL, 0, 0.0);
+        {
+            uint64_t b0 = 0, j0 = 0, i0 = 0, b1 = 0, j1 = 0, i1 = 0, r = 0;
+            uint32_t u = 0, cap = 0;
+            afw_arm64_set_jit(1);
+            afw_arm64_get_stats(&b0, &j0, &i0, &u, &cap);
+            afw_arm64_exec((uint64_t)(uintptr_t)code, a_ovf, NULL, NULL, NULL, &r, NULL);
+            afw_arm64_get_stats(&b1, &j1, &i1, &u, &cap);
+            check("ARM64 SDIV+UDIV executed 100% natively in JIT (0 interp fallbacks)", i1 == i0 && r == 0x8000000000000000ULL);
+        }
+    }
+
+    /* Test 23: Register-offset LDR/STR array sum loop [x0, x1, LSL #2] */
+    {
+        static const uint32_t code[] = {
+            0xD2800002u, /* mov  x2, #0 (sum) */
+            0xD2800003u, /* mov  x3, #0 (i) */
+            /* loop: */
+            0xB8637804u, /* ldr  w4, [x0, x3, lsl #2] */
+            0x8B040042u, /* add  x2, x2, x4 */
+            0x91000463u, /* add  x3, x3, #1 */
+            0xEB01007Fu, /* cmp  x3, x1 */
+            0x54FFFF8Bu, /* b.lt loop (-16) */
+            0xAA0203E0u, /* mov  x0, x2 */
+            0xD65F03C0u, /* ret */
+        };
+        uint32_t arr[8] = { 10, 20, 30, 40, 50, 60, 70, 80 };
+        uint64_t args[8] = { (uint64_t)(uintptr_t)arr, 8ULL, 0, 0, 0, 0, 0, 0 };
+        run_both_modes("ARM64 register-offset LDR [x0, x3, lsl #2] sum == 360", code, args, NULL, 360ULL, 0, 0.0);
+    }
+
+    /* Test 24: 128-bit NEON SIMD hot loop translated natively to SSE2 (10,000 iters, 0 interp fallbacks!) */
+    {
+        static const uint32_t code[] = {
+            0x3DC00000u, /* ldr  q0, [x0] (acc = {1,2,3,4}) */
+            0x3DC00021u, /* ldr  q1, [x1] (step = {1,1,1,1}) */
+            /* loop: */
+            0x4E21D400u, /* fadd v0.4s, v0.4s, v1.4s */
+            0xF1000442u, /* subs x2, x2, #1 */
+            0x54FFFFC1u, /* b.ne loop (-8) */
+            0x3D800060u, /* str  q0, [x3] */
+            0xD2800000u, /* mov  x0, #0 */
+            0xD65F03C0u, /* ret */
+        };
+        float init_v[4] = { 1.0f, 2.0f, 3.0f, 4.0f };
+        float step_v[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+        float out_v[4]  = { 0, 0, 0, 0 };
+        uint64_t args[8] = { (uint64_t)(uintptr_t)init_v, (uint64_t)(uintptr_t)step_v, 10000ULL, (uint64_t)(uintptr_t)out_v, 0, 0, 0, 0 };
+        uint64_t r = 1;
+        uint64_t b0 = 0, j0 = 0, i0 = 0, b1 = 0, j1 = 0, i1 = 0;
+        uint32_t u = 0, cap = 0;
+        afw_arm64_set_jit(1);
+        afw_arm64_get_stats(&b0, &j0, &i0, &u, &cap);
+        check("ARM64 128-bit NEON SSE2 hot loop executes cleanly",
+              afw_arm64_exec((uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL) == 0);
+        afw_arm64_get_stats(&b1, &j1, &i1, &u, &cap);
+        check("ARM64 128-bit NEON SSE2 hot loop result == {10001,10002,10003,10004} with 0 interp fallbacks",
+              fabsf(out_v[0] - 10001.0f) < 1e-3f && fabsf(out_v[1] - 10002.0f) < 1e-3f &&
+              fabsf(out_v[2] - 10003.0f) < 1e-3f && fabsf(out_v[3] - 10004.0f) < 1e-3f &&
+              (i1 == i0) && (j1 - j0 >= 30000ULL));
+    }
+
     /* Test 19: Verify JIT telemetry and low-RAM footprint (< 2 MB fixed cache) */
     {
         uint64_t blocks = 0, jit_insns = 0, interp_insns = 0;

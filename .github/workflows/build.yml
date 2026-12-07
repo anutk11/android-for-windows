@@ -922,6 +922,7 @@ jobs:
           copy tools\run-test.bat pkg\ || exit /b 1
           copy out\fsbase_probe.exe pkg\ || exit /b 1
           copy tools\run-fsbase-probe.bat pkg\ || exit /b 1
+          python -c "import urllib.request, zipfile, io; data = urllib.request.urlopen('https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.2903.40/microsoft.web.webview2.1.0.2903.40.nupkg', timeout=30).read(); zf = zipfile.ZipFile(io.BytesIO(data)); open(r'pkg\WebView2Loader.dll', 'wb').write(zf.read('build/native/x64/WebView2Loader.dll')); print('[pkg] bundled WebView2Loader.dll (x64)')" || echo [pkg] warning: WebView2Loader.dll optional download skipped
       - uses: actions/upload-artifact@v4
         with:
           name: afw-windows

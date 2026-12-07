@@ -401,7 +401,7 @@ public final class AfwLauncher {
             dm.xdpi = 160f;
             dm.ydpi = 160f;
 
-            AssetManager am = new AssetManager(sApkZip);
+            AssetManager am = new AssetManager(sApkZip, splitZips);
             Resources res = new Resources(am, dm, sResStrings, sResInts, sResNames, sResTypes,
                 sResStringArrays, sResIntArrays, sResStyles);
 
