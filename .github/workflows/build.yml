@@ -923,6 +923,7 @@ jobs:
           copy out\fsbase_probe.exe pkg\ || exit /b 1
           copy tools\run-fsbase-probe.bat pkg\ || exit /b 1
           python -c "import urllib.request, zipfile, io; data = urllib.request.urlopen('https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.2903.40/microsoft.web.webview2.1.0.2903.40.nupkg', timeout=30).read(); zf = zipfile.ZipFile(io.BytesIO(data)); open(r'pkg\WebView2Loader.dll', 'wb').write(zf.read('build/native/x64/WebView2Loader.dll')); print('[pkg] bundled WebView2Loader.dll (x64)')" || echo [pkg] warning: WebView2Loader.dll optional download skipped
+          python -m pip install --quiet pyinstaller && python -m PyInstaller --noconfirm --onefile --windowed --name afw-manager --paths tools --hidden-import fetch_bionic --hidden-import ext4_get --distpath pkg tools\afw_manager.py && echo [pkg] built standalone afw-manager.exe (zero Python required)
       - uses: actions/upload-artifact@v4
         with:
           name: afw-windows

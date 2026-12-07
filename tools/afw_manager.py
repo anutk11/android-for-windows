@@ -243,12 +243,16 @@ def get_afw_home() -> Path:
 
 def get_install_root() -> Path:
     """Locate the directory containing afw-loader.exe and runtime/."""
-    here = Path(__file__).resolve().parent
-    candidates = [here, here.parent, get_afw_home()]
+    if getattr(sys, "frozen", False):
+        here = Path(sys.executable).resolve().parent
+        candidates = [here, here.parent, get_afw_home()]
+    else:
+        here = Path(__file__).resolve().parent
+        candidates = [here, here.parent, get_afw_home()]
     for c in candidates:
         if (c / "afw-loader.exe").is_file() or (c / "run_apk.bat").is_file():
             return c
-    return here.parent
+    return here if getattr(sys, "frozen", False) else here.parent
 
 
 def load_config() -> dict:
@@ -815,6 +819,10 @@ def run_gui() -> int:
             messagebox.showerror("Invalid Settings", str(e))
 
     def on_setup_runtime():
+        if getattr(sys, "frozen", False):
+            subprocess.Popen([sys.executable, "--setup-runtime"], cwd=str(install_root))
+            status_var.set("Started Android 14 runtime setup in background...")
+            return
         fetch_py = install_root / "tools" / "fetch_bionic.py"
         if fetch_py.is_file():
             kwargs = {"cwd": str(install_root)}
@@ -823,7 +831,7 @@ def run_gui() -> int:
             subprocess.Popen([sys.executable, "-I", str(fetch_py), "runtime", "--art-full"], **kwargs)
             status_var.set("Launched Android 14 runtime setup in a terminal window...")
         else:
-            messagebox.showinfo("Setup", "Run: python -I tools/fetch_bionic.py runtime --art-full")
+            messagebox.showinfo("Setup", "Run: afw-manager.exe --setup-runtime")
 
     def on_associate():
         ok, msg = register_apk_association()
@@ -855,13 +863,42 @@ def run_gui() -> int:
     return 0
 
 
+def run_setup_runtime() -> int:
+    """Download and extract Android 14 x86_64 ART runtime into <install_root>/runtime."""
+    install_root = get_install_root()
+    prev_cwd = os.getcwd()
+    prev_argv = sys.argv[:]
+    try:
+        tools_dir = str(install_root / "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        os.chdir(str(install_root))
+        import fetch_bionic  # type: ignore
+        sys.argv = ["fetch_bionic.py", "runtime", "--art-full"]
+        rc = fetch_bionic.main()
+        return int(rc) if isinstance(rc, int) else 0
+    except SystemExit as se:
+        return int(se.code) if isinstance(se.code, int) else (0 if se.code is None else 1)
+    except Exception as e:
+        print(f"Runtime setup failed: {e}", file=sys.stderr)
+        return 1
+    finally:
+        sys.argv = prev_argv
+        try:
+            os.chdir(prev_cwd)
+        except Exception:
+            pass
+
+
 def main() -> int:
     args = sys.argv[1:]
     if "-h" in args or "--help" in args:
-        print("Usage: afw_manager.py [--install <app.apk>] [--list] [--associate] [--self-test]")
+        print("Usage: afw_manager.py [--install <app.apk>] [--list] [--associate] [--setup-runtime] [--self-test]")
         return 0
     if "--self-test" in args:
         return run_self_test()
+    if "--setup-runtime" in args:
+        return run_setup_runtime()
     if "--list" in args:
         for a in load_registry():
             print(f"{a['name']} ({a['pkg']}) -> {a['apk_path']}")
