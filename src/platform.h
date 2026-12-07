@@ -203,5 +203,7 @@ int      afw_os_build_dirents64(const char *path, char **buf_out, size_t *len_ou
 int      afw_os_is_current_stack(uint64_t addr, uint64_t len);
 int      afw_os_current_stack_limits(uint64_t *lo_out, uint64_t *hi_out);
 uint32_t afw_os_current_pid(void);
+int      afw_os_get_utf8_argv(int *argc_out, char ***argv_out);
+int      afw_os_file_exists(const char *utf8_path);
 
 #endif

@@ -462,7 +462,25 @@ def launch_apk(apk_path: str) -> subprocess.Popen:
         cmd = [str(loader), "--apk", str(apk_path), f"--runtime-dir={root}", f"--width={w}", f"--height={h}"]
     else:
         cmd = [str(root / "run_apk.bat"), str(apk_path), f"--width={w}", f"--height={h}"]
-    return subprocess.Popen(cmd, cwd=str(root), env=env)
+    log_path = root / "last_launch.log"
+    kwargs = {"cwd": str(root), "env": env}
+    if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    log_fh = None
+    try:
+        log_fh = open(log_path, "wb")
+        kwargs["stdout"] = log_fh
+        kwargs["stderr"] = subprocess.STDOUT
+    except Exception:
+        log_fh = None
+    proc = subprocess.Popen(cmd, **kwargs)
+    if log_fh is not None:
+        try:
+            log_fh.close()  # child inherited the handle
+        except Exception:
+            pass
+    proc._afw_log_path = log_path
+    return proc
 
 
 def register_apk_association() -> tuple:
@@ -568,9 +586,9 @@ def run_gui() -> int:
     from tkinter import filedialog, messagebox, ttk
 
     root = tk.Tk()
-    root.title(f"{AFW_APP_NAME} — App Launcher & Store")
-    root.geometry("820x600")
-    root.minsize(720, 520)
+    root.title("אנדרואיד לווינדוס — מנהל אפליקציות וחנות")
+    root.geometry("860x620")
+    root.minsize(740, 540)
 
     style = ttk.Style()
     try:
@@ -578,38 +596,49 @@ def run_gui() -> int:
     except Exception:
         pass
 
-    status_var = tk.StringVar(value="Ready — Zero-VM Android 14 ART Runtime on Windows")
+    status_var = tk.StringVar(value="מוכן — לחץ על 'חנות אפליקציות' להורדה או '+ התקן קובץ APK מהמחשב'")
     install_root = get_install_root()
     rt_ok = (install_root / "runtime" / "libc.so").is_file()
 
     # Header bar
     hdr = ttk.Frame(root, padding=10)
     hdr.pack(fill="x")
-    ttk.Label(hdr, text=AFW_APP_NAME, font=("Segoe UI", 16, "bold")).pack(side="left")
+    ttk.Label(hdr, text="אנדרואיד לווינדוס (Android for Windows)", font=("Segoe UI", 15, "bold")).pack(side="right")
     rt_label = ttk.Label(
         hdr,
-        text="Runtime: Ready (Android 14 ART)" if rt_ok else "Runtime: Not Installed (Click Setup)",
+        text="מנוע Android 14 ART: מוכן ✓" if rt_ok else "מנוע Android 14 ART: לא מותקן (לחץ התקנה בהגדרות)",
         foreground="#16A34A" if rt_ok else "#DC2626",
+        font=("Segoe UI", 10, "bold"),
     )
-    rt_label.pack(side="right")
+    rt_label.pack(side="left")
 
     nb = ttk.Notebook(root)
     nb.pack(fill="both", expand=True, padx=10, pady=(0, 6))
 
+    ui_queue: "queue.Queue" = queue.Queue()
+
     # --- Tab 1: Installed Apps ---
     tab_apps = ttk.Frame(nb, padding=10)
-    nb.add(tab_apps, text="Installed Apps")
+    nb.add(tab_apps, text="אפליקציות מותקנות")
+
+    ttk.Label(
+        tab_apps,
+        text="כדי להתחיל: בחר אפליקציה מהלשונית 'חנות אפליקציות' או לחץ '+ התקן קובץ APK מהמחשב', ולאחר מכן לחץ פעמיים על האפליקציה כדי להפעיל אותה.",
+        foreground="#334155",
+        wraplength=800,
+        justify="right",
+    ).pack(anchor="e", pady=(0, 8))
 
     btn_bar = ttk.Frame(tab_apps)
     btn_bar.pack(fill="x", pady=(0, 8))
 
-    apps_tree = ttk.Treeview(tab_apps, columns=("pkg", "path"), show="tree headings", height=16)
-    apps_tree.heading("#0", text="App Name")
-    apps_tree.heading("pkg", text="Package")
-    apps_tree.heading("path", text="APK Location")
+    apps_tree = ttk.Treeview(tab_apps, columns=("pkg", "path"), show="tree headings", height=15)
+    apps_tree.heading("#0", text="שם האפליקציה")
+    apps_tree.heading("pkg", text="חבילה (Package)")
+    apps_tree.heading("path", text="מיקום קובץ APK")
     apps_tree.column("#0", width=220)
     apps_tree.column("pkg", width=230)
-    apps_tree.column("path", width=320)
+    apps_tree.column("path", width=340)
     apps_tree.pack(fill="both", expand=True)
 
     def refresh_apps():
@@ -618,33 +647,61 @@ def run_gui() -> int:
         for a in load_registry():
             apps_tree.insert("", "end", iid=a["id"], text=a["name"], values=(a["pkg"], a["apk_path"]))
 
+    def launch_and_watch(app_entry: dict):
+        try:
+            proc = launch_apk(app_entry["apk_path"])
+            status_var.set(f"מפעיל את {app_entry['name']}...")
+            log_path = getattr(proc, "_afw_log_path", None)
+
+            def _watch():
+                try:
+                    rc = proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    return  # still running after 8s -> launched successfully!
+                if rc != 0:
+                    tail = ""
+                    if log_path and Path(log_path).is_file():
+                        try:
+                            lines = Path(log_path).read_text(encoding="utf-8", errors="replace").splitlines()
+                            tail = "\n".join(lines[-15:])
+                        except Exception:
+                            pass
+                    msg = f"האפליקציה {app_entry['name']} נסגרה עם שגיאה (קוד {rc})."
+                    if tail:
+                        msg += f"\n\nפרטי שגיאה (last_launch.log):\n{tail}"
+                    ui_queue.put(("status", f"שגיאה בהפעלת {app_entry['name']} (קוד {rc})"))
+                    ui_queue.put(("launch_error", msg))
+
+            threading.Thread(target=_watch, daemon=True).start()
+        except Exception as e:
+            messagebox.showerror("שגיאת הפעלה", str(e))
+
     def on_install_apk():
         p = filedialog.askopenfilename(
-            title="Select Android APK / APKS / XAPK",
-            filetypes=[("Android Packages", "*.apk *.apks *.xapk"), ("All Files", "*.*")],
+            title="בחר קובץ APK / APKS / XAPK מהמחשב",
+            filetypes=[("חבילות אנדרואיד", "*.apk *.apks *.xapk"), ("כל הקבצים", "*.*")],
         )
         if not p:
             return
         try:
             entry = install_local_apk(p)
             refresh_apps()
-            status_var.set(f"Installed {entry['name']} ({entry['pkg']})")
+            apps_tree.selection_set(entry["id"])
+            status_var.set(f"הותקן בהצלחה: {entry['name']} ({entry['pkg']})")
+            if messagebox.askyesno("ההתקנה הושלמה", f"האפליקציה {entry['name']} הותקנה בהצלחה!\nלהפעיל אותה עכשיו?"):
+                launch_and_watch(entry)
         except Exception as e:
-            messagebox.showerror("Install Failed", str(e))
+            messagebox.showerror("ההתקנה נכשלה", str(e))
 
     def on_launch_selected():
         sel = apps_tree.selection()
         if not sel:
-            messagebox.showinfo("Launch", "Select an installed app first.")
+            messagebox.showinfo("הפעלת אפליקציה", "בחר קודם אפליקציה מהרשימה (או התקן אפליקציה מהחנות).")
             return
         app_id = sel[0]
         for a in load_registry():
             if a["id"] == app_id:
-                try:
-                    launch_apk(a["apk_path"])
-                    status_var.set(f"Launched {a['name']}...")
-                except Exception as e:
-                    messagebox.showerror("Launch Failed", str(e))
+                launch_and_watch(a)
                 return
 
     def on_uninstall_selected():
@@ -652,40 +709,39 @@ def run_gui() -> int:
         if not sel:
             return
         app_id = sel[0]
-        if messagebox.askyesno("Uninstall", f"Remove {app_id} and its APK?"):
+        if messagebox.askyesno("הסרת התקנה", f"להסיר את {app_id} מהמחשב?"):
             uninstall_app(app_id)
             refresh_apps()
-            status_var.set(f"Uninstalled {app_id}")
+            status_var.set(f"הוסר: {app_id}")
 
-    ttk.Button(btn_bar, text="+ Install Local APK...", command=on_install_apk).pack(side="left", padx=(0, 6))
-    ttk.Button(btn_bar, text="Launch App", command=on_launch_selected).pack(side="left", padx=(0, 6))
-    ttk.Button(btn_bar, text="Uninstall", command=on_uninstall_selected).pack(side="left")
+    ttk.Button(btn_bar, text="+ התקן קובץ APK מהמחשב...", command=on_install_apk).pack(side="right", padx=(6, 0))
+    ttk.Button(btn_bar, text="▶ הפעל אפליקציה", command=on_launch_selected).pack(side="right", padx=(6, 0))
+    ttk.Button(btn_bar, text="הסר התקנה", command=on_uninstall_selected).pack(side="right")
     apps_tree.bind("<Double-1>", lambda _e: on_launch_selected())
     refresh_apps()
 
     # --- Tab 2: Open App Store (Aurora Store / F-Droid) ---
     tab_store = ttk.Frame(nb, padding=10)
-    nb.add(tab_store, text="App Store (Play / F-Droid)")
+    nb.add(tab_store, text="חנות אפליקציות (Play / F-Droid)")
 
     ttk.Label(
         tab_store,
-        text="Install Aurora Store to browse & download official Google Play APKs, or install open-source apps directly:",
-        wraplength=760,
-    ).pack(anchor="w", pady=(0, 8))
+        text="בחר אפליקציה מהרשימה ולחץ 'הורד והתקן' (אפשר להתקין את Aurora Store כדי להוריד אפליקציות ישירות מ-Google Play):",
+        wraplength=800,
+        justify="right",
+    ).pack(anchor="e", pady=(0, 8))
 
     store_tree = ttk.Treeview(tab_store, columns=("cat", "desc"), show="tree headings", height=15)
-    store_tree.heading("#0", text="App")
-    store_tree.heading("cat", text="Category")
-    store_tree.heading("desc", text="Description")
+    store_tree.heading("#0", text="אפליקציה")
+    store_tree.heading("cat", text="קטגוריה")
+    store_tree.heading("desc", text="תיאור")
     store_tree.column("#0", width=220)
     store_tree.column("cat", width=110)
-    store_tree.column("desc", width=440)
+    store_tree.column("desc", width=460)
     store_tree.pack(fill="both", expand=True)
 
     for item in STORE_CATALOG:
         store_tree.insert("", "end", iid=item["id"], text=item["name"], values=(item["category"], item["desc"]))
-
-    ui_queue: "queue.Queue" = queue.Queue()
 
     def poll_ui_queue():
         try:
@@ -696,7 +752,9 @@ def run_gui() -> int:
                 elif kind == "refresh":
                     refresh_apps()
                 elif kind == "error":
-                    messagebox.showerror("Store Download Failed", payload)
+                    messagebox.showerror("ההורדה מהחנות נכשלה", payload)
+                elif kind == "launch_error":
+                    messagebox.showerror("שגיאה בהפעלת אפליקציה", payload)
         except queue.Empty:
             pass
         if root.winfo_exists():
@@ -707,13 +765,13 @@ def run_gui() -> int:
     def on_store_install():
         sel = store_tree.selection()
         if not sel:
-            messagebox.showinfo("App Store", "Select an app to download & install.")
+            messagebox.showinfo("חנות אפליקציות", "בחר אפליקציה מהרשימה כדי להוריד ולהתקין.")
             return
         item = next((i for i in STORE_CATALOG if i["id"] == sel[0]), None)
         if not item:
             return
         if item["id"] in _ACTIVE_DOWNLOADS:
-            status_var.set(f"{item['name']} is already downloading...")
+            status_var.set(f"{item['name']} כבר בתהליך הורדה...")
             return
         _ACTIVE_DOWNLOADS.add(item["id"])
 
@@ -721,9 +779,9 @@ def run_gui() -> int:
             try:
                 entry = install_from_store(item, progress_cb=lambda m: ui_queue.put(("status", m)))
                 ui_queue.put(("refresh", None))
-                ui_queue.put(("status", f"Installed {entry['name']}! Switch to Installed Apps to launch."))
+                ui_queue.put(("status", f"הותקן {entry['name']}! עבור ללשונית 'אפליקציות מותקנות' כדי להפעיל."))
             except Exception as e:
-                ui_queue.put(("status", f"Download failed: {e}"))
+                ui_queue.put(("status", f"ההורדה נכשלה: {e}"))
                 ui_queue.put(("error", str(e)))
             finally:
                 _ACTIVE_DOWNLOADS.discard(item["id"])
@@ -732,16 +790,16 @@ def run_gui() -> int:
 
     store_btns = ttk.Frame(tab_store)
     store_btns.pack(fill="x", pady=(8, 0))
-    ttk.Button(store_btns, text="Download & Install Selected", command=on_store_install).pack(side="left")
+    ttk.Button(store_btns, text="⬇ הורד והתקן אפליקציה נבחרת", command=on_store_install).pack(side="right")
     store_tree.bind("<Double-1>", lambda _e: on_store_install())
 
     # --- Tab 3: Hardware & Settings ---
     tab_set = ttk.Frame(nb, padding=12)
-    nb.add(tab_set, text="Hardware & Settings")
+    nb.add(tab_set, text="הגדרות וחומרה")
     cfg = load_config()
 
-    ttk.Label(tab_set, text="Window Size Preset:", font=("Segoe UI", 10, "bold")).grid(row=0, column=0, sticky="w", pady=4)
-    size_var = tk.StringVar(value=f"Phone (420x740)")
+    ttk.Label(tab_set, text="גודל חלון:", font=("Segoe UI", 10, "bold")).grid(row=0, column=0, sticky="w", pady=4)
+    size_var = tk.StringVar(value="Phone (420x740)")
     for k, (pw, ph) in WINDOW_PRESETS.items():
         if pw == cfg.get("width") and ph == cfg.get("height"):
             size_var.set(k)
@@ -749,7 +807,7 @@ def run_gui() -> int:
         row=0, column=1, sticky="w", padx=8, pady=4
     )
 
-    ttk.Label(tab_set, text="GPS Location (for Waze / Maps):", font=("Segoe UI", 10, "bold")).grid(
+    ttk.Label(tab_set, text="מיקום GPS (למפות / וויז):", font=("Segoe UI", 10, "bold")).grid(
         row=1, column=0, sticky="w", pady=4
     )
     gps_var = tk.StringVar(value="Custom")
@@ -784,14 +842,14 @@ def run_gui() -> int:
                 "lon": float(lon_var.get()),
             })
             save_config(new_cfg)
-            status_var.set(f"Saved settings ({w}x{h}, GPS {new_cfg['lat']:.4f}, {new_cfg['lon']:.4f})")
+            status_var.set(f"ההגדרות נשמרו ({w}x{h}, GPS {new_cfg['lat']:.4f}, {new_cfg['lon']:.4f})")
         except Exception as e:
-            messagebox.showerror("Invalid Settings", str(e))
+            messagebox.showerror("הגדרות שגויות", str(e))
 
     def on_setup_runtime():
         if getattr(sys, "frozen", False):
             subprocess.Popen([sys.executable, "--setup-runtime"], cwd=str(install_root))
-            status_var.set("Started Android 14 runtime setup in background...")
+            status_var.set("מפעיל התקנת/תיקון מנוע Android 14 ברקע...")
             return
         fetch_py = install_root / "tools" / "fetch_bionic.py"
         if fetch_py.is_file():
@@ -799,36 +857,36 @@ def run_gui() -> int:
             if os.name == "nt" and hasattr(subprocess, "CREATE_NEW_CONSOLE"):
                 kwargs["creationflags"] = subprocess.CREATE_NEW_CONSOLE
             subprocess.Popen([sys.executable, "-I", str(fetch_py), "runtime", "--art-full"], **kwargs)
-            status_var.set("Launched Android 14 runtime setup in a terminal window...")
+            status_var.set("נפתח חלון התקנת מנוע Android 14...")
         else:
-            messagebox.showinfo("Setup", "Run: afw-manager.exe --setup-runtime")
+            messagebox.showinfo("התקנה", "הרץ: afw-manager.exe --setup-runtime")
 
     def on_associate():
         ok, msg = register_apk_association()
-        status_var.set(msg)
+        status_var.set("שויכו קובצי .apk / .apks / .xapk בהצלחה" if ok else msg)
         if not ok:
-            messagebox.showerror("Association", msg)
+            messagebox.showerror("שיוך קבצים", msg)
 
     act_fr = ttk.Frame(tab_set)
     act_fr.grid(row=3, column=0, columnspan=2, sticky="w", pady=12)
-    ttk.Button(act_fr, text="Save Settings", command=on_save_settings).pack(side="left", padx=(0, 8))
-    ttk.Button(act_fr, text="Associate .apk Files on Windows", command=on_associate).pack(side="left", padx=(0, 8))
-    ttk.Button(act_fr, text="Setup / Repair Android 14 Runtime", command=on_setup_runtime).pack(side="left")
+    ttk.Button(act_fr, text="שמור הגדרות", command=on_save_settings).pack(side="left", padx=(0, 8))
+    ttk.Button(act_fr, text="שייך קובצי APK בווינדוס", command=on_associate).pack(side="left", padx=(0, 8))
+    ttk.Button(act_fr, text="התקן / תקן מנוע Android 14", command=on_setup_runtime).pack(side="left")
 
     hw_info = (
-        "Enabled Windows Hardware Bridges:\n"
-        "  • Audio Output: WinMM / Media Foundation PCM\n"
-        "  • Microphone Input: WinMM waveIn (AudioRecord & MediaRecorder)\n"
-        "  • Input: Multi-Touch (WM_POINTER), Mouse + Scroll Wheel, Right-Click=Back, Full Unicode/Hebrew Keyboard\n"
-        "  • Files & Clipboard: Native Win32 File Picker (ACTION_OPEN_DOCUMENT) & Windows Clipboard\n"
-        "  • GPS / Location: LocationManager backed by gps.txt / AFW_GPS"
+        "רכיבי מחשב פעילים:\n"
+        "  • שמע ומיקרופון: WinMM / Media Foundation\n"
+        "  • מגע, עכבר, גלגלת ומקלדת עברית/אנגלית מלאה (קליק ימני = חזרה)\n"
+        "  • דפדפן מובנה: Microsoft Edge WebView2 (Chromium)\n"
+        "  • קבצים, לוח העתקה ומצלמה וירטואלית לצ'קים ומסמכים\n"
+        "  • מנוע האצת ARM64 → x86-64 JIT (2MB RAM בלבד)"
     )
-    ttk.Label(tab_set, text=hw_info, justify="left", foreground="#475569").grid(
-        row=4, column=0, columnspan=2, sticky="w", pady=(12, 0)
+    ttk.Label(tab_set, text=hw_info, justify="right", foreground="#475569").grid(
+        row=4, column=0, columnspan=2, sticky="e", pady=(12, 0)
     )
 
     # Status bar
-    ttk.Label(root, textvariable=status_var, relief="sunken", anchor="w", padding=(8, 4)).pack(fill="x", side="bottom")
+    ttk.Label(root, textvariable=status_var, relief="sunken", anchor="e", padding=(8, 4)).pack(fill="x", side="bottom")
     root.mainloop()
     return 0
 

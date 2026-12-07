@@ -1261,6 +1261,52 @@ __asm__(
     ".intel_syntax noprefix\n"
 );
 
+int afw_os_get_utf8_argv(int *argc_out, char ***argv_out) {
+    typedef LPWSTR *(WINAPI *pfn_cmd_to_argv_w)(LPCWSTR, int *);
+    HMODULE sh32;
+    pfn_cmd_to_argv_w fn;
+    int wargc = 0, i;
+    LPWSTR *wargv;
+    char **uargv;
+    if (!argc_out || !argv_out) return -1;
+    sh32 = LoadLibraryW(L"shell32.dll");
+    if (!sh32) return -1;
+    fn = (pfn_cmd_to_argv_w)(void *)GetProcAddress(sh32, "CommandLineToArgvW");
+    if (!fn) return -1;
+    wargv = fn(GetCommandLineW(), &wargc);
+    if (!wargv || wargc <= 0) return -1;
+    uargv = (char **)calloc((size_t)wargc + 1u, sizeof(char *));
+    if (!uargv) { LocalFree(wargv); return -1; }
+    for (i = 0; i < wargc; i++) {
+        int need = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, NULL, 0, NULL, NULL);
+        if (need <= 0) {
+            uargv[i] = (char *)calloc(1, 1);
+        } else {
+            uargv[i] = (char *)malloc((size_t)need);
+            if (!uargv[i] || WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, uargv[i], need, NULL, NULL) <= 0) {
+                LocalFree(wargv);
+                return -1;
+            }
+        }
+    }
+    LocalFree(wargv);
+    *argc_out = wargc;
+    *argv_out = uargv;
+    return 0;
+}
+
+int afw_os_file_exists(const char *utf8_path) {
+    wchar_t wbuf[512], *wheap = NULL;
+    const wchar_t *w;
+    DWORD attr;
+    if (!utf8_path || !utf8_path[0]) return 0;
+    w = utf8_to_wide(utf8_path, wbuf, sizeof wbuf / sizeof wbuf[0], &wheap);
+    if (!w) return 0;
+    attr = GetFileAttributesW(w);
+    free(wheap);
+    return (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) ? 1 : 0;
+}
+
 #else
 #include <dirent.h>
 #include <errno.h>
@@ -1833,5 +1879,17 @@ int afw_os_build_dirents64(const char *path, char **buf_out, size_t *len_out) {
     *buf_out = buf;
     *len_out = len;
     return buf ? 0 : -ENOMEM;
+}
+
+int afw_os_get_utf8_argv(int *argc_out, char ***argv_out) {
+    (void)argc_out;
+    (void)argv_out;
+    return 0;
+}
+
+int afw_os_file_exists(const char *utf8_path) {
+    struct stat st;
+    if (!utf8_path || !utf8_path[0]) return 0;
+    return (stat(utf8_path, &st) == 0 && S_ISREG(st.st_mode)) ? 1 : 0;
 }
 #endif

@@ -831,10 +831,7 @@ static char **build_exec_env(int clean_env, char **overrides, int noverrides) {
 }
 
 static int file_exists_rb(const char *path) {
-    FILE *f = path ? fopen(path, "rb") : NULL;
-    if (!f) return 0;
-    fclose(f);
-    return 1;
+    return afw_os_file_exists(path);
 }
 
 static int ends_with_ci(const char *s, const char *suf) {
@@ -888,6 +885,7 @@ int main(int argc, char **argv) {
     char **penvp = NULL;
     int call_bad_ip = 0;   /* test: execute address 0x28 - must be a crash report, never a hang */
     static afw_lib deps[64];
+    afw_os_get_utf8_argv(&argc, &argv);
     int ndeps = 0;
     const char *apk_path = NULL;
     const char *runtime_dir = NULL;
