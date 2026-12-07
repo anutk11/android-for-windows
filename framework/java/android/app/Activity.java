@@ -294,6 +294,7 @@ public class Activity extends ContextThemeWrapper
             }
         } catch (Throwable t) {
             System.err.println("[afw] ActivityLifecycleCallbacks phase=" + phase + " error: " + t);
+            t.printStackTrace(System.err);
         }
     }
 

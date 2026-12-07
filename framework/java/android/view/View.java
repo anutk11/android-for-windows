@@ -267,7 +267,8 @@ public class View implements Drawable.Callback {
     public IBinder getApplicationWindowToken() { return null; }
     public WindowId getWindowId() { return null; }
     public int getWindowVisibility() { return mVisibility; }
-    public boolean isAttachedToWindow() { return mParent != null; }
+    boolean mAttachedToWindow;
+    public boolean isAttachedToWindow() { return mAttachedToWindow || mParent != null; }
     private boolean mHasWindowFocus = true;
     public boolean hasWindowFocus() { return mHasWindowFocus; }
     public boolean isHardwareAccelerated() { return false; }
@@ -1049,6 +1050,30 @@ public class View implements Drawable.Callback {
     public void restoreHierarchyState(SparseArray<Parcelable> container) {}
     protected void onAttachedToWindow() {}
     protected void onDetachedFromWindow() {}
+
+    void dispatchAttachedToWindowInternal() {
+        if (mAttachedToWindow) return;
+        mAttachedToWindow = true;
+        onAttachedToWindow();
+        if (mAttachListeners != null && !mAttachListeners.isEmpty()) {
+            List<OnAttachStateChangeListener> copy = new ArrayList<>(mAttachListeners);
+            for (int i = 0; i < copy.size(); i++) {
+                copy.get(i).onViewAttachedToWindow(this);
+            }
+        }
+    }
+
+    void dispatchDetachedFromWindowInternal() {
+        if (!mAttachedToWindow) return;
+        mAttachedToWindow = false;
+        onDetachedFromWindow();
+        if (mAttachListeners != null && !mAttachListeners.isEmpty()) {
+            List<OnAttachStateChangeListener> copy = new ArrayList<>(mAttachListeners);
+            for (int i = 0; i < copy.size(); i++) {
+                copy.get(i).onViewDetachedFromWindow(this);
+            }
+        }
+    }
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {}
     protected void onVisibilityChanged(View changedView, int visibility) {}
 

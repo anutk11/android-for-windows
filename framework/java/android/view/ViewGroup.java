@@ -184,16 +184,32 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         child.setLayoutParams(params != null ? params : generateDefaultLayoutParams());
         if (index < 0 || index >= mChildren.size()) mChildren.add(child);
         else mChildren.add(index, child);
-        child.onAttachedToWindow();
+        child.dispatchAttachedToWindowInternal();
         onViewAdded(child);
         if (mOnHierarchyChangeListener != null) mOnHierarchyChangeListener.onChildViewAdded(this, child);
+    }
+
+    @Override
+    void dispatchAttachedToWindowInternal() {
+        super.dispatchAttachedToWindowInternal();
+        for (int i = 0; i < mChildren.size(); i++) {
+            mChildren.get(i).dispatchAttachedToWindowInternal();
+        }
+    }
+
+    @Override
+    void dispatchDetachedFromWindowInternal() {
+        for (int i = 0; i < mChildren.size(); i++) {
+            mChildren.get(i).dispatchDetachedFromWindowInternal();
+        }
+        super.dispatchDetachedFromWindowInternal();
     }
 
     private void removeViewInternal(View child) {
         if (mChildren.remove(child)) {
             if (mFocusedChild == child) mFocusedChild = null;
             child.mParent = null;
-            child.onDetachedFromWindow();
+            child.dispatchDetachedFromWindowInternal();
             onViewRemoved(child);
             if (mOnHierarchyChangeListener != null) mOnHierarchyChangeListener.onChildViewRemoved(this, child);
         }
@@ -204,7 +220,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
             View c = mChildren.remove(index);
             if (mFocusedChild == c) mFocusedChild = null;
             c.mParent = null;
-            c.onDetachedFromWindow();
+            c.dispatchDetachedFromWindowInternal();
             onViewRemoved(c);
             if (mOnHierarchyChangeListener != null) mOnHierarchyChangeListener.onChildViewRemoved(this, c);
         }
