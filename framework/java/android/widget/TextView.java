@@ -248,6 +248,31 @@ public class TextView extends View {
         String s = mText.toString();
         return s.isEmpty() ? 0 : s.split("\n", -1).length;
     }
+
+    public final android.text.Layout getLayout() {
+        int w = getWidth() - getCompoundPaddingLeft() - getCompoundPaddingRight();
+        if (w <= 0 || mText == null) return null;
+        try {
+            return android.text.StaticLayout.Builder.obtain(mText, 0, mText.length(), mPaint, w).build();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public int getLineBounds(int line, android.graphics.Rect bounds) {
+        int lh = getLineHeight();
+        int top = getExtendedPaddingTop() + Math.max(0, line) * lh;
+        if (bounds != null) {
+            bounds.set(getCompoundPaddingLeft(), top, Math.max(getCompoundPaddingLeft(), getWidth() - getCompoundPaddingRight()), top + lh);
+        }
+        return (int) Math.ceil(top - mPaint.ascent());
+    }
+
+    public int getHighlightColor() { return 0x6633B5E5; }
+    public int getSelectionStart() { return -1; }
+    public int getSelectionEnd() { return -1; }
+    public boolean hasSelection() { return getSelectionStart() >= 0 && getSelectionEnd() > getSelectionStart(); }
+
     @Override
     public int getBaseline() {
         return (int) Math.ceil(mPadTop - mPaint.ascent());
