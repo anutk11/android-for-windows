@@ -380,6 +380,54 @@ public class Activity extends ContextThemeWrapper
     @Override public boolean onKeyUp(int keyCode, KeyEvent event) { return false; }
     @Override public boolean onKeyMultiple(int keyCode, int count, KeyEvent event) { return false; }
 
+    private final java.util.Map<Integer, Dialog> mManagedDialogs = new java.util.HashMap<>();
+
+    @Deprecated
+    protected Dialog onCreateDialog(int id) { return null; }
+
+    @Deprecated
+    protected Dialog onCreateDialog(int id, Bundle args) { return onCreateDialog(id); }
+
+    @Deprecated
+    protected void onPrepareDialog(int id, Dialog dialog) {
+        if (dialog != null) dialog.setOwnerActivity(this);
+    }
+
+    @Deprecated
+    protected void onPrepareDialog(int id, Dialog dialog, Bundle args) {
+        onPrepareDialog(id, dialog);
+    }
+
+    @Deprecated
+    public final void showDialog(int id) {
+        showDialog(id, null);
+    }
+
+    @Deprecated
+    public final boolean showDialog(int id, Bundle args) {
+        Dialog d = mManagedDialogs.get(id);
+        if (d == null) {
+            d = onCreateDialog(id, args);
+            if (d == null) return false;
+            mManagedDialogs.put(id, d);
+        }
+        onPrepareDialog(id, d, args);
+        d.show();
+        return true;
+    }
+
+    @Deprecated
+    public final void dismissDialog(int id) {
+        Dialog d = mManagedDialogs.get(id);
+        if (d != null) d.dismiss();
+    }
+
+    @Deprecated
+    public final void removeDialog(int id) {
+        Dialog d = mManagedDialogs.remove(id);
+        if (d != null) d.dismiss();
+    }
+
     public void dispatchCharInput(char ch) {
         if (mWindow != null) mWindow.getDecorView().onCharInput(ch);
     }
