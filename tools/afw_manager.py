@@ -662,8 +662,16 @@ def run_gui() -> int:
                     tail = ""
                     if log_path and Path(log_path).is_file():
                         try:
-                            lines = Path(log_path).read_text(encoding="utf-8", errors="replace").splitlines()
-                            tail = "\n".join(lines[-15:])
+                            raw_lines = Path(log_path).read_text(encoding="utf-8", errors="replace").splitlines()
+                            filtered = []
+                            for ln in raw_lines:
+                                if ln.startswith("Linux syscalls made:"):
+                                    break
+                                if ln.startswith("UNPROVEN-DETAIL") or "[audit] UNPROVEN:" in ln:
+                                    continue
+                                if ln.strip():
+                                    filtered.append(ln)
+                            tail = "\n".join(filtered[-18:] if filtered else raw_lines[-15:])
                         except Exception:
                             pass
                     msg = f"האפליקציה {app_entry['name']} נסגרה עם שגיאה (קוד {rc})."

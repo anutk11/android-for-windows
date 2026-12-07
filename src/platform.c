@@ -13,6 +13,80 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* ---- Virtual ASCII mount table (maps pure-ASCII guest paths to real UTF-8 host paths) ----
+ * Android 14's libbase.so is compiled with UBSan implicit-conversion checks that abort
+ * inside std::basic_stringbuf<char>::overflow() when formatting non-ASCII UTF-8 paths
+ * (e.g. Hebrew/Arabic/CJK Windows usernames like C:\Users\שלום\...).
+ * Mounting host directories under pure-ASCII virtual prefixes (/__afw_rt__, /__afw_fw__,
+ * /__afw_apk__) ensures ART/libbase never sees bytes >= 0x80 while every host syscall
+ * transparently resolves back to the real UTF-8 / UTF-16 host path. */
+#define AFW_MAX_MOUNTS 16
+typedef struct {
+    char  *prefix;
+    size_t prefix_len;
+    char  *target;
+    size_t target_len;
+} afw_mount_entry;
+
+static afw_mount_entry g_mounts[AFW_MAX_MOUNTS];
+static int g_nmounts = 0;
+
+int afw_os_mount_add(const char *guest_prefix, const char *host_target) {
+    size_t plen, tlen;
+    char *p, *t;
+    if (!guest_prefix || !guest_prefix[0] || !host_target || !host_target[0]) return -1;
+    if (g_nmounts >= AFW_MAX_MOUNTS) return -1;
+    plen = strlen(guest_prefix);
+    while (plen > 1 && guest_prefix[plen - 1] == '/') plen--;
+    tlen = strlen(host_target);
+    while (tlen > 1 && (host_target[tlen - 1] == '/' || host_target[tlen - 1] == '\\')) {
+        /* Preserve Windows drive root like "C:\" or "C:/" */
+        if (tlen == 3 && host_target[1] == ':') break;
+        tlen--;
+    }
+    p = (char *)malloc(plen + 1);
+    t = (char *)malloc(tlen + 1);
+    if (!p || !t) { free(p); free(t); return -1; }
+    memcpy(p, guest_prefix, plen); p[plen] = '\0';
+    memcpy(t, host_target, tlen);  t[tlen] = '\0';
+    g_mounts[g_nmounts].prefix = p;
+    g_mounts[g_nmounts].prefix_len = plen;
+    g_mounts[g_nmounts].target = t;
+    g_mounts[g_nmounts].target_len = tlen;
+    g_nmounts++;
+    return 0;
+}
+
+static const char *afw_os_resolve_mount(const char *path, char *sbuf, size_t scap, char **heap) {
+    int i, best = -1;
+    size_t best_len = 0, rest_len, total;
+    char *dst;
+    *heap = NULL;
+    if (!path || g_nmounts == 0) return path;
+    for (i = 0; i < g_nmounts; i++) {
+        size_t plen = g_mounts[i].prefix_len;
+        if (plen > best_len &&
+            strncmp(path, g_mounts[i].prefix, plen) == 0 &&
+            (path[plen] == '\0' || path[plen] == '/')) {
+            best = i;
+            best_len = plen;
+        }
+    }
+    if (best < 0) return path;
+    rest_len = strlen(path + best_len);
+    total = g_mounts[best].target_len + rest_len + 1;
+    if (total <= scap) {
+        dst = sbuf;
+    } else {
+        dst = (char *)malloc(total);
+        if (!dst) return path;
+        *heap = dst;
+    }
+    memcpy(dst, g_mounts[best].target, g_mounts[best].target_len);
+    memcpy(dst + g_mounts[best].target_len, path + best_len, rest_len + 1);
+    return dst;
+}
+
 #if defined(_WIN32)
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
@@ -135,11 +209,14 @@ static int win_err_to_lnx(DWORD e) {
 static const wchar_t *utf8_to_wide(const char *path, wchar_t *sbuf, size_t scap, wchar_t **heap) {
     int need;
     wchar_t *w, *p;
+    char mnt_stack[1024];
+    char *mnt_heap = NULL;
     *heap = NULL;
     if (!path) return NULL;
+    path = afw_os_resolve_mount(path, mnt_stack, sizeof mnt_stack, &mnt_heap);
     char drv_stack[1024];
     char *drv_heap = NULL;
-    if (strcmp(path, "/dev/null") == 0) return L"NUL";
+    if (strcmp(path, "/dev/null") == 0) { free(mnt_heap); return L"NUL"; }
     if (strncmp(path, "/__afw_drv__/", 13) == 0 &&
         ((path[13] >= 'A' && path[13] <= 'Z') || (path[13] >= 'a' && path[13] <= 'z')) &&
         (path[14] == '/' || path[14] == '\0')) {
@@ -148,7 +225,7 @@ static const wchar_t *utf8_to_wide(const char *path, wchar_t *sbuf, size_t scap,
         char *dst = drv_stack;
         if (need_utf8 > sizeof drv_stack) {
             drv_heap = (char *)malloc(need_utf8);
-            if (!drv_heap) return NULL;
+            if (!drv_heap) { free(mnt_heap); return NULL; }
             dst = drv_heap;
         }
         dst[0] = path[13];
@@ -158,18 +235,19 @@ static const wchar_t *utf8_to_wide(const char *path, wchar_t *sbuf, size_t scap,
         path = dst;
     }
     need = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
-    if (need <= 0) { free(drv_heap); return NULL; }
+    if (need <= 0) { free(drv_heap); free(mnt_heap); return NULL; }
     if ((size_t)need <= scap) {
         w = sbuf;
     } else {
         w = (wchar_t *)malloc((size_t)need * sizeof(wchar_t));
-        if (!w) { free(drv_heap); return NULL; }
+        if (!w) { free(drv_heap); free(mnt_heap); return NULL; }
         *heap = w;
     }
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, need) <= 0) {
-        free(drv_heap); free(*heap); *heap = NULL; return NULL;
+        free(drv_heap); free(mnt_heap); free(*heap); *heap = NULL; return NULL;
     }
     free(drv_heap);
+    free(mnt_heap);
     for (p = w; *p; p++) if (*p == L'/') *p = L'\\';
     return w;
 }
@@ -496,7 +574,22 @@ int afw_os_rename(const char *oldpath, const char *newpath) {
 }
 
 int afw_os_setenv(const char *name, const char *val) {
+    int n1, n2;
+    wchar_t *wn = NULL, *wv = NULL;
     if (!name || !val) return -22;
+    n1 = MultiByteToWideChar(CP_UTF8, 0, name, -1, NULL, 0);
+    n2 = MultiByteToWideChar(CP_UTF8, 0, val, -1, NULL, 0);
+    if (n1 > 0 && n2 > 0) {
+        wn = (wchar_t *)malloc((size_t)n1 * sizeof(wchar_t));
+        wv = (wchar_t *)malloc((size_t)n2 * sizeof(wchar_t));
+        if (wn && wv) {
+            MultiByteToWideChar(CP_UTF8, 0, name, -1, wn, n1);
+            MultiByteToWideChar(CP_UTF8, 0, val, -1, wv, n2);
+            SetEnvironmentVariableW(wn, wv);
+        }
+        free(wn);
+        free(wv);
+    }
     return _putenv_s(name, val) == 0 ? 0 : -12;
 }
 
@@ -1295,6 +1388,39 @@ int afw_os_get_utf8_argv(int *argc_out, char ***argv_out) {
     return 0;
 }
 
+char **afw_os_get_utf8_environ(void) {
+    LPWCH block = GetEnvironmentStringsW();
+    const wchar_t *p;
+    size_t count = 0, i = 0;
+    char **envp;
+    if (!block) return _environ;
+    for (p = block; *p; p += wcslen(p) + 1) {
+        if (p[0] != L'=') count++;
+    }
+    envp = (char **)calloc(count + 1, sizeof(char *));
+    if (!envp) {
+        FreeEnvironmentStringsW(block);
+        return _environ;
+    }
+    for (p = block; *p && i < count; p += wcslen(p) + 1) {
+        int need;
+        char *s;
+        if (p[0] == L'=') continue;
+        need = WideCharToMultiByte(CP_UTF8, 0, p, -1, NULL, 0, NULL, NULL);
+        if (need <= 0) continue;
+        s = (char *)malloc((size_t)need);
+        if (!s) continue;
+        if (WideCharToMultiByte(CP_UTF8, 0, p, -1, s, need, NULL, NULL) > 0) {
+            envp[i++] = s;
+        } else {
+            free(s);
+        }
+    }
+    envp[i] = NULL;
+    FreeEnvironmentStringsW(block);
+    return envp;
+}
+
 int afw_os_file_exists(const char *utf8_path) {
     wchar_t wbuf[512], *wheap = NULL;
     const wchar_t *w;
@@ -1406,7 +1532,8 @@ static void fill_stat_from_posix(const struct stat *st, afw_os_stat_info *out) {
 }
 
 int afw_os_open(const char *path, int flags, uint32_t mode, afw_os_file *out) {
-    int of = 0, acc = flags & AFW_O_ACCMODE, fd;
+    int of = 0, acc = flags & AFW_O_ACCMODE, fd, err;
+    char mbuf[1024], *mheap = NULL;
     if (!path || !out) return -EFAULT;
     if (acc == AFW_O_RDONLY) of = O_RDONLY;
     else if (acc == AFW_O_WRONLY) of = O_WRONLY;
@@ -1419,8 +1546,11 @@ int afw_os_open(const char *path, int flags, uint32_t mode, afw_os_file *out) {
     if (flags & AFW_O_DIRECTORY) of |= O_DIRECTORY;
     if (flags & AFW_O_NOFOLLOW) of |= O_NOFOLLOW;
     of |= O_CLOEXEC;
+    path = afw_os_resolve_mount(path, mbuf, sizeof mbuf, &mheap);
     fd = open(path, of, (mode_t)(mode & 0777u));
-    if (fd < 0) return -errno;
+    err = fd < 0 ? errno : 0;
+    free(mheap);
+    if (fd < 0) return -err;
     *out = (afw_os_file)fd;
     return 0;
 }
@@ -1474,26 +1604,51 @@ int afw_os_fstat(afw_os_file f, afw_os_stat_info *out) {
 
 int afw_os_stat(const char *path, int nofollow, afw_os_stat_info *out) {
     struct stat st;
+    char mbuf[1024], *mheap = NULL;
+    int rc, err;
     if (!path || !out) return -EFAULT;
-    if ((nofollow ? lstat(path, &st) : stat(path, &st)) != 0) return -errno;
+    path = afw_os_resolve_mount(path, mbuf, sizeof mbuf, &mheap);
+    rc = nofollow ? lstat(path, &st) : stat(path, &st);
+    err = rc != 0 ? errno : 0;
+    free(mheap);
+    if (rc != 0) return -err;
     fill_stat_from_posix(&st, out);
     return 0;
 }
 
 int afw_os_unlink(const char *path, int rmdir_flag) {
+    char mbuf[1024], *mheap = NULL;
+    int rc, err;
     if (!path) return -EFAULT;
-    if (rmdir_flag) return rmdir(path) == 0 ? 0 : -errno;
-    return unlink(path) == 0 ? 0 : -errno;
+    path = afw_os_resolve_mount(path, mbuf, sizeof mbuf, &mheap);
+    rc = rmdir_flag ? rmdir(path) : unlink(path);
+    err = rc != 0 ? errno : 0;
+    free(mheap);
+    return rc == 0 ? 0 : -err;
 }
 
 int afw_os_mkdir(const char *path, uint32_t mode) {
+    char mbuf[1024], *mheap = NULL;
+    int rc, err;
     if (!path) return -EFAULT;
-    return mkdir(path, (mode_t)(mode & 0777u)) == 0 ? 0 : -errno;
+    path = afw_os_resolve_mount(path, mbuf, sizeof mbuf, &mheap);
+    rc = mkdir(path, (mode_t)(mode & 0777u));
+    err = rc != 0 ? errno : 0;
+    free(mheap);
+    return rc == 0 ? 0 : -err;
 }
 
 int afw_os_rename(const char *oldpath, const char *newpath) {
+    char obuf[1024], nbuf[1024], *oheap = NULL, *nheap = NULL;
+    int rc, err;
     if (!oldpath || !newpath) return -EFAULT;
-    return rename(oldpath, newpath) == 0 ? 0 : -errno;
+    oldpath = afw_os_resolve_mount(oldpath, obuf, sizeof obuf, &oheap);
+    newpath = afw_os_resolve_mount(newpath, nbuf, sizeof nbuf, &nheap);
+    rc = rename(oldpath, newpath);
+    err = rc != 0 ? errno : 0;
+    free(oheap);
+    free(nheap);
+    return rc == 0 ? 0 : -err;
 }
 
 int afw_os_setenv(const char *name, const char *val) {
@@ -1861,10 +2016,15 @@ int afw_os_build_dirents64(const char *path, char **buf_out, size_t *len_out) {
     DIR *d;
     struct dirent *e;
     char *buf = NULL;
+    char mbuf[1024], *mheap = NULL;
     size_t len = 0, cap = 0;
+    int err;
     if (!path || !buf_out || !len_out) return -EINVAL;
+    path = afw_os_resolve_mount(path, mbuf, sizeof mbuf, &mheap);
     d = opendir(path);
-    if (!d) return -errno;
+    err = !d ? errno : 0;
+    free(mheap);
+    if (!d) return -err;
     while ((e = readdir(d)) != NULL) {
         size_t nlen = strlen(e->d_name);
         size_t rec = (19 + nlen + 1 + 7) & ~(size_t)7;
@@ -1903,14 +2063,29 @@ int afw_os_get_utf8_argv(int *argc_out, char ***argv_out) {
     return 0;
 }
 
+char **afw_os_get_utf8_environ(void) {
+    extern char **environ;
+    return environ;
+}
+
 int afw_os_file_exists(const char *utf8_path) {
     struct stat st;
+    char mbuf[1024], *mheap = NULL;
+    int ok;
     if (!utf8_path || !utf8_path[0]) return 0;
-    return (stat(utf8_path, &st) == 0 && S_ISREG(st.st_mode)) ? 1 : 0;
+    utf8_path = afw_os_resolve_mount(utf8_path, mbuf, sizeof mbuf, &mheap);
+    ok = (stat(utf8_path, &st) == 0 && S_ISREG(st.st_mode)) ? 1 : 0;
+    free(mheap);
+    return ok;
 }
 
 void *afw_os_fopen_utf8(const char *utf8_path, const char *mode) {
+    char mbuf[1024], *mheap = NULL;
+    FILE *f;
     if (!utf8_path || !utf8_path[0] || !mode || !mode[0]) return NULL;
-    return (void *)fopen(utf8_path, mode);
+    utf8_path = afw_os_resolve_mount(utf8_path, mbuf, sizeof mbuf, &mheap);
+    f = fopen(utf8_path, mode);
+    free(mheap);
+    return (void *)f;
 }
 #endif

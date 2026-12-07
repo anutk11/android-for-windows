@@ -770,20 +770,11 @@ static int run_redzone_tests(const afw_lib *lib) {
     return g_failed ? 1 : 0;
 }
 
-#if !defined(_WIN32)
-extern char **environ;
-#endif
-
 /* Build the NULL-terminated envp for --exec: inherit host environment unless
  * clean_env is set, then apply --env KEY=VAL overrides (replacing matching
  * KEY= entries in place or appending). Capped at 4096 entries. */
 static char **build_exec_env(int clean_env, char **overrides, int noverrides) {
-    char **host = clean_env ? NULL :
-#if defined(_WIN32)
-                  _environ;
-#else
-                  environ;
-#endif
+    char **host = clean_env ? NULL : afw_os_get_utf8_environ();
     size_t nhost = 0, cap, n = 0, i;
     int j;
     char **out;
@@ -1073,20 +1064,52 @@ int main(int argc, char **argv) {
         printf("ART:       %s\n", art_dir);
         printf("Framework: %s\n\n", fw_jar);
 
-        penvp = build_exec_env(clean_env, env_overrides, nenv_overrides);
-        if (!penvp) return 1;
-        afw_shared_globals_set_process(NULL, penvp, launcher);
-        if (afw_load_with_deps(launcher, &lib, deps, 64, &ndeps, 0) != 0) {
-            fprintf(stderr, "error: failed to load %s\n", launcher);
-            free(penvp);
-            return 1;
+        /* Mount host directories under pure-ASCII virtual prefixes so Android 14's
+         * UBSan-instrumented libbase.so (std::basic_stringbuf<char>::overflow) never
+         * sees non-ASCII UTF-8 bytes from usernames like C:\Users\שלום\... */
+        {
+            char fw_dir[1024], apk_dir[1024];
+            static char virt_fw[1024], virt_apk[1024];
+            const char *fw_base, *apk_base, *p;
+            int apk_non_ascii = 0;
+
+            dir_of_path(fw_jar, fw_dir, sizeof fw_dir);
+            dir_of_path(apk_path, apk_dir, sizeof apk_dir);
+
+            fw_base = fw_jar;
+            for (p = fw_jar; *p; p++) if (*p == '/' || *p == '\\') fw_base = p + 1;
+            apk_base = apk_path;
+            for (p = apk_path; *p; p++) if (*p == '/' || *p == '\\') apk_base = p + 1;
+            for (p = apk_base; *p; p++) {
+                if ((unsigned char)*p >= 0x80) { apk_non_ascii = 1; break; }
+            }
+
+            afw_os_mount_add("/__afw_rt__", art_dir);
+            afw_os_mount_add("/__afw_fw__", fw_dir);
+            afw_os_mount_add("/__afw_apk__", apk_dir);
+            snprintf(virt_fw, sizeof virt_fw, "/__afw_fw__/%s", fw_base[0] ? fw_base : "afw-framework.jar");
+            if (apk_non_ascii) {
+                afw_os_mount_add("/__afw_apk__/__app__.apk", apk_path);
+                snprintf(virt_apk, sizeof virt_apk, "/__afw_apk__/__app__.apk");
+            } else {
+                snprintf(virt_apk, sizeof virt_apk, "/__afw_apk__/%s", apk_base[0] ? apk_base : "app.apk");
+            }
+
+            penvp = build_exec_env(clean_env, env_overrides, nenv_overrides);
+            if (!penvp) return 1;
+            afw_shared_globals_set_process(NULL, penvp, "/__afw_fw__/afw_apk_launcher");
+            if (afw_load_with_deps(launcher, &lib, deps, 64, &ndeps, 0) != 0) {
+                fprintf(stderr, "error: failed to load %s\n", launcher);
+                free(penvp);
+                return 1;
+            }
+            pargv[0] = "/__afw_fw__/afw_apk_launcher";
+            pargv[1] = "/__afw_rt__";
+            pargv[2] = virt_fw;
+            pargv[3] = virt_apk;
+            pargv[4] = NULL;
+            afw_exec(&lib, 4, pargv, penvp);
         }
-        pargv[0] = launcher;
-        pargv[1] = art_dir;
-        pargv[2] = fw_jar;
-        pargv[3] = (char *)apk_path;
-        pargv[4] = NULL;
-        afw_exec(&lib, 4, pargv, penvp);
         fprintf(stderr, "error: could not start APK launcher\n");
         free(penvp);
         return 1;
