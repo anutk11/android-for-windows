@@ -302,8 +302,36 @@ public class TextView extends View {
     public Drawable[] getCompoundDrawablesRelative() { return getCompoundDrawables(); }
     public void setCompoundDrawablePadding(int pad) { mCompoundDrawablePadding = pad; }
     public int getCompoundDrawablePadding() { return mCompoundDrawablePadding; }
+    public int getCompoundPaddingLeft() {
+        Drawable d = mCompoundDrawables[0];
+        return d == null ? mPadLeft : mPadLeft + mCompoundDrawablePadding + Math.max(0, d.getBounds().width() > 0 ? d.getBounds().width() : d.getIntrinsicWidth());
+    }
+    public int getCompoundPaddingTop() {
+        Drawable d = mCompoundDrawables[1];
+        return d == null ? mPadTop : mPadTop + mCompoundDrawablePadding + Math.max(0, d.getBounds().height() > 0 ? d.getBounds().height() : d.getIntrinsicHeight());
+    }
+    public int getCompoundPaddingRight() {
+        Drawable d = mCompoundDrawables[2];
+        return d == null ? mPadRight : mPadRight + mCompoundDrawablePadding + Math.max(0, d.getBounds().width() > 0 ? d.getBounds().width() : d.getIntrinsicWidth());
+    }
+    public int getCompoundPaddingBottom() {
+        Drawable d = mCompoundDrawables[3];
+        return d == null ? mPadBottom : mPadBottom + mCompoundDrawablePadding + Math.max(0, d.getBounds().height() > 0 ? d.getBounds().height() : d.getIntrinsicHeight());
+    }
+    public int getCompoundPaddingStart() { return getCompoundPaddingLeft(); }
+    public int getCompoundPaddingEnd() { return getCompoundPaddingRight(); }
+    public int getExtendedPaddingTop() { return getCompoundPaddingTop(); }
+    public int getExtendedPaddingBottom() { return getCompoundPaddingBottom(); }
+    public int getTotalPaddingLeft() { return getCompoundPaddingLeft(); }
+    public int getTotalPaddingTop() { return getExtendedPaddingTop(); }
+    public int getTotalPaddingRight() { return getCompoundPaddingRight(); }
+    public int getTotalPaddingBottom() { return getExtendedPaddingBottom(); }
+    public int getTotalPaddingStart() { return getCompoundPaddingStart(); }
+    public int getTotalPaddingEnd() { return getCompoundPaddingEnd(); }
     public void setCompoundDrawableTintList(ColorStateList tint) {}
+    public ColorStateList getCompoundDrawableTintList() { return null; }
     public void setCompoundDrawableTintMode(android.graphics.PorterDuff.Mode tintMode) {}
+    public android.graphics.PorterDuff.Mode getCompoundDrawableTintMode() { return null; }
 
     public void addTextChangedListener(TextWatcher watcher) {
         if (watcher == null) return;
