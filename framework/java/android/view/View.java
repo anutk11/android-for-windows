@@ -738,6 +738,10 @@ public class View implements Drawable.Callback {
     public int getLayerType() { return mLayerType; }
     public final void saveAttributeDataForStyleable(Context context, int[] styleable, AttributeSet attrs,
             android.content.res.TypedArray t, int defStyleAttr, int defStyleRes) {}
+    public java.util.Map<Integer, Integer> getAttributeSourceResourceMap() { return java.util.Collections.emptyMap(); }
+    public int[] getAttributeResolutionStack(int attribute) { return new int[0]; }
+    public int getExplicitStyle() { return 0; }
+    public int getSourceLayoutResId() { return 0; }
 
     public int getMinimumWidth() { return mMinWidth; }
     public int getMinimumHeight() { return mMinHeight; }
