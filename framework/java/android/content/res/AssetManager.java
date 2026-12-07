@@ -65,4 +65,26 @@ public class AssetManager {
         }
         return out.toArray(new String[0]);
     }
+
+    public InputStream open(String fileName, int accessMode) throws IOException {
+        return open(fileName);
+    }
+
+    public AssetFileDescriptor openFd(String fileName) throws IOException {
+        throw new FileNotFoundException(String.valueOf(fileName));
+    }
+
+    public AssetFileDescriptor openNonAssetFd(String fileName) throws IOException {
+        throw new FileNotFoundException(String.valueOf(fileName));
+    }
+
+    public AssetFileDescriptor openNonAssetFd(int cookie, String fileName) throws IOException {
+        throw new FileNotFoundException(String.valueOf(fileName));
+    }
+
+    public String[] getLocales() {
+        return new String[] { "en-US", "he-IL" };
+    }
+
+    public void close() {}
 }

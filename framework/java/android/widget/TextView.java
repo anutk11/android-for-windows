@@ -64,7 +64,25 @@ public class TextView extends View {
 
     public TextView(Context ctx) {
         super(ctx);
-        mPaint.setColor(Color.WHITE);
+        int defaultColor = Color.WHITE;
+        if (ctx != null && ctx.getTheme() != null) {
+            android.util.TypedValue tv = new android.util.TypedValue();
+            if (ctx.getTheme().resolveAttribute(0x01010036 /* textColorPrimary */, tv, true)
+                    && tv.type >= android.util.TypedValue.TYPE_FIRST_COLOR_INT
+                    && tv.type <= android.util.TypedValue.TYPE_LAST_COLOR_INT) {
+                defaultColor = tv.data | 0xFF000000;
+            } else if ((ctx.getTheme().resolveAttribute(0x01010054 /* windowBackground */, tv, true)
+                    || ctx.getTheme().resolveAttribute(0x01010031 /* colorBackground */, tv, true))
+                    && tv.type >= android.util.TypedValue.TYPE_FIRST_COLOR_INT
+                    && tv.type <= android.util.TypedValue.TYPE_LAST_COLOR_INT) {
+                int r = (tv.data >> 16) & 0xFF;
+                int g = (tv.data >> 8) & 0xFF;
+                int b = tv.data & 0xFF;
+                if (r + g + b > 384) defaultColor = 0xFF212121;
+            }
+        }
+        mTextColor = ColorStateList.valueOf(defaultColor);
+        mPaint.setColor(defaultColor);
         mPaint.setTextSize(16f);
     }
     public TextView(Context ctx, AttributeSet attrs) { this(ctx); }
