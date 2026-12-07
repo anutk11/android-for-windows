@@ -130,28 +130,64 @@ static void e_store_m32(x64_buf *b, int32_t disp, int reg) {
     e32(b, (uint32_t)disp);
 }
 
+/* Hot guest-register cache mapping:
+ * X0 -> rbx(3), X1 -> r12(12), X2 -> r13(13), X3 -> r14(14), SP -> r15(15).
+ * Loaded once in block prologue and flushed once in block epilogue. */
+static int cached_host_reg(int greg, int is_sp) {
+    if (greg == 0) return 3;   /* rbx */
+    if (greg == 1) return 12;  /* r12 */
+    if (greg == 2) return 13;  /* r13 */
+    if (greg == 3) return 14;  /* r14 */
+    if (greg == 31 && is_sp) return 15; /* r15 */
+    return -1;
+}
+
+static void e_mov_r_r(x64_buf *b, int dst, int src, int sf) {
+    uint8_t rex = (sf ? 0x48 : 0x40) | (src >= 8 ? 4 : 0) | (dst >= 8 ? 1 : 0);
+    if (rex != 0x40) e8(b, rex);
+    e8(b, 0x89); /* mov r/m, r */
+    e8(b, (uint8_t)(0xC0 | ((src & 7) << 3) | (dst & 7)));
+}
+
 /* Load guest register (31 = XZR or SP) into host scratch register `hreg`. */
 static void e_load_guest(x64_buf *b, int hreg, int greg, int sf, int is_sp) {
+    int creg;
     if (greg == 31 && !is_sp) {
         e_mov_r64_imm64(b, hreg, 0);
         return;
     }
-    int32_t off = (greg == 31) ? OFF_SP : OFF_X(greg);
-    if (sf) e_load_m64(b, hreg, off);
-    else    e_load_m32(b, hreg, off);
+    creg = cached_host_reg(greg, is_sp);
+    if (creg >= 0) {
+        e_mov_r_r(b, hreg, creg, sf);
+        return;
+    }
+    {
+        int32_t off = (greg == 31) ? OFF_SP : OFF_X(greg);
+        if (sf) e_load_m64(b, hreg, off);
+        else    e_load_m32(b, hreg, off);
+    }
 }
 
 /* Store host register `hreg` into guest register (31 = discard or SP). */
 static void e_store_guest(x64_buf *b, int greg, int hreg, int sf, int is_sp) {
+    int creg;
     if (greg == 31 && !is_sp) return;
-    int32_t off = (greg == 31) ? OFF_SP : OFF_X(greg);
-    if (!sf) {
-        /* Zero-extend 32-bit result to 64-bit guest register: mov hreg32, hreg32 */
-        if (hreg >= 8) e8(b, 0x45);
-        e8(b, 0x89);
-        e8(b, (uint8_t)(0xC0 | ((hreg & 7) << 3) | (hreg & 7)));
+    creg = cached_host_reg(greg, is_sp);
+    if (creg >= 0) {
+        /* 32-bit mov automatically zero-extends into 64-bit destination register on x86_64 */
+        e_mov_r_r(b, creg, hreg, sf);
+        return;
     }
-    e_store_m64(b, off, hreg);
+    {
+        int32_t off = (greg == 31) ? OFF_SP : OFF_X(greg);
+        if (!sf) {
+            /* Zero-extend 32-bit result to 64-bit guest register: mov hreg32, hreg32 */
+            if (hreg >= 8) e8(b, 0x45);
+            e8(b, 0x89);
+            e8(b, (uint8_t)(0xC0 | ((hreg & 7) << 3) | (hreg & 7)));
+        }
+        e_store_m64(b, off, hreg);
+    }
 }
 
 /* Emit shift on host register `reg` (only rax/rcx/rdx/r8/r9) by constant `amt`. */
@@ -244,21 +280,34 @@ static void e_eval_cond(x64_buf *b, int cond) {
     }
 }
 
-/* Epilogue: store constant next_pc into cpu->pc, return r10d in eax, pop rbp, ret. */
+/* Flush cached hot registers (X0..X3, SP) back to afw_arm64_cpu and restore callee-saved regs. */
+static void e_epilogue_flush_and_ret(x64_buf *b) {
+    e_store_m64(b, OFF_X(0), 3);  /* rbx -> X0 */
+    e_store_m64(b, OFF_X(1), 12); /* r12 -> X1 */
+    e_store_m64(b, OFF_X(2), 13); /* r13 -> X2 */
+    e_store_m64(b, OFF_X(3), 14); /* r14 -> X3 */
+    e_store_m64(b, OFF_SP,   15); /* r15 -> SP */
+    e8(b, 0x44); e8(b, 0x89); e8(b, 0xD0); /* mov eax, r10d */
+    e8(b, 0x41); e8(b, 0x5F); /* pop r15 */
+    e8(b, 0x41); e8(b, 0x5E); /* pop r14 */
+    e8(b, 0x41); e8(b, 0x5D); /* pop r13 */
+    e8(b, 0x41); e8(b, 0x5C); /* pop r12 */
+    e8(b, 0x5B);              /* pop rbx */
+    e8(b, 0x5D);              /* pop rbp */
+    e8(b, 0xC3);              /* ret */
+}
+
+/* Epilogue: store constant next_pc into cpu->pc, flush cached regs, return r10d. */
 static void e_exit_const(x64_buf *b, uint64_t next_pc) {
     e_mov_r64_imm64(b, 0, next_pc);
     e_store_m64(b, OFF_PC, 0);
-    e8(b, 0x44); e8(b, 0x89); e8(b, 0xD0); /* mov eax, r10d */
-    e8(b, 0x5D);                           /* pop rbp */
-    e8(b, 0xC3);                           /* ret */
+    e_epilogue_flush_and_ret(b);
 }
 
-/* Epilogue: store rax (dynamic next_pc) into cpu->pc, return r10d in eax. */
+/* Epilogue: store rax (dynamic next_pc) into cpu->pc, flush cached regs, return r10d. */
 static void e_exit_rax(x64_buf *b) {
     e_store_m64(b, OFF_PC, 0);
-    e8(b, 0x44); e8(b, 0x89); e8(b, 0xD0); /* mov eax, r10d */
-    e8(b, 0x5D);                           /* pop rbp */
-    e8(b, 0xC3);                           /* ret */
+    e_epilogue_flush_and_ret(b);
 }
 
 /* Emit bounded back-edge jump to host offset `target_off` when guest branch loops inside block. */
@@ -429,7 +478,7 @@ static int translate_insn(x64_buf *b, uint64_t pc, uint32_t insn,
         EMIT_INC_STEP();
         if (rd != 31) {
             e_mov_r64_imm64(b, 0, val);
-            e_store_m64(b, OFF_X(rd), 0);
+            e_store_guest(b, rd, 0, 1, 0);
         }
         return TR_OK;
     }
@@ -462,11 +511,11 @@ static int translate_insn(x64_buf *b, uint64_t pc, uint32_t insn,
             if (rd != 31) {
                 if (opc == 2) {
                     e_mov_r64_imm64(b, 0, sf ? shifted : (shifted & 0xFFFFFFFFULL));
-                    e_store_m64(b, OFF_X(rd), 0);
+                    e_store_guest(b, rd, 0, 1, 0);
                 } else if (opc == 0) {
                     uint64_t v = ~shifted;
                     e_mov_r64_imm64(b, 0, sf ? v : (v & 0xFFFFFFFFULL));
-                    e_store_m64(b, OFF_X(rd), 0);
+                    e_store_guest(b, rd, 0, 1, 0);
                 } else {
                     uint64_t clr = ~(0xFFFFULL << (hw * 16));
                     e_load_guest(b, 0, rd, sf, 0);
@@ -993,6 +1042,20 @@ static int translate_insn(x64_buf *b, uint64_t pc, uint32_t insn,
             matched = 1;
             pfx = is_d ? 0x66 : 0x00;
             op2 = (opc == 26) ? (is_sub ? 0x5C : 0x58) : (opc == 27) ? 0x59 : 0x5E;
+        } else if (opc == 25 && !U && (size == 0 || size == 1 || size == 2 || size == 3)) {
+            /* 128-bit NEON FMLA (size>>1==0) / FMLS (size>>1==1) .4S (size&1==0) / .2D (size&1==1) */
+            int is_d = (size & 1), is_sub = (size >> 1) & 1;
+            EMIT_INC_STEP();
+            /* xmm0 = V[rn], xmm1 = V[rm], xmm2 = V[rd] */
+            e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x6F); e8(b, 0x85); e32(b, (uint32_t)OFF_VREG(rn));
+            e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x6F); e8(b, 0x8D); e32(b, (uint32_t)OFF_VREG(rm));
+            e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x6F); e8(b, 0x95); e32(b, (uint32_t)OFF_VREG(rd));
+            if (is_d) e8(b, 0x66);
+            e8(b, 0x0F); e8(b, 0x59); e8(b, 0xC1); /* mulps/mulpd xmm0, xmm1 */
+            if (is_d) e8(b, 0x66);
+            e8(b, 0x0F); e8(b, is_sub ? 0x5C : 0x58); e8(b, 0xD0); /* sub/add xmm2, xmm0 */
+            e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x7F); e8(b, 0x95); e32(b, (uint32_t)OFF_VREG(rd));
+            return TR_OK;
         }
         if (matched) {
             EMIT_INC_STEP();
@@ -1003,6 +1066,71 @@ static int translate_insn(x64_buf *b, uint64_t pc, uint32_t insn,
             e8(b, 0x0F); e8(b, op2); e8(b, 0xC1); /* sse_op xmm0, xmm1 */
             /* movdqu [rbp + OFF_VREG(rd)], xmm0 */
             e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x7F); e8(b, 0x85); e32(b, (uint32_t)OFF_VREG(rd));
+            return TR_OK;
+        }
+    }
+
+    /* 21b. Logical Immediate (AND / ORR / EOR / ANDS #imm — bitmask decoded at JIT compile time!) */
+    if ((insn & 0x1F800000u) == 0x12000000u) {
+        int sf = (int)(insn >> 31), opc = (int)((insn >> 29) & 3u);
+        int N = (int)((insn >> 22) & 1u), immr = (int)((insn >> 16) & 0x3Fu), imms = (int)((insn >> 10) & 0x3Fu);
+        int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+        if (sf || !N) {
+            int len = 0;
+            uint32_t pat = ((uint32_t)N << 6) | ((uint32_t)(~imms) & 0x3Fu);
+            int bit;
+            for (bit = 6; bit >= 1; bit--) { if ((pat >> bit) & 1u) { len = bit; break; } }
+            if (len >= 1) {
+                uint32_t esize = 1u << len;
+                uint32_t levels = esize - 1u;
+                uint32_t S = (uint32_t)imms & levels;
+                uint32_t R = (uint32_t)immr & levels;
+                if (S != levels) {
+                    uint64_t welem = (esize == 64u)
+                        ? ((S + 1u == 64u) ? ~0ULL : ((1ULL << (S + 1u)) - 1ULL))
+                        : ((1ULL << (S + 1u)) - 1ULL);
+                    uint64_t ror_e = (R == 0u) ? welem
+                        : ((welem >> R) | (welem << (esize - R)));
+                    if (esize < 64u) ror_e &= (1ULL << esize) - 1ULL;
+                    uint64_t imm = 0;
+                    uint32_t pos;
+                    for (pos = 0; pos < (sf ? 64u : 32u); pos += esize) imm |= ror_e << pos;
+                    if (!sf) imm &= 0xFFFFFFFFULL;
+                    EMIT_INC_STEP();
+                    e_load_guest(b, 0, rn, sf, 0);
+                    e_mov_r64_imm64(b, 1, imm);
+                    if (sf) e8(b, 0x48);
+                    e8(b, (opc == 0 || opc == 3) ? 0x21 : (opc == 1) ? 0x09 : 0x31); /* and/or/xor rax, rcx */
+                    e8(b, 0xC8);
+                    if (opc == 3) e_capture_logic_flags(b);
+                    e_store_guest(b, rd, 0, sf, opc != 3);
+                    return TR_OK;
+                }
+            }
+        }
+    }
+
+    /* 21c. ADD / ADDS / SUB / SUBS (extended register: UXTB/UXTH/UXTW/UXTX/SXTB/SXTH/SXTW/SXTX) */
+    if ((insn & 0x1FE00000u) == 0x0B200000u) {
+        int sf = (int)(insn >> 31), sub = (int)((insn >> 30) & 1u), setf = (int)((insn >> 29) & 1u);
+        int rm = (int)((insn >> 16) & 31u), opt = (int)((insn >> 13) & 7u), imm3 = (int)((insn >> 10) & 7u);
+        int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+        if (imm3 <= 4) {
+            EMIT_INC_STEP();
+            e_load_guest(b, 0, rn, sf, 1); /* SP allowed for Rn */
+            e_load_guest(b, 1, rm, (opt & 3) == 3, 0);
+            if (opt == 0)      { e8(b, 0x0F); e8(b, 0xB6); e8(b, 0xC9); }              /* movzx ecx, cl (UXTB) */
+            else if (opt == 1) { e8(b, 0x0F); e8(b, 0xB7); e8(b, 0xC9); }              /* movzx ecx, cx (UXTH) */
+            else if (opt == 2) { e8(b, 0x89); e8(b, 0xC9); }                           /* mov ecx, ecx  (UXTW) */
+            else if (opt == 4) { e8(b, 0x48); e8(b, 0x0F); e8(b, 0xBE); e8(b, 0xC9); } /* movsx rcx, cl (SXTB) */
+            else if (opt == 5) { e8(b, 0x48); e8(b, 0x0F); e8(b, 0xBF); e8(b, 0xC9); } /* movsx rcx, cx (SXTH) */
+            else if (opt == 6) { e8(b, 0x48); e8(b, 0x63); e8(b, 0xC9); }              /* movsxd rcx, ecx (SXTW) */
+            if (imm3 > 0) e_shift_imm(b, 1, 0, imm3, sf);
+            if (sf) e8(b, 0x48);
+            e8(b, sub ? 0x29 : 0x01); /* sub/add rax, rcx */
+            e8(b, 0xC8);
+            if (setf) e_capture_addsub_flags(b, sub);
+            e_store_guest(b, rd, 0, sf, !setf);
             return TR_OK;
         }
     }
@@ -1089,17 +1217,27 @@ static int compile_block_locked(uint64_t guest_pc, uint32_t bucket) {
         total_cap = (start_off < JIT_SLAB_SIZE) ? (JIT_SLAB_SIZE - start_off) : 0u;
         if (total_cap > JIT_MAX_BLOCK_BYTES) total_cap = JIT_MAX_BLOCK_BYTES;
 
-        /* Reserve 32 bytes for the block-exit epilogue so rollback can always close cleanly. */
+        /* Reserve 128 bytes for the block-exit epilogue so rollback can always close cleanly. */
         buf.base = g_slab + start_off;
         buf.pos  = 0;
-        buf.cap  = (total_cap > 32u) ? (total_cap - 32u) : 0u;
-        buf.oom  = (total_cap <= 32u) ? 1 : 0;
+        buf.cap  = (total_cap > 128u) ? (total_cap - 128u) : 0u;
+        buf.oom  = (total_cap <= 128u) ? 1 : 0;
 
-        /* Prologue: push rbp; mov rbp, rdi; xor r10d, r10d; mov r11d, JIT_LOOP_BUDGET */
-        e8(&buf, 0x55);
-        e8(&buf, 0x48); e8(&buf, 0x89); e8(&buf, 0xFD);
-        e8(&buf, 0x45); e8(&buf, 0x31); e8(&buf, 0xD2);
-        e8(&buf, 0x41); e8(&buf, 0xBB); e32(&buf, JIT_LOOP_BUDGET);
+        /* Prologue: save callee-saved regs, set rbp = cpu, load X0..X3 & SP into rbx/r12..r15 */
+        e8(&buf, 0x55);                           /* push rbp */
+        e8(&buf, 0x53);                           /* push rbx */
+        e8(&buf, 0x41); e8(&buf, 0x54);           /* push r12 */
+        e8(&buf, 0x41); e8(&buf, 0x55);           /* push r13 */
+        e8(&buf, 0x41); e8(&buf, 0x56);           /* push r14 */
+        e8(&buf, 0x41); e8(&buf, 0x57);           /* push r15 */
+        e8(&buf, 0x48); e8(&buf, 0x89); e8(&buf, 0xFD); /* mov rbp, rdi */
+        e_load_m64(&buf, 3,  OFF_X(0));           /* rbx = X0 */
+        e_load_m64(&buf, 12, OFF_X(1));           /* r12 = X1 */
+        e_load_m64(&buf, 13, OFF_X(2));           /* r13 = X2 */
+        e_load_m64(&buf, 14, OFF_X(3));           /* r14 = X3 */
+        e_load_m64(&buf, 15, OFF_SP);             /* r15 = SP */
+        e8(&buf, 0x45); e8(&buf, 0x31); e8(&buf, 0xD2); /* xor r10d, r10d */
+        e8(&buf, 0x41); e8(&buf, 0xBB); e32(&buf, JIT_LOOP_BUDGET); /* mov r11d, budget */
 
         for (k = 0; k < JIT_MAX_BLOCK_INSN && !buf.oom; k++) {
             uint64_t cur_pc = guest_pc + (uint64_t)k * 4ULL;

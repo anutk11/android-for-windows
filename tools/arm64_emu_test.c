@@ -426,6 +426,55 @@ int main(void) {
               (i1 == i0) && (j1 - j0 >= 30000ULL));
     }
 
+    /* Test 25: Logical Immediate (AND/ORR/EOR #imm) + Extended-Reg ADD (SXTW #2) — 0 interp fallbacks */
+    {
+        static const uint32_t code[] = {
+            0x92401C00u, /* and  x0, x0, #0xFF */
+            0xB2780C00u, /* orr  x0, x0, #0xF00 */
+            0xD2400000u, /* eor  x0, x0, #1 */
+            0x8B21C800u, /* add  x0, x0, w1, sxtw #2  (x0 + (-5)*4) */
+            0xD65F03C0u, /* ret */
+        };
+        uint64_t args[8] = { 0x123456ABULL, (uint64_t)(uint32_t)-5, 0, 0, 0, 0, 0, 0 };
+        uint64_t expected = (uint64_t)(((0xABu | 0xF00u) ^ 1u) - 20u);
+        uint64_t b0 = 0, j0 = 0, i0 = 0, b1 = 0, j1 = 0, i1 = 0, r = 0;
+        uint32_t u = 0, cap = 0;
+        run_both_modes("ARM64 Logical Imm + Extended ADD (SXTW #2) JIT == Interp", code, args, NULL, expected, 0, 0.0);
+        afw_arm64_set_jit(1);
+        afw_arm64_get_stats(&b0, &j0, &i0, &u, &cap);
+        afw_arm64_exec((uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL);
+        afw_arm64_get_stats(&b1, &j1, &i1, &u, &cap);
+        check("ARM64 Logical Imm + Extended ADD ran 100% natively in JIT (0 interp fallbacks)", i1 == i0 && r == expected);
+    }
+
+    /* Test 26: 128-bit NEON FMLA.4S (acc += a * b) via native SSE2 with 0 interp fallbacks */
+    {
+        static const uint32_t code[] = {
+            0x3DC00000u, /* ldr  q0, [x0] (acc) */
+            0x3DC00021u, /* ldr  q1, [x1] (a) */
+            0x3DC00042u, /* ldr  q2, [x2] (b) */
+            0x4E22CC20u, /* fmla v0.4s, v1.4s, v2.4s (Q=1,U=0,sz=0,rm=2,opc=25,rn=1,rd=0) */
+            0x3D800060u, /* str  q0, [x3] */
+            0xD2800000u, /* mov  x0, #0 */
+            0xD65F03C0u, /* ret */
+        };
+        float acc[4] = { 10.0f, 20.0f, 30.0f, 40.0f };
+        float a[4]   = { 2.0f, 3.0f, 4.0f, 5.0f };
+        float b[4]   = { 5.0f, 6.0f, 7.0f, 8.0f };
+        float out[4] = { 0, 0, 0, 0 };
+        uint64_t args[8] = { (uint64_t)(uintptr_t)acc, (uint64_t)(uintptr_t)a, (uint64_t)(uintptr_t)b, (uint64_t)(uintptr_t)out, 0,0,0,0 };
+        uint64_t b0 = 0, j0 = 0, i0 = 0, b1 = 0, j1 = 0, i1 = 0, r = 1;
+        uint32_t u = 0, cap = 0;
+        afw_arm64_set_jit(1);
+        afw_arm64_get_stats(&b0, &j0, &i0, &u, &cap);
+        check("ARM64 NEON FMLA.4S executes cleanly",
+              afw_arm64_exec((uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL) == 0);
+        afw_arm64_get_stats(&b1, &j1, &i1, &u, &cap);
+        check("ARM64 NEON FMLA.4S == {20,38,58,80} with 0 interp fallbacks",
+              fabsf(out[0] - 20.0f) < 1e-4f && fabsf(out[1] - 38.0f) < 1e-4f &&
+              fabsf(out[2] - 58.0f) < 1e-4f && fabsf(out[3] - 80.0f) < 1e-4f && (i1 == i0));
+    }
+
     /* Test 19: Verify JIT telemetry and low-RAM footprint (< 2 MB fixed cache) */
     {
         uint64_t blocks = 0, jit_insns = 0, interp_insns = 0;

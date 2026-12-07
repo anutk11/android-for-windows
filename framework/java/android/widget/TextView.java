@@ -32,7 +32,7 @@ public class TextView extends View {
     protected CharSequence mText = "";
     protected CharSequence mHint;
     protected final android.text.TextPaint mPaint = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
-    protected int mGravity = Gravity.LEFT | Gravity.CENTER_VERTICAL;
+    protected int mGravity = Gravity.START | Gravity.CENTER_VERTICAL;
     private ColorStateList mTextColor = ColorStateList.valueOf(Color.WHITE);
     private ColorStateList mHintTextColor = ColorStateList.valueOf(0xFF9E9E9E);
     private ColorStateList mLinkTextColor = ColorStateList.valueOf(0xFF448AFF);
@@ -477,16 +477,33 @@ public class TextView extends View {
         if ((mGravity & Gravity.CENTER_VERTICAL) == Gravity.CENTER_VERTICAL) {
             startY = mPadTop + (availH - totalH) * 0.5f + mPaint.getTextSize() * 0.85f;
         }
+        boolean viewRtl = isLayoutRtl();
+        int relH = mGravity & Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK;
+        int absH = mGravity & Gravity.HORIZONTAL_GRAVITY_MASK;
+        if (relH == Gravity.START) absH = viewRtl ? Gravity.RIGHT : Gravity.LEFT;
+        else if (relH == Gravity.END) absH = viewRtl ? Gravity.LEFT : Gravity.RIGHT;
+        boolean isStartOrNone = (absH == Gravity.NO_GRAVITY) || (relH == Gravity.START);
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i];
             float tw = mPaint.measureText(line);
             float x = mPadLeft;
-            if ((mGravity & Gravity.CENTER_HORIZONTAL) == Gravity.CENTER_HORIZONTAL)
+            if (absH == Gravity.CENTER_HORIZONTAL) {
                 x = mPadLeft + (availW - tw) * 0.5f;
-            else if ((mGravity & Gravity.RIGHT) == Gravity.RIGHT)
-                x = w - mPadRight - tw;
+            } else if (absH == Gravity.RIGHT || (isStartOrNone && (viewRtl || isRtlText(line)))) {
+                x = Math.max(mPadLeft, w - mPadRight - tw);
+            }
             canvas.drawText(line, x, startY + i * lineH, mPaint);
         }
         if (drawingHint) mPaint.setColor(savedColor);
+    }
+
+    private static boolean isRtlText(String s) {
+        if (s == null) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= 0x0590 && c <= 0x08FF) || (c >= 0xFB1D && c <= 0xFEFC)) return true;
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return false;
+        }
+        return false;
     }
 }

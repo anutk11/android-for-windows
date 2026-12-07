@@ -424,7 +424,13 @@ public final class AfwLauncher {
 
             Class<?> actCls = Class.forName(sManifest.mainActivity, true, sAppClassLoader);
             Activity mainAct = (Activity) actCls.getDeclaredConstructor().newInstance();
-            Intent launchIntent = new Intent(Intent.ACTION_MAIN);
+            String launchUri = System.getenv("AFW_LAUNCH_URI");
+            Intent launchIntent;
+            if (launchUri != null && !launchUri.trim().isEmpty()) {
+                launchIntent = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(launchUri.trim()));
+            } else {
+                launchIntent = new Intent(Intent.ACTION_MAIN);
+            }
             launchIntent.setClassName(sManifest.packageName, sManifest.mainActivity);
             mainAct.attachAfw(sApplication, launchIntent);
             sActivityStack.push(mainAct);

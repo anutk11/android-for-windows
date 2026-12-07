@@ -194,7 +194,8 @@ public class LinearLayout extends ViewGroup {
                 y += ch + bm;
             }
         } else {
-            int x = mPadLeft;
+            boolean rtl = isLayoutRtl();
+            int x = rtl ? ((r - l) - mPadRight) : mPadLeft;
             for (int i = 0; i < mChildren.size(); i++) {
                 View c = mChildren.get(i);
                 if (c.getVisibility() == GONE) continue;
@@ -212,9 +213,15 @@ public class LinearLayout extends ViewGroup {
                     y = mPadTop + (availH - ch) / 2;
                 else if ((grav & Gravity.BOTTOM) == Gravity.BOTTOM)
                     y = (b - t) - mPadBottom - bm - ch;
-                x += lm;
-                c.layout(x, y, x + cw, y + ch);
-                x += cw + rm;
+                if (rtl) {
+                    x -= rm + cw;
+                    c.layout(x, y, x + cw, y + ch);
+                    x -= lm;
+                } else {
+                    x += lm;
+                    c.layout(x, y, x + cw, y + ch);
+                    x += cw + rm;
+                }
             }
         }
     }

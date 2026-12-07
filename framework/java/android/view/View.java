@@ -755,18 +755,22 @@ public class View implements Drawable.Callback {
     public void setMinimumHeight(int h) { mMinHeight = h; }
     protected void onFinishInflate() {}
 
+    public boolean isLayoutRtl() {
+        return getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+    }
     public void setPadding(int l, int t, int r, int b) {
         mPadLeft = l; mPadTop = t; mPadRight = r; mPadBottom = b;
     }
     public void setPaddingRelative(int start, int top, int end, int bottom) {
-        setPadding(start, top, end, bottom);
+        if (isLayoutRtl()) setPadding(end, top, start, bottom);
+        else setPadding(start, top, end, bottom);
     }
     public int getPaddingLeft() { return mPadLeft; }
     public int getPaddingTop() { return mPadTop; }
     public int getPaddingRight() { return mPadRight; }
     public int getPaddingBottom() { return mPadBottom; }
-    public int getPaddingStart() { return mPadLeft; }
-    public int getPaddingEnd() { return mPadRight; }
+    public int getPaddingStart() { return isLayoutRtl() ? mPadRight : mPadLeft; }
+    public int getPaddingEnd() { return isLayoutRtl() ? mPadLeft : mPadRight; }
 
     public void setBackgroundColor(int color) { mBackground = new ColorDrawable(color); }
     public void setBackgroundResource(int resid) {
