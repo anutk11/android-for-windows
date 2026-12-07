@@ -68,6 +68,29 @@ public class LocationManager {
     public List<String> getProviders(Criteria criteria, boolean enabledOnly) { return getAllProviders(); }
     public String getBestProvider(Criteria criteria, boolean enabledOnly) { return GPS_PROVIDER; }
 
+    public android.location.provider.ProviderProperties getProviderProperties(String provider) {
+        if (!hasProvider(provider)) return null;
+        return new android.location.provider.ProviderProperties.Builder()
+            .setHasSatelliteRequirement(GPS_PROVIDER.equals(provider))
+            .setHasNetworkRequirement(NETWORK_PROVIDER.equals(provider))
+            .setHasAltitudeSupport(true)
+            .setHasSpeedSupport(true)
+            .setHasBearingSupport(true)
+            .setPowerUsage(android.location.provider.ProviderProperties.POWER_USAGE_LOW)
+            .setAccuracy(android.location.provider.ProviderProperties.ACCURACY_FINE)
+            .build();
+    }
+
+    @Deprecated
+    public LocationProvider getProvider(String name) {
+        if (!hasProvider(name)) return null;
+        return new LocationProvider(name, getProviderProperties(name));
+    }
+
+    @Deprecated public boolean addGpsStatusListener(GpsStatus.Listener listener) { return true; }
+    @Deprecated public void removeGpsStatusListener(GpsStatus.Listener listener) {}
+    @Deprecated public GpsStatus getGpsStatus(GpsStatus status) { return status; }
+
     public Location getLastKnownLocation(String provider) {
         return queryCurrentLocation(provider);
     }
