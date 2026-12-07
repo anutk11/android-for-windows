@@ -189,7 +189,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         if (mOnHierarchyChangeListener != null) mOnHierarchyChangeListener.onChildViewAdded(this, child);
     }
 
-    public void removeView(View child) {
+    private void removeViewInternal(View child) {
         if (mChildren.remove(child)) {
             if (mFocusedChild == child) mFocusedChild = null;
             child.mParent = null;
@@ -199,7 +199,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         }
     }
 
-    public void removeViewAt(int index) {
+    private void removeViewAtInternal(int index) {
         if (index >= 0 && index < mChildren.size()) {
             View c = mChildren.remove(index);
             if (mFocusedChild == c) mFocusedChild = null;
@@ -210,7 +210,37 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         }
     }
 
+    private void removeViewsInternal(int start, int count) {
+        for (int i = 0; i < count && start >= 0 && start < mChildren.size(); i++) {
+            removeViewAtInternal(start);
+        }
+    }
+
+    public void removeView(View child) {
+        removeViewInternal(child);
+    }
+
+    public void removeViewInLayout(View view) {
+        removeViewInternal(view);
+    }
+
+    public void removeViewAt(int index) {
+        removeViewAtInternal(index);
+    }
+
+    public void removeViews(int start, int count) {
+        removeViewsInternal(start, count);
+    }
+
+    public void removeViewsInLayout(int start, int count) {
+        removeViewsInternal(start, count);
+    }
+
     public void removeAllViews() {
+        removeAllViewsInLayout();
+    }
+
+    public void removeAllViewsInLayout() {
         List<View> old = new ArrayList<>(mChildren);
         mChildren.clear();
         mFocusedChild = null;
@@ -220,24 +250,6 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
             onViewRemoved(c);
             if (mOnHierarchyChangeListener != null) mOnHierarchyChangeListener.onChildViewRemoved(this, c);
         }
-    }
-
-    public void removeViewInLayout(View view) {
-        removeView(view);
-    }
-
-    public void removeViews(int start, int count) {
-        for (int i = 0; i < count && start >= 0 && start < mChildren.size(); i++) {
-            removeViewAt(start);
-        }
-    }
-
-    public void removeViewsInLayout(int start, int count) {
-        removeViews(start, count);
-    }
-
-    public void removeAllViewsInLayout() {
-        removeAllViews();
     }
 
     public void bringChildToFront(View child) {

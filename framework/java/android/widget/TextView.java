@@ -269,9 +269,16 @@ public class TextView extends View {
     }
 
     public int getHighlightColor() { return 0x6633B5E5; }
-    public int getSelectionStart() { return -1; }
-    public int getSelectionEnd() { return -1; }
-    public boolean hasSelection() { return getSelectionStart() >= 0 && getSelectionEnd() > getSelectionStart(); }
+    public int getSelectionStart() {
+        return mText != null ? android.text.Selection.getSelectionStart(mText) : -1;
+    }
+    public int getSelectionEnd() {
+        return mText != null ? android.text.Selection.getSelectionEnd(mText) : -1;
+    }
+    public boolean hasSelection() {
+        int s = getSelectionStart(), e = getSelectionEnd();
+        return s >= 0 && e >= 0 && s != e;
+    }
 
     @Override
     public int getBaseline() {
