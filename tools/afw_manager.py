@@ -114,38 +114,6 @@ STORE_CATALOG = [
         "fdroid": "net.gsantner.markor",
     },
     {
-        "id": "foss_browser",
-        "name": "FOSS Browser",
-        "pkg": "de.baumann.browser",
-        "category": "Internet",
-        "desc": "Lightweight privacy-focused Android web browser (verified PASS on AFW).",
-        "fdroid": "de.baumann.browser",
-    },
-    {
-        "id": "k9_mail",
-        "name": "K-9 Mail (Thunderbird)",
-        "pkg": "com.fsck.k9",
-        "category": "Communication",
-        "desc": "Full-featured open-source IMAP/POP3 email client (verified PASS on AFW).",
-        "fdroid": "com.fsck.k9",
-    },
-    {
-        "id": "gpstest",
-        "name": "GPSTest (Maps & Navigation)",
-        "pkg": "com.android.gpstest.osmdroid",
-        "category": "Navigation",
-        "desc": "GPS status & OpenStreetMap viewer using AFW GPS bridge (verified PASS).",
-        "fdroid": "com.android.gpstest.osmdroid",
-    },
-    {
-        "id": "newpipe",
-        "name": "NewPipe (YouTube Client)",
-        "pkg": "org.schabi.newpipe",
-        "category": "Media",
-        "desc": "Lightweight open-source YouTube streaming client (verified PASS on AFW).",
-        "fdroid": "org.schabi.newpipe",
-    },
-    {
         "id": "game_2048",
         "name": "2048 (Privacy Friendly)",
         "pkg": "org.secuso.privacyfriendly2048",
@@ -575,8 +543,10 @@ def run_self_test() -> int:
                 pass
             assert sanitize_id("../../evil") == "evil"
 
-            # 4. Verify store catalog includes Aurora Store, F-Droid, and navigation apps
-            ids = {i["id"] for i in STORE_CATALOG}
+            # 4. Verify store catalog has unique IDs and includes Aurora Store, F-Droid, and navigation apps
+            id_list = [i["id"] for i in STORE_CATALOG]
+            ids = set(id_list)
+            assert len(id_list) == len(ids), f"Duplicate IDs in STORE_CATALOG: {id_list}"
             assert "aurora_store" in ids and "fdroid" in ids and "osmand" in ids and "opencalculator" in ids
 
             # 5. Uninstall cleanly
