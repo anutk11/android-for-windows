@@ -503,7 +503,18 @@ public final class AfwLauncher {
                     int hSpec = View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY);
                     root.measure(wSpec, hSpec);
                     root.layout(0, 0, width, height);
-                    canvas.resetForFrame(0xFF121218);
+                    int bg = 0xFF121218;
+                    android.content.res.Resources.Theme th = cur.getTheme();
+                    if (th != null) {
+                        android.util.TypedValue tv = new android.util.TypedValue();
+                        if ((th.resolveAttribute(0x01010054 /* windowBackground */, tv, true)
+                                || th.resolveAttribute(0x01010031 /* colorBackground */, tv, true))
+                                && tv.type >= android.util.TypedValue.TYPE_FIRST_COLOR_INT
+                                && tv.type <= android.util.TypedValue.TYPE_LAST_COLOR_INT) {
+                            bg = tv.data | 0xFF000000;
+                        }
+                    }
+                    canvas.resetForFrame(bg);
                     root.draw(canvas);
                 }
 

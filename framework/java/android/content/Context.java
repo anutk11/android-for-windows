@@ -275,6 +275,13 @@ public abstract class Context {
 
     public void startActivity(Intent intent) {}
     public void startActivity(Intent intent, Bundle options) { startActivity(intent); }
+    public void startActivities(Intent[] intents) { startActivities(intents, null); }
+    public void startActivities(Intent[] intents, Bundle options) {
+        if (intents == null) return;
+        for (int i = 0; i < intents.length; i++) {
+            if (intents[i] != null) startActivity(intents[i], options);
+        }
+    }
     public ComponentName startService(Intent service) { return null; }
     public ComponentName startForegroundService(Intent service) { return startService(service); }
     public boolean stopService(Intent service) { return false; }

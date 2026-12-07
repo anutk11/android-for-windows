@@ -44,6 +44,12 @@ public class ContextWrapper extends Context {
     @Override public void startActivity(Intent intent, Bundle options) {
         if (mBase != null) mBase.startActivity(intent, options);
     }
+    @Override public void startActivities(Intent[] intents) {
+        if (mBase != null) mBase.startActivities(intents);
+    }
+    @Override public void startActivities(Intent[] intents, Bundle options) {
+        if (mBase != null) mBase.startActivities(intents, options);
+    }
     @Override public Context createConfigurationContext(Configuration overrideConfiguration) {
         return mBase != null ? mBase.createConfigurationContext(overrideConfiguration) : this;
     }

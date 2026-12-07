@@ -144,6 +144,19 @@ public class Activity extends ContextThemeWrapper
         AfwLauncher.startActivity(this, intent);
     }
 
+    @Override
+    public void startActivities(Intent[] intents) {
+        startActivities(intents, null);
+    }
+
+    @Override
+    public void startActivities(Intent[] intents, Bundle options) {
+        if (intents == null) return;
+        for (int i = 0; i < intents.length; i++) {
+            if (intents[i] != null) startActivity(intents[i], options);
+        }
+    }
+
     public void startActivityForResult(Intent intent, int requestCode) {
         startActivityForResult(intent, requestCode, null);
     }
