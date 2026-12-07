@@ -1001,6 +1001,14 @@ public class View implements Drawable.Callback {
     public void getDrawingRect(Rect outRect) {
         if (outRect != null) outRect.set(mScrollX, mScrollY, mScrollX + getWidth(), mScrollY + getHeight());
     }
+    public long getDrawingTime() { return android.os.SystemClock.uptimeMillis(); }
+    @Deprecated public boolean isDrawingCacheEnabled() { return false; }
+    @Deprecated public void setDrawingCacheEnabled(boolean enabled) {}
+    @Deprecated public void buildDrawingCache() {}
+    @Deprecated public void buildDrawingCache(boolean autoScale) {}
+    @Deprecated public void destroyDrawingCache() {}
+    @Deprecated public android.graphics.Bitmap getDrawingCache() { return null; }
+    @Deprecated public android.graphics.Bitmap getDrawingCache(boolean autoScale) { return null; }
     public boolean getGlobalVisibleRect(Rect r, android.graphics.Point globalOffset) {
         int[] loc = new int[2];
         getLocationOnScreen(loc);
