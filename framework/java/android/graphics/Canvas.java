@@ -106,6 +106,11 @@ public class Canvas {
         return prevCount;
     }
 
+    @Deprecated
+    public int save(int saveFlags) {
+        return save();
+    }
+
     public int saveLayer(RectF bounds, Paint paint) {
         int sc = save();
         if (bounds != null) clipRect(bounds);
