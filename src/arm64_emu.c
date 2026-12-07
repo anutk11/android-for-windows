@@ -244,7 +244,7 @@ SYSV int32_t afw_arm64_load(const char *path) {
             snprintf(real_path, sizeof real_path, "%c:%s", path[13], path + 14);
             open_path = real_path;
         }
-        f = fopen(open_path, "rb");
+        f = (FILE *)afw_os_fopen_utf8(open_path, "rb");
     }
     if (!f) return -3;
     fseek(f, 0, SEEK_END);

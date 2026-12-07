@@ -205,5 +205,6 @@ int      afw_os_current_stack_limits(uint64_t *lo_out, uint64_t *hi_out);
 uint32_t afw_os_current_pid(void);
 int      afw_os_get_utf8_argv(int *argc_out, char ***argv_out);
 int      afw_os_file_exists(const char *utf8_path);
+void    *afw_os_fopen_utf8(const char *utf8_path, const char *mode);
 
 #endif

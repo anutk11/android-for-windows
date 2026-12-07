@@ -123,7 +123,7 @@ static const char *translate_drv_path(const char *path, char *buf, size_t bufsz)
 
 static unsigned char *read_file(const char *path, size_t *out_size) {
     char pbuf[1200];
-    FILE *f = fopen(translate_drv_path(path, pbuf, sizeof pbuf), "rb");
+    FILE *f = (FILE *)afw_os_fopen_utf8(translate_drv_path(path, pbuf, sizeof pbuf), "rb");
     unsigned char *buf;
     long n;
     if (!f) return NULL;
@@ -1443,9 +1443,7 @@ int afw_find_lib(const char *name, char *out, size_t outsz) {
     if (strchr(name, '/') || strchr(name, '\\')) {
         char pbuf[1200];
         const char *real = translate_drv_path(name, pbuf, sizeof pbuf);
-        FILE *t = fopen(real, "rb");
-        if (!t) return 0;
-        fclose(t);
+        if (!afw_os_file_exists(real)) return 0;
         snprintf(out, outsz, "%s", real);
         return 1;
     }
@@ -1481,7 +1479,6 @@ static int already_loaded(const char *name) {
 static int find_lib(const char *name, const char *dir, char *out, size_t outsz) {
     const char *env = getenv("AFW_LIB_PATH");
     char d[1024];
-    FILE *t;
     while (env && *env) {
         size_t l = 0;
         while (env[l]) {
@@ -1493,12 +1490,12 @@ static int find_lib(const char *name, const char *dir, char *out, size_t outsz) 
         if (l && l < sizeof d) {
             memcpy(d, env, l); d[l] = 0;
             snprintf(out, outsz, "%s/%s", d, name);
-            if ((t = fopen(out, "rb")) != NULL) { fclose(t); return 1; }
+            if (afw_os_file_exists(out)) return 1;
         }
         env += l + (env[l] ? 1 : 0);
     }
     snprintf(out, outsz, "%s/%s", dir, name);
-    if ((t = fopen(out, "rb")) != NULL) { fclose(t); return 1; }
+    if (afw_os_file_exists(out)) return 1;
     return 0;
 }
 

@@ -1307,6 +1307,22 @@ int afw_os_file_exists(const char *utf8_path) {
     return (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) ? 1 : 0;
 }
 
+void *afw_os_fopen_utf8(const char *utf8_path, const char *mode) {
+    wchar_t wbuf[512], *wheap = NULL;
+    wchar_t wmode[16];
+    const wchar_t *w;
+    FILE *f;
+    size_t i;
+    if (!utf8_path || !utf8_path[0] || !mode || !mode[0]) return NULL;
+    w = utf8_to_wide(utf8_path, wbuf, sizeof wbuf / sizeof wbuf[0], &wheap);
+    if (!w) return NULL;
+    for (i = 0; i < 15 && mode[i]; i++) wmode[i] = (wchar_t)(unsigned char)mode[i];
+    wmode[i] = 0;
+    f = _wfopen(w, wmode);
+    free(wheap);
+    return (void *)f;
+}
+
 #else
 #include <dirent.h>
 #include <errno.h>
@@ -1891,5 +1907,10 @@ int afw_os_file_exists(const char *utf8_path) {
     struct stat st;
     if (!utf8_path || !utf8_path[0]) return 0;
     return (stat(utf8_path, &st) == 0 && S_ISREG(st.st_mode)) ? 1 : 0;
+}
+
+void *afw_os_fopen_utf8(const char *utf8_path, const char *mode) {
+    if (!utf8_path || !utf8_path[0] || !mode || !mode[0]) return NULL;
+    return (void *)fopen(utf8_path, mode);
 }
 #endif
