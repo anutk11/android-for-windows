@@ -165,8 +165,12 @@ public class Location implements Parcelable {
     public boolean hasBearing() { return mHasBearing; }
     public float getBearing() { return mBearing; }
     public void setBearing(float bearing) {
-        while (bearing < 0f) bearing += 360f;
-        while (bearing >= 360f) bearing -= 360f;
+        if (!Float.isFinite(bearing)) {
+            throw new IllegalArgumentException("bearing=" + bearing);
+        }
+        bearing %= 360f;
+        if (bearing < 0f) bearing += 360f;
+        if (bearing == 0f || bearing >= 360f) bearing = 0f;
         mBearing = bearing;
         mHasBearing = true;
     }
@@ -202,26 +206,43 @@ public class Location implements Parcelable {
     public void setMock(boolean mock) { mMock = mock; }
     public boolean isComplete() { return mProvider != null && mTime != 0L && mElapsedRealtimeNanos != 0L; }
 
+    public void dump(android.util.Printer pw, String prefix) {
+        if (pw != null) pw.println((prefix != null ? prefix : "") + toString());
+    }
+
     public static String convert(double coordinate, int outputType) {
-        if (coordinate < -180.0 || coordinate > 180.0 || Double.isNaN(coordinate)) {
+        if (coordinate < -180.0 || coordinate > 180.0 || !Double.isFinite(coordinate)) {
             throw new IllegalArgumentException("coordinate=" + coordinate);
+        }
+        if (outputType != FORMAT_DEGREES && outputType != FORMAT_MINUTES && outputType != FORMAT_SECONDS) {
+            throw new IllegalArgumentException("outputType=" + outputType);
         }
         StringBuilder sb = new StringBuilder();
         if (coordinate < 0) {
             sb.append('-');
             coordinate = -coordinate;
         }
-        if (outputType == FORMAT_MINUTES || outputType == FORMAT_SECONDS) {
-            int degrees = (int) Math.floor(coordinate);
-            sb.append(degrees).append(':');
-            coordinate = (coordinate - degrees) * 60.0;
-            if (outputType == FORMAT_SECONDS) {
-                int minutes = (int) Math.floor(coordinate);
-                sb.append(minutes).append(':');
-                coordinate = (coordinate - minutes) * 60.0;
-            }
+        if (outputType == FORMAT_DEGREES) {
+            sb.append(String.format(Locale.US, "%.5f", coordinate));
+            return sb.toString();
         }
-        sb.append(String.format(Locale.US, "%.5f", coordinate));
+        int degrees = (int) Math.floor(coordinate);
+        double rem = (coordinate - degrees) * 60.0;
+        if (outputType == FORMAT_MINUTES) {
+            double rounded = Math.round(rem * 100000.0) / 100000.0;
+            if (rounded >= 60.0) { degrees++; rounded = 0.0; }
+            sb.append(degrees).append(':').append(String.format(Locale.US, "%.5f", rounded));
+            return sb.toString();
+        }
+        int minutes = (int) Math.floor(rem);
+        double sec = (rem - minutes) * 60.0;
+        double roundedSec = Math.round(sec * 100000.0) / 100000.0;
+        if (roundedSec >= 60.0) {
+            minutes++;
+            roundedSec = 0.0;
+            if (minutes >= 60) { degrees++; minutes = 0; }
+        }
+        sb.append(degrees).append(':').append(minutes).append(':').append(String.format(Locale.US, "%.5f", roundedSec));
         return sb.toString();
     }
 
@@ -233,11 +254,29 @@ public class Location implements Parcelable {
             negative = true;
             s = s.substring(1);
         }
-        String[] parts = s.split(":");
-        double val = Double.parseDouble(parts[0]);
-        if (parts.length > 1) val += Double.parseDouble(parts[1]) / 60.0;
-        if (parts.length > 2) val += Double.parseDouble(parts[2]) / 3600.0;
-        return negative ? -val : val;
+        String[] parts = s.split(":", -1);
+        if (parts.length < 1 || parts.length > 3) {
+            throw new IllegalArgumentException("coordinate=" + coordinate);
+        }
+        try {
+            double deg = Double.parseDouble(parts[0]);
+            if (!Double.isFinite(deg) || deg < 0.0) throw new IllegalArgumentException("coordinate=" + coordinate);
+            double val = deg;
+            if (parts.length > 1) {
+                double min = Double.parseDouble(parts[1]);
+                if (!Double.isFinite(min) || min < 0.0 || min >= 60.0) throw new IllegalArgumentException("coordinate=" + coordinate);
+                val += min / 60.0;
+            }
+            if (parts.length > 2) {
+                double sec = Double.parseDouble(parts[2]);
+                if (!Double.isFinite(sec) || sec < 0.0 || sec >= 60.0) throw new IllegalArgumentException("coordinate=" + coordinate);
+                val += sec / 3600.0;
+            }
+            if (val > 180.0) throw new IllegalArgumentException("coordinate=" + coordinate);
+            return negative ? -val : val;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("coordinate=" + coordinate, e);
+        }
     }
 
     public static void distanceBetween(double startLat, double startLon, double endLat, double endLon, float[] results) {

@@ -26,8 +26,16 @@ public class LayoutInflater {
 
     public LayoutInflater(Context ctx) {
         mContext = ctx;
-        if (ctx instanceof Factory2) {
-            mPrivateFactory = (Factory2) ctx;
+        Context c = ctx;
+        while (c != null) {
+            if (c instanceof Factory2) {
+                mPrivateFactory = (Factory2) c;
+                break;
+            }
+            if (!(c instanceof android.content.ContextWrapper)) break;
+            Context next = ((android.content.ContextWrapper) c).getBaseContext();
+            if (next == null || next == c) break;
+            c = next;
         }
     }
 
