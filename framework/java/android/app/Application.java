@@ -64,6 +64,8 @@ public class Application extends ContextWrapper implements android.content.Compo
         new android.media.session.MediaSessionManager();
     private final android.os.BatteryManager mBatteryManager = new android.os.BatteryManager();
     private final android.hardware.input.InputManager mInputManager = new android.hardware.input.InputManager();
+    private final android.hardware.camera2.CameraManager mCameraManager = new android.hardware.camera2.CameraManager();
+    private final android.hardware.biometrics.BiometricManager mBiometricManager = new android.hardware.biometrics.BiometricManager();
     private final WindowManager mWindowManager = new WindowManager() {
         private final Display mDisplay = new Display();
         @Override public Display getDefaultDisplay() { return mDisplay; }
@@ -301,6 +303,8 @@ public class Application extends ContextWrapper implements android.content.Compo
         if (MEDIA_SESSION_SERVICE.equals(name)) return mMediaSessionManager;
         if (BATTERY_SERVICE.equals(name)) return mBatteryManager;
         if (INPUT_SERVICE.equals(name)) return mInputManager;
+        if (CAMERA_SERVICE.equals(name)) return mCameraManager;
+        if (BIOMETRIC_SERVICE.equals(name)) return mBiometricManager;
         return null;
     }
 }

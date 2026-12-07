@@ -262,8 +262,42 @@ public class PackageManager {
     public int checkPermission(String permName, String pkgName) { return PERMISSION_GRANTED; }
     public int getComponentEnabledSetting(ComponentName componentName) { return COMPONENT_ENABLED_STATE_DEFAULT; }
     public void setComponentEnabledSetting(ComponentName componentName, int newState, int flags) {}
-    public boolean hasSystemFeature(String name) { return false; }
-    public boolean hasSystemFeature(String name, int version) { return false; }
+    public static final String FEATURE_CAMERA = "android.hardware.camera";
+    public static final String FEATURE_CAMERA_ANY = "android.hardware.camera.any";
+    public static final String FEATURE_CAMERA_AUTOFOCUS = "android.hardware.camera.autofocus";
+    public static final String FEATURE_LOCATION = "android.hardware.location";
+    public static final String FEATURE_LOCATION_GPS = "android.hardware.location.gps";
+    public static final String FEATURE_LOCATION_NETWORK = "android.hardware.location.network";
+    public static final String FEATURE_MICROPHONE = "android.hardware.microphone";
+    public static final String FEATURE_TOUCHSCREEN = "android.hardware.touchscreen";
+    public static final String FEATURE_SCREEN_PORTRAIT = "android.hardware.screen.portrait";
+    public static final String FEATURE_SCREEN_LANDSCAPE = "android.hardware.screen.landscape";
+    public static final String FEATURE_WEBVIEW = "android.software.webview";
+
+    public boolean hasSystemFeature(String name) {
+        if (name == null) return false;
+        return FEATURE_CAMERA.equals(name)
+            || FEATURE_CAMERA_ANY.equals(name)
+            || FEATURE_CAMERA_AUTOFOCUS.equals(name)
+            || FEATURE_LOCATION.equals(name)
+            || FEATURE_LOCATION_GPS.equals(name)
+            || FEATURE_LOCATION_NETWORK.equals(name)
+            || FEATURE_MICROPHONE.equals(name)
+            || FEATURE_TOUCHSCREEN.equals(name)
+            || FEATURE_SCREEN_PORTRAIT.equals(name)
+            || FEATURE_SCREEN_LANDSCAPE.equals(name)
+            || FEATURE_WEBVIEW.equals(name);
+    }
+
+    public boolean hasSystemFeature(String name, int version) {
+        return hasSystemFeature(name);
+    }
+
+    @Deprecated
+    public String getInstallerPackageName(String packageName) {
+        String env = System.getenv("AFW_INSTALLER_PKG");
+        return (env != null && !env.trim().isEmpty()) ? env.trim() : null;
+    }
 
     public static final class PackageInfoFlags {
         private final long mValue;

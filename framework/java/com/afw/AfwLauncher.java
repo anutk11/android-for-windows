@@ -334,6 +334,7 @@ public final class AfwLauncher {
             File splitsDir = new File(sDataDir, "splits");
             filesDir.mkdirs(); cacheDir.mkdirs(); prefsDir.mkdirs();
             libDir.mkdirs(); arm64Dir.mkdirs(); dexDir.mkdirs();
+            AfwKeyStoreProvider.install(sDataDir);
 
             java.util.List<String> apkList = resolveApkBundle(apkPath, splitsDir);
             if (apkList.isEmpty()) {

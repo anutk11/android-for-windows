@@ -60,6 +60,8 @@ public abstract class Context {
     public static final String AUTOFILL_SERVICE = "autofill";
     public static final String BATTERY_SERVICE = "batterymanager";
     public static final String INPUT_SERVICE = "input";
+    public static final String CAMERA_SERVICE = "camera";
+    public static final String BIOMETRIC_SERVICE = "biometric";
 
     public abstract Context getApplicationContext();
     public abstract String getPackageName();
@@ -167,6 +169,8 @@ public abstract class Context {
         if ("MediaSessionManager".equals(n)) return MEDIA_SESSION_SERVICE;
         if ("BatteryManager".equals(n)) return BATTERY_SERVICE;
         if ("InputManager".equals(n)) return INPUT_SERVICE;
+        if ("CameraManager".equals(n)) return CAMERA_SERVICE;
+        if ("BiometricManager".equals(n)) return BIOMETRIC_SERVICE;
         return null;
     }
 
