@@ -222,6 +222,24 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         }
     }
 
+    public void removeViewInLayout(View view) {
+        removeView(view);
+    }
+
+    public void removeViews(int start, int count) {
+        for (int i = 0; i < count && start >= 0 && start < mChildren.size(); i++) {
+            removeViewAt(start);
+        }
+    }
+
+    public void removeViewsInLayout(int start, int count) {
+        removeViews(start, count);
+    }
+
+    public void removeAllViewsInLayout() {
+        removeAllViews();
+    }
+
     public void bringChildToFront(View child) {
         if (mChildren.remove(child)) mChildren.add(child);
     }
