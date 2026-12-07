@@ -31,7 +31,7 @@ public class TextView extends View {
 
     protected CharSequence mText = "";
     protected CharSequence mHint;
-    protected final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    protected final android.text.TextPaint mPaint = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
     protected int mGravity = Gravity.LEFT | Gravity.CENTER_VERTICAL;
     private ColorStateList mTextColor = ColorStateList.valueOf(Color.WHITE);
     private ColorStateList mHintTextColor = ColorStateList.valueOf(0xFF9E9E9E);
@@ -216,7 +216,7 @@ public class TextView extends View {
     public void setTypeface(Typeface tf) { mPaint.setTypeface(tf); }
     public void setTypeface(Typeface tf, int style) { mPaint.setTypeface(Typeface.create(tf, style)); }
     public Typeface getTypeface() { return mPaint.getTypeface(); }
-    public Paint getPaint() { return mPaint; }
+    public android.text.TextPaint getPaint() { return mPaint; }
     public void setPaintFlags(int flags) { mPaint.setFlags(flags); }
     public int getPaintFlags() { return mPaint.getFlags(); }
 
