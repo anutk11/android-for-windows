@@ -437,6 +437,7 @@ jobs:
           path: out
       - name: Build loader and VMA tests with ASan + UBSan
         run: |
+          if [ ! -f /usr/include/sqlite3.h ]; then sudo apt-get update -qq && sudo apt-get install -y -qq libsqlite3-dev; fi
           OUTBIN=out/afw-asan EXTRA_CFLAGS="-g -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined" bash tools/build_linux.sh
           OUTBIN=out/afw-asan-test EXTRA_CFLAGS="-g -DAFW_TEST -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined" bash tools/build_linux.sh
           cc -g -O1 -DAFW_TEST -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra -pthread \
@@ -461,6 +462,8 @@ jobs:
              -o out/gles_test tools/gles_test.c src/gles_host.c -lm
           cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra -pthread \
              -o out/arm64_emu_test tools/arm64_emu_test.c src/arm64_emu.c src/arm64_jit.c src/platform.c -lm
+          cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra -pthread \
+             -o out/sqlite_test tools/sqlite_test.c src/sqlite_host.c src/platform.c -lsqlite3
       - name: "Attestation checks (PR #7 + cross-block must_hold_table): queue self-test, variants 1-15 & stale"
         run: |
           set -euo pipefail
@@ -512,6 +515,7 @@ jobs:
           out/net_test
           out/gles_test
           out/arm64_emu_test
+          out/sqlite_test
           out/afw-asan out/libhello.so
           out/afw-asan out/libsyscall_test.so
           out/afw-asan out/libredzone_test.so
@@ -604,10 +608,10 @@ jobs:
         shell: cmd
         run: |
           if not exist out\testobj mkdir out\testobj
-          clang-cl /nologo /O2 /W3 /DAFW_TEST /D_CRT_SECURE_NO_WARNINGS -Wno-unused-function -Iout\zydis-amalg ^
+          clang-cl /nologo /O2 /W3 /DAFW_TEST /D_CRT_SECURE_NO_WARNINGS -Wno-unused-function -Iout\zydis-amalg -Iout\sqlite-amalg ^
               /Fe:out\afw-loader-test.exe /Foout\testobj\ ^
               src\main.c src\elf_loader.c src\bionic_shim.c src\platform.c src\tls_patch.c src\crash.c ^
-              src\patch.c src\attest.c src\sha256.c src\syscall.c src\thread.c src\fd.c src\filemap.c src\funcs.c src\vma.c src\tls_layout.c src\tls_static.c src\loader_api.c src\callback_bridge.c src\exec.c src\win_host.c src\net.c src\gles_host.c src\arm64_emu.c src\arm64_jit.c out\Zydis.obj ^
+              src\patch.c src\attest.c src\sha256.c src\syscall.c src\thread.c src\fd.c src\filemap.c src\funcs.c src\vma.c src\tls_layout.c src\tls_static.c src\loader_api.c src\callback_bridge.c src\exec.c src\win_host.c src\net.c src\gles_host.c src\arm64_emu.c src\arm64_jit.c src\sqlite_host.c out\Zydis.obj out\sqlite3.obj ^
               /link dbghelp.lib user32.lib gdi32.lib comdlg32.lib shell32.lib winmm.lib ws2_32.lib ole32.lib windowscodecs.lib mfplat.lib mfreadwrite.lib mfuuid.lib /STACK:8388608,8388608
           if errorlevel 1 exit /b 1
           out\afw-loader-test.exe out\libhello.so --finish-fail-late=tls:out\libtls_test.so
@@ -847,6 +851,11 @@ jobs:
           if errorlevel 1 exit /b 1
           out\arm64_emu_test.exe
           if errorlevel 1 exit /b 1
+          if not exist out\sqlobj mkdir out\sqlobj
+          clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS -Iout\sqlite-amalg /Fe:out\sqlite_test.exe /Foout\sqlobj\ tools\sqlite_test.c src\sqlite_host.c src\platform.c out\sqlite3.obj /link synchronization.lib
+          if errorlevel 1 exit /b 1
+          out\sqlite_test.exe
+          if errorlevel 1 exit /b 1
           python -I tools\afw_manager.py --self-test
       - name: "G4/G5/G6 Gate: turnkey --apk sample_music_app.apk (AXML, Multi-DEX, AppCompat, x86_64+ARM64 JNI, GLES2, Winsock2 HTTP, WIC PNG, MediaFoundation, Hebrew TTF, Clipboard, Binder, LiveData, GMS, SQLite, AudioTrack, BMP) (required)"
         timeout-minutes: 3
@@ -859,6 +868,7 @@ jobs:
           type out\g4-apk-gate.txt
           echo g4_apk_gate exit code %rc%
           if not "%rc%"=="0" exit /b 1
+          findstr /c:"[afw] SQLite engine: real SQLite 3 host bridge active" out\g4-apk-gate.txt >nul || (echo missing real SQLite 3 bridge & exit /b 1)
           findstr /c:"[afw] APK package:  com.afw.sample" out\g4-apk-gate.txt >nul || (echo missing package & exit /b 1)
           findstr /c:"[afw] APK activity: com.afw.sample.PlayerActivity" out\g4-apk-gate.txt >nul || (echo missing activity & exit /b 1)
           findstr /c:"[afw] extracted x86_64 lib:" out\g4-apk-gate.txt >nul || (echo missing x86_64 lib extraction & exit /b 1)

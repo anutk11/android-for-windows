@@ -13,6 +13,7 @@
 #include "gles_host.h"
 #include "arm64_emu.h"
 #include "net.h"
+#include "sqlite_host.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -694,6 +695,13 @@ static const shim_entry g_shims[] = {
     S("__afw_arm64_exec", afw_arm64_exec),
     /* Host OS DNS resolution (Winsock2/POSIX getaddrinfo) */
     S("__afw_net_resolve_host", afw_net_resolve_host),
+    /* Host real SQLite 3 engine (sqlite3.c / libsqlite3) */
+    S("__afw_sqlite_open", afw_sqlite_open),
+    S("__afw_sqlite_close", afw_sqlite_close),
+    S("__afw_sqlite_exec", afw_sqlite_exec),
+    S("__afw_sqlite_query", afw_sqlite_query),
+    S("__afw_sqlite_errcode", afw_sqlite_errcode),
+    S("__afw_sqlite_free", afw_sqlite_free),
 };
 #undef S
 

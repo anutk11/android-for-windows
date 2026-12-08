@@ -107,6 +107,21 @@ typedef int32_t  (*fn_arm64_exec)(uint64_t, const uint64_t *, const double *,
                                   fn_arm64_jni_cb, void *, uint64_t *, double *);
 typedef int32_t  (*fn_net_resolve_host)(const char *, int32_t, int32_t,
                                         uint8_t *, int32_t *, int32_t);
+struct AfwSqlVal {
+    int32_t     type;
+    int32_t     len;
+    int64_t     i64;
+    double      f64;
+    const void *ptr;
+};
+typedef int32_t (*fn_sqlite_open)(const char *, int32_t, char *, int32_t);
+typedef int32_t (*fn_sqlite_close)(int32_t);
+typedef int32_t (*fn_sqlite_exec)(int32_t, const char *, const AfwSqlVal *, int32_t,
+                                  int64_t *, int32_t *, char *, int32_t);
+typedef int32_t (*fn_sqlite_query)(int32_t, const char *, const AfwSqlVal *, int32_t,
+                                   uint8_t **, int32_t *, char *, int32_t);
+typedef int32_t (*fn_sqlite_errcode)(int32_t);
+typedef void    (*fn_sqlite_free)(void *);
 
 static fn_window_create g_win_create = nullptr;
 static fn_present       g_present    = nullptr;
@@ -181,6 +196,12 @@ static fn_arm64_unload         g_arm64_unload = nullptr;
 static fn_arm64_sym            g_arm64_sym = nullptr;
 static fn_arm64_exec           g_arm64_exec = nullptr;
 static fn_net_resolve_host     g_net_resolve_host = nullptr;
+static fn_sqlite_open          g_sqlite_open = nullptr;
+static fn_sqlite_close         g_sqlite_close = nullptr;
+static fn_sqlite_exec          g_sqlite_exec = nullptr;
+static fn_sqlite_query         g_sqlite_query = nullptr;
+static fn_sqlite_errcode       g_sqlite_errcode = nullptr;
+static fn_sqlite_free          g_sqlite_free = nullptr;
 
 static bool resolve_host_shims() {
     g_win_create  = reinterpret_cast<fn_window_create>(dlsym(RTLD_DEFAULT, "__afw_host_window_create"));
@@ -256,6 +277,12 @@ static bool resolve_host_shims() {
     g_arm64_sym            = reinterpret_cast<fn_arm64_sym>(dlsym(RTLD_DEFAULT, "__afw_arm64_sym"));
     g_arm64_exec           = reinterpret_cast<fn_arm64_exec>(dlsym(RTLD_DEFAULT, "__afw_arm64_exec"));
     g_net_resolve_host     = reinterpret_cast<fn_net_resolve_host>(dlsym(RTLD_DEFAULT, "__afw_net_resolve_host"));
+    g_sqlite_open          = reinterpret_cast<fn_sqlite_open>(dlsym(RTLD_DEFAULT, "__afw_sqlite_open"));
+    g_sqlite_close         = reinterpret_cast<fn_sqlite_close>(dlsym(RTLD_DEFAULT, "__afw_sqlite_close"));
+    g_sqlite_exec          = reinterpret_cast<fn_sqlite_exec>(dlsym(RTLD_DEFAULT, "__afw_sqlite_exec"));
+    g_sqlite_query         = reinterpret_cast<fn_sqlite_query>(dlsym(RTLD_DEFAULT, "__afw_sqlite_query"));
+    g_sqlite_errcode       = reinterpret_cast<fn_sqlite_errcode>(dlsym(RTLD_DEFAULT, "__afw_sqlite_errcode"));
+    g_sqlite_free          = reinterpret_cast<fn_sqlite_free>(dlsym(RTLD_DEFAULT, "__afw_sqlite_free"));
 
     return g_win_create && g_present && g_poll_event && g_get_size &&
            g_audio_open && g_audio_write && g_audio_close && g_sleep_ms && g_get_stats;
@@ -936,6 +963,167 @@ static void mkdir_p(const std::string &dir) {
     if (!cur.empty()) mkdir(cur.c_str(), 0755);
 }
 
+static void sqlite_set_err_out(JNIEnv *env, jobjectArray jerr, const char *msg) {
+    if (!jerr || env->GetArrayLength(jerr) < 1) return;
+    jstring js = env->NewStringUTF(msg ? msg : "");
+    if (js) {
+        env->SetObjectArrayElement(jerr, 0, js);
+        env->DeleteLocalRef(js);
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+struct AfwSqlBindGuard {
+    JNIEnv *env;
+    jintArray jtypes;
+    jlongArray jlongs;
+    jdoubleArray jdoubles;
+    jint *types = nullptr;
+    jlong *longs = nullptr;
+    jdouble *doubles = nullptr;
+    struct PinnedBytes {
+        jbyteArray arr;
+        jbyte *ptr;
+    };
+    std::vector<PinnedBytes> pinned;
+    std::vector<AfwSqlVal> vals;
+
+    AfwSqlBindGuard(JNIEnv *e, jintArray jt, jlongArray jl, jdoubleArray jd, jobjectArray jo)
+        : env(e), jtypes(jt), jlongs(jl), jdoubles(jd) {
+        if (!jtypes) return;
+        jsize n = env->GetArrayLength(jtypes);
+        if (n <= 0) return;
+        types = env->GetIntArrayElements(jtypes, nullptr);
+        if (!types) return;
+        jsize nl = jlongs ? env->GetArrayLength(jlongs) : 0;
+        jsize nd = jdoubles ? env->GetArrayLength(jdoubles) : 0;
+        jsize no = jo ? env->GetArrayLength(jo) : 0;
+        if (jlongs && nl > 0) longs = env->GetLongArrayElements(jlongs, nullptr);
+        if (jdoubles && nd > 0) doubles = env->GetDoubleArrayElements(jdoubles, nullptr);
+        vals.resize(static_cast<size_t>(n));
+        for (jsize i = 0; i < n; i++) {
+            AfwSqlVal &v = vals[static_cast<size_t>(i)];
+            v.type = types[i];
+            v.len = 0;
+            v.i64 = 0;
+            v.f64 = 0.0;
+            v.ptr = nullptr;
+            if (v.type == 1) {
+                v.i64 = (longs && i < nl) ? static_cast<int64_t>(longs[i]) : 0;
+            } else if (v.type == 2) {
+                v.f64 = (doubles && i < nd) ? static_cast<double>(doubles[i]) : 0.0;
+            } else if (v.type == 3 || v.type == 4) {
+                jobject obj = (jo && i < no) ? env->GetObjectArrayElement(jo, i) : nullptr;
+                if (obj) {
+                    jbyteArray ba = static_cast<jbyteArray>(obj);
+                    jsize bl = env->GetArrayLength(ba);
+                    jbyte *bp = (bl > 0) ? env->GetByteArrayElements(ba, nullptr) : nullptr;
+                    v.len = static_cast<int32_t>(bl);
+                    v.ptr = bp;
+                    pinned.push_back({ ba, bp });
+                } else {
+                    v.type = 0; /* NULL */
+                }
+            } else {
+                v.type = 0;
+            }
+        }
+    }
+
+    ~AfwSqlBindGuard() {
+        for (auto &pb : pinned) {
+            if (pb.ptr) env->ReleaseByteArrayElements(pb.arr, pb.ptr, JNI_ABORT);
+            env->DeleteLocalRef(pb.arr);
+        }
+        if (doubles) env->ReleaseDoubleArrayElements(jdoubles, doubles, JNI_ABORT);
+        if (longs)   env->ReleaseLongArrayElements(jlongs, longs, JNI_ABORT);
+        if (types)   env->ReleaseIntArrayElements(jtypes, types, JNI_ABORT);
+    }
+};
+
+static jint JNICALL jni_sqlite_open(JNIEnv *env, jclass, jstring jpath, jint flags, jobjectArray jerr) {
+    if (!g_sqlite_open) {
+        sqlite_set_err_out(env, jerr, "SQLite host shim unavailable");
+        return -1;
+    }
+    const char *path = jpath ? env->GetStringUTFChars(jpath, nullptr) : ":memory:";
+    char err[512] = { 0 };
+    int32_t rc = g_sqlite_open(path ? path : ":memory:", flags, err, static_cast<int32_t>(sizeof err));
+    if (jpath && path) env->ReleaseStringUTFChars(jpath, path);
+    if (rc < 0) sqlite_set_err_out(env, jerr, err);
+    return rc;
+}
+
+static jint JNICALL jni_sqlite_close(JNIEnv *, jclass, jint handle) {
+    return g_sqlite_close ? g_sqlite_close(handle) : -1;
+}
+
+static jint JNICALL jni_sqlite_exec(JNIEnv *env, jclass, jint handle, jstring jsql,
+                                    jintArray jtypes, jlongArray jlongs, jdoubleArray jdoubles,
+                                    jobjectArray jobjs, jlongArray jstats, jobjectArray jerr) {
+    if (!g_sqlite_exec || !jsql) {
+        sqlite_set_err_out(env, jerr, "SQLite exec invalid arguments");
+        return -21;
+    }
+    const char *sql = env->GetStringUTFChars(jsql, nullptr);
+    if (!sql) return -7;
+    AfwSqlBindGuard bg(env, jtypes, jlongs, jdoubles, jobjs);
+    int64_t last_rowid = 0;
+    int32_t changes = 0;
+    char err[512] = { 0 };
+    int32_t rc = g_sqlite_exec(handle, sql,
+                               bg.vals.empty() ? nullptr : bg.vals.data(),
+                               static_cast<int32_t>(bg.vals.size()),
+                               &last_rowid, &changes,
+                               err, static_cast<int32_t>(sizeof err));
+    env->ReleaseStringUTFChars(jsql, sql);
+    if (rc == 0) {
+        if (jstats && env->GetArrayLength(jstats) >= 2) {
+            jlong out[2] = { static_cast<jlong>(last_rowid), static_cast<jlong>(changes) };
+            env->SetLongArrayRegion(jstats, 0, 2, out);
+        }
+    } else {
+        sqlite_set_err_out(env, jerr, err);
+    }
+    return rc;
+}
+
+static jbyteArray JNICALL jni_sqlite_query(JNIEnv *env, jclass, jint handle, jstring jsql,
+                                           jintArray jtypes, jlongArray jlongs, jdoubleArray jdoubles,
+                                           jobjectArray jobjs, jobjectArray jerr) {
+    if (!g_sqlite_query || !g_sqlite_free || !jsql) {
+        sqlite_set_err_out(env, jerr, "SQLite query invalid arguments");
+        return nullptr;
+    }
+    const char *sql = env->GetStringUTFChars(jsql, nullptr);
+    if (!sql) return nullptr;
+    AfwSqlBindGuard bg(env, jtypes, jlongs, jdoubles, jobjs);
+    uint8_t *blob = nullptr;
+    int32_t blen = 0;
+    char err[512] = { 0 };
+    int32_t rc = g_sqlite_query(handle, sql,
+                                bg.vals.empty() ? nullptr : bg.vals.data(),
+                                static_cast<int32_t>(bg.vals.size()),
+                                &blob, &blen,
+                                err, static_cast<int32_t>(sizeof err));
+    env->ReleaseStringUTFChars(jsql, sql);
+    if (rc != 0 || !blob) {
+        if (blob) g_sqlite_free(blob);
+        sqlite_set_err_out(env, jerr, err);
+        return nullptr;
+    }
+    jbyteArray jres = env->NewByteArray(blen);
+    if (jres && blen > 0) {
+        env->SetByteArrayRegion(jres, 0, blen, reinterpret_cast<const jbyte *>(blob));
+    }
+    g_sqlite_free(blob);
+    return jres;
+}
+
+static jint JNICALL jni_sqlite_errcode(JNIEnv *, jclass, jint handle) {
+    return g_sqlite_errcode ? g_sqlite_errcode(handle) : 21;
+}
+
 int main(int argc, char **argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
@@ -1186,6 +1374,33 @@ int main(int argc, char **argv) {
         }
     } else {
         env->ExceptionClear();
+    }
+
+    /* Register real SQLite 3 host engine bridge on com.afw.AfwSqlite */
+    if (g_sqlite_open) {
+        jclass sql_cls = env->FindClass("com/afw/AfwSqlite");
+        if (sql_cls) {
+            static const JNINativeMethod sql_methods[] = {
+                { const_cast<char *>("open"),    const_cast<char *>("(Ljava/lang/String;I[Ljava/lang/String;)I"),                                       reinterpret_cast<void *>(jni_sqlite_open) },
+                { const_cast<char *>("close"),   const_cast<char *>("(I)I"),                                                                             reinterpret_cast<void *>(jni_sqlite_close) },
+                { const_cast<char *>("exec"),    const_cast<char *>("(ILjava/lang/String;[I[J[D[Ljava/lang/Object;[J[Ljava/lang/String;)I"),             reinterpret_cast<void *>(jni_sqlite_exec) },
+                { const_cast<char *>("query"),   const_cast<char *>("(ILjava/lang/String;[I[J[D[Ljava/lang/Object;[Ljava/lang/String;)[B"),              reinterpret_cast<void *>(jni_sqlite_query) },
+                { const_cast<char *>("errcode"), const_cast<char *>("(I)I"),                                                                             reinterpret_cast<void *>(jni_sqlite_errcode) },
+            };
+            if (env->RegisterNatives(sql_cls, sql_methods,
+                                     static_cast<jint>(sizeof(sql_methods) / sizeof(sql_methods[0]))) != 0) {
+                std::fprintf(stderr, "[afw] WARN: RegisterNatives(com/afw/AfwSqlite) failed\n");
+                if (env->ExceptionCheck()) env->ExceptionDescribe();
+                env->ExceptionClear();
+            } else {
+                std::printf("[afw] SQLite engine: real SQLite 3 host bridge active\n");
+            }
+        } else {
+            std::fprintf(stderr, "[afw] WARN: FindClass(com/afw/AfwSqlite) failed\n");
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        }
+    } else {
+        std::fprintf(stderr, "[afw] WARN: __afw_sqlite_open shim not available\n");
     }
 
     /* Register AOSP android.graphics.ColorSpace$Rgb natives (normally in libhwui.so).

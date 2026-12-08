@@ -157,6 +157,10 @@ static SRWLOCK g_fd_srw = SRWLOCK_INIT;
 void afw_fd_lock(void)   { AcquireSRWLockExclusive(&g_fd_srw); }
 void afw_fd_unlock(void) { ReleaseSRWLockExclusive(&g_fd_srw); }
 
+static SRWLOCK g_sqlite_srw = SRWLOCK_INIT;
+void afw_sqlite_lock(void)   { AcquireSRWLockExclusive(&g_sqlite_srw); }
+void afw_sqlite_unlock(void) { ReleaseSRWLockExclusive(&g_sqlite_srw); }
+
 static SRWLOCK g_libs_srw = SRWLOCK_INIT;
 void afw_libs_rdlock(void)   { AcquireSRWLockShared(&g_libs_srw); }
 void afw_libs_rdunlock(void) { ReleaseSRWLockShared(&g_libs_srw); }
@@ -206,9 +210,49 @@ static int win_err_to_lnx(DWORD e) {
     }
 }
 
+/* Reversible PUA mapping (0xF000 | ch) for POSIX/Android filename characters
+ * disallowed by NTFS/Win32 (: * ? " < > |). Idempotent across repeated calls. */
+static wchar_t win_escape_fname_wchar(wchar_t c) {
+    switch (c) {
+    case L':': case L'*': case L'?': case L'"':
+    case L'<': case L'>': case L'|':
+        return (wchar_t)(0xF000u | (unsigned)c);
+    default:
+        return c;
+    }
+}
+
+static wchar_t win_unescape_fname_wchar(wchar_t c) {
+    switch (c) {
+    case 0xF03Au: return L':';
+    case 0xF02Au: return L'*';
+    case 0xF03Fu: return L'?';
+    case 0xF022u: return L'"';
+    case 0xF03Cu: return L'<';
+    case 0xF03Eu: return L'>';
+    case 0xF07Cu: return L'|';
+    default:      return c;
+    }
+}
+
+static void win_escape_wide_path(wchar_t *w) {
+    wchar_t *p = w;
+    if (!w) return;
+    for (; *p; p++) if (*p == L'/') *p = L'\\';
+    p = w;
+    if (p[0] == L'\\' && p[1] == L'\\' && (p[2] == L'?' || p[2] == L'.') && p[3] == L'\\') {
+        p += 4;
+    }
+    if (((p[0] >= L'A' && p[0] <= L'Z') || (p[0] >= L'a' && p[0] <= L'z')) &&
+        p[1] == L':' && (p[2] == L'\\' || p[2] == L'\0')) {
+        p += 2;
+    }
+    for (; *p; p++) *p = win_escape_fname_wchar(*p);
+}
+
 static const wchar_t *utf8_to_wide(const char *path, wchar_t *sbuf, size_t scap, wchar_t **heap) {
     int need;
-    wchar_t *w, *p;
+    wchar_t *w;
     char mnt_stack[1024];
     char *mnt_heap = NULL;
     *heap = NULL;
@@ -248,7 +292,7 @@ static const wchar_t *utf8_to_wide(const char *path, wchar_t *sbuf, size_t scap,
     }
     free(drv_heap);
     free(mnt_heap);
-    for (p = w; *p; p++) if (*p == L'/') *p = L'\\';
+    win_escape_wide_path(w);
     return w;
 }
 
@@ -1250,9 +1294,11 @@ static int dirent_append(char **buf, size_t *len, size_t *cap, uint64_t ino, uin
 }
 
 int afw_os_build_dirents64(const char *path, char **buf_out, size_t *len_out) {
-    char pat[1024];
-    wchar_t wbuf[512], *wheap = NULL;
-    const wchar_t *wpat;
+    wchar_t wbuf[512], *wheap = NULL, *wpat_heap = NULL;
+    wchar_t wpat_stack[520];
+    const wchar_t *wdir;
+    wchar_t *wpat;
+    size_t wlen;
     WIN32_FIND_DATAW fd;
     HANDLE h;
     char *buf = NULL;
@@ -1260,11 +1306,23 @@ int afw_os_build_dirents64(const char *path, char **buf_out, size_t *len_out) {
     uint64_t seq = 1;
 
     if (!path || !buf_out || !len_out) return -22;
-    snprintf(pat, sizeof pat, "%s/*", path);
-    wpat = utf8_to_wide(pat, wbuf, sizeof wbuf / sizeof wbuf[0], &wheap);
-    if (!wpat) return -22;
-    h = FindFirstFileW(wpat, &fd);
+    wdir = utf8_to_wide(path, wbuf, sizeof wbuf / sizeof wbuf[0], &wheap);
+    if (!wdir) return -22;
+    wlen = wcslen(wdir);
+    if (wlen + 3 <= sizeof wpat_stack / sizeof wpat_stack[0]) {
+        wpat = wpat_stack;
+    } else {
+        wpat_heap = (wchar_t *)malloc((wlen + 3) * sizeof(wchar_t));
+        if (!wpat_heap) { free(wheap); return -12; }
+        wpat = wpat_heap;
+    }
+    memcpy(wpat, wdir, wlen * sizeof(wchar_t));
+    if (wlen > 0 && wpat[wlen - 1] != L'\\') wpat[wlen++] = L'\\';
+    wpat[wlen++] = L'*';
+    wpat[wlen] = L'\0';
     free(wheap);
+    h = FindFirstFileW(wpat, &fd);
+    free(wpat_heap);
     if (h == INVALID_HANDLE_VALUE) {
         DWORD err = GetLastError();
         if (err == ERROR_FILE_NOT_FOUND) {
@@ -1275,8 +1333,14 @@ int afw_os_build_dirents64(const char *path, char **buf_out, size_t *len_out) {
         return win_err_to_lnx(err);
     }
     do {
+        wchar_t unesc[MAX_PATH + 4];
+        size_t i;
         char utf[768];
-        int n = WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, utf, sizeof utf, NULL, NULL);
+        int n;
+        for (i = 0; i < MAX_PATH && fd.cFileName[i]; i++)
+            unesc[i] = win_unescape_fname_wchar(fd.cFileName[i]);
+        unesc[i] = L'\0';
+        n = WideCharToMultiByte(CP_UTF8, 0, unesc, -1, utf, sizeof utf, NULL, NULL);
         if (n > 1) {
             uint8_t dt = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 4 /* DT_DIR */ : 8 /* DT_REG */;
             if (dirent_append(&buf, &len, &cap, seq++, dt, utf) != 0) {
@@ -1449,6 +1513,30 @@ void *afw_os_fopen_utf8(const char *utf8_path, const char *mode) {
     return (void *)f;
 }
 
+int afw_os_resolve_guest_path(const char *guest_path, char *out, size_t cap) {
+    wchar_t wbuf[512], *wheap = NULL;
+    const wchar_t *w;
+    int need;
+    if (!guest_path || !out || cap == 0) return -1;
+    w = utf8_to_wide(guest_path, wbuf, sizeof wbuf / sizeof wbuf[0], &wheap);
+    if (!w) return -1;
+    need = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    if (need <= 0 || (size_t)need > cap) {
+        free(wheap);
+        return -1;
+    }
+    if (WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL) <= 0) {
+        free(wheap);
+        return -1;
+    }
+    free(wheap);
+    return 0;
+}
+
+int afw_os_rename_replace(const char *src_utf8, const char *dst_utf8) {
+    return afw_os_rename(src_utf8, dst_utf8);
+}
+
 #else
 #include <dirent.h>
 #include <errno.h>
@@ -1495,6 +1583,10 @@ void afw_flush_icache(void *addr, size_t size) {
 static pthread_mutex_t g_fd_mu = PTHREAD_MUTEX_INITIALIZER;
 void afw_fd_lock(void)   { pthread_mutex_lock(&g_fd_mu); }
 void afw_fd_unlock(void) { pthread_mutex_unlock(&g_fd_mu); }
+
+static pthread_mutex_t g_sqlite_mu = PTHREAD_MUTEX_INITIALIZER;
+void afw_sqlite_lock(void)   { pthread_mutex_lock(&g_sqlite_mu); }
+void afw_sqlite_unlock(void) { pthread_mutex_unlock(&g_sqlite_mu); }
 
 static pthread_rwlock_t g_libs_rw = PTHREAD_RWLOCK_INITIALIZER;
 void afw_libs_rdlock(void)   { pthread_rwlock_rdlock(&g_libs_rw); }
@@ -2087,5 +2179,24 @@ void *afw_os_fopen_utf8(const char *utf8_path, const char *mode) {
     f = fopen(utf8_path, mode);
     free(mheap);
     return (void *)f;
+}
+int afw_os_resolve_guest_path(const char *guest_path, char *out, size_t cap) {
+    char mbuf[1024], *mheap = NULL;
+    const char *p;
+    size_t len;
+    if (!guest_path || !out || cap == 0) return -1;
+    p = afw_os_resolve_mount(guest_path, mbuf, sizeof mbuf, &mheap);
+    len = strlen(p);
+    if (len + 1 > cap) {
+        free(mheap);
+        return -1;
+    }
+    memcpy(out, p, len + 1);
+    free(mheap);
+    return 0;
+}
+
+int afw_os_rename_replace(const char *src_utf8, const char *dst_utf8) {
+    return afw_os_rename(src_utf8, dst_utf8);
 }
 #endif

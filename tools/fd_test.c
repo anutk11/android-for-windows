@@ -571,6 +571,53 @@ int main(void) {
             afw_fd_faccessat(LNX_AT_FDCWD, "/__afw_drv__", 2, 0) == -13);
     }
 
+    /* 10. Android/POSIX filenames with Windows-illegal chars (: * ? < > |) */
+    {
+        const char *spdir = "out/fd_test_special";
+        const char *fname = "2026-12-08T10:20:30+00:00.stacktrace";
+        const char *fpath = "out/fd_test_special/2026-12-08T10:20:30+00:00.stacktrace";
+        const char *fpath2 = "out/fd_test_special/renamed:1<2>3|4?5*6.txt";
+        int64_t sfd;
+        char sbuf[32] = {0};
+        char *dbuf = NULL;
+        size_t dlen = 0, pos = 0;
+        int found = 0;
+
+        (void)afw_fd_unlinkat(LNX_AT_FDCWD, fpath, 0);
+        (void)afw_fd_unlinkat(LNX_AT_FDCWD, fpath2, 0);
+        (void)afw_fd_unlinkat(LNX_AT_FDCWD, spdir, LNX_AT_REMOVEDIR);
+        chk("special chars: mkdir out/fd_test_special", afw_os_mkdir(spdir, 0755) == 0);
+
+        sfd = afw_fd_openat(LNX_AT_FDCWD, fpath, AFW_O_RDWR | AFW_O_CREAT | AFW_O_TRUNC, 0644);
+        chk("special chars: openat + write colon filename (ACRA timestamp)",
+            sfd >= 3 && afw_fd_write(sfd, "acra-ok", 7) == 7 && afw_fd_close(sfd) == 0);
+        memset(&st, 0, sizeof st);
+        chk("special chars: stat colon filename reports size 7",
+            afw_fd_newfstatat(LNX_AT_FDCWD, fpath, &st, 0) == 0 && st.st_size == 7);
+
+        if (afw_os_build_dirents64(spdir, &dbuf, &dlen) == 0 && dbuf) {
+            while (pos + 20 <= dlen) {
+                uint16_t reclen = 0;
+                memcpy(&reclen, dbuf + pos + 16, 2);
+                if (reclen < 20 || pos + reclen > dlen) break;
+                if (strcmp(dbuf + pos + 19, fname) == 0) found = 1;
+                pos += reclen;
+            }
+            free(dbuf);
+        }
+        chk("special chars: getdents64 returns original unescaped colon filename", found);
+
+        chk("special chars: rename to multi-special filename (:<>|?*)",
+            afw_os_rename(fpath, fpath2) == 0);
+        sfd = afw_fd_openat(LNX_AT_FDCWD, fpath2, AFW_O_RDONLY, 0);
+        chk("special chars: read back renamed multi-special file",
+            sfd >= 3 && afw_fd_read(sfd, sbuf, sizeof sbuf) == 7 &&
+            memcmp(sbuf, "acra-ok", 7) == 0 && afw_fd_close(sfd) == 0);
+        chk("special chars: cleanup unlink + rmdir",
+            afw_fd_unlinkat(LNX_AT_FDCWD, fpath2, 0) == 0 &&
+            afw_fd_unlinkat(LNX_AT_FDCWD, spdir, LNX_AT_REMOVEDIR) == 0);
+    }
+
     printf("\nfd_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

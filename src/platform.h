@@ -206,7 +206,11 @@ uint32_t afw_os_current_pid(void);
 int      afw_os_get_utf8_argv(int *argc_out, char ***argv_out);
 char   **afw_os_get_utf8_environ(void);
 int      afw_os_mount_add(const char *guest_prefix, const char *host_target);
+int      afw_os_resolve_guest_path(const char *guest_path, char *out, size_t cap);
+int      afw_os_rename_replace(const char *src_utf8, const char *dst_utf8);
 int      afw_os_file_exists(const char *utf8_path);
 void    *afw_os_fopen_utf8(const char *utf8_path, const char *mode);
+void     afw_sqlite_lock(void);
+void     afw_sqlite_unlock(void);
 
 #endif
