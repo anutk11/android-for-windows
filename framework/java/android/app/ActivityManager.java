@@ -78,4 +78,10 @@ public class ActivityManager {
             outState.pid = android.os.Process.myPid();
         }
     }
+
+    public List<ApplicationExitInfo> getHistoricalProcessExitReasons(String packageName, int pid, int maxNum) {
+        return Collections.emptyList();
+    }
+
+    public boolean isBackgroundRestricted() { return false; }
 }

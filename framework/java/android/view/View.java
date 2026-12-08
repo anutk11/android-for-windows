@@ -286,6 +286,21 @@ public class View implements Drawable.Callback {
     public boolean isHapticFeedbackEnabled() { return false; }
     public void setSoundEffectsEnabled(boolean soundEffectsEnabled) {}
     public boolean isSoundEffectsEnabled() { return false; }
+    public void playSoundEffect(int soundConstant) {}
+    public boolean performHapticFeedback(int feedbackConstant) { return false; }
+    public boolean performHapticFeedback(int feedbackConstant, int flags) { return false; }
+    public void announceForAccessibility(CharSequence text) {}
+    public void sendAccessibilityEventUnchecked(android.view.accessibility.AccessibilityEvent event) {}
+    public boolean performLongClick() {
+        return mOnLongClickListener != null && mEnabled && mOnLongClickListener.onLongClick(this);
+    }
+    public boolean performLongClick(float x, float y) { return performLongClick(); }
+    public boolean performContextClick() { return false; }
+    public boolean performContextClick(float x, float y) { return false; }
+    public boolean showContextMenu() { return false; }
+    public boolean showContextMenu(float x, float y) { return false; }
+    public void cancelLongPress() {}
+    public boolean dispatchGenericMotionEvent(MotionEvent event) { return onGenericMotionEvent(event); }
     private boolean mKeepScreenOn = false;
     public void setKeepScreenOn(boolean keepScreenOn) { mKeepScreenOn = keepScreenOn; }
     public boolean getKeepScreenOn() { return mKeepScreenOn; }
