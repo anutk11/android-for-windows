@@ -466,8 +466,9 @@ SYSV int32_t afw_host_poll_event(afw_host_event *ev_out) {
 #if defined(_WIN32)
     pump_win32_messages();
 #endif
-    /* Scripted click injection (after at least 1 frame has rendered) */
-    if (g_frames >= 1 && g_inject_idx < g_ninject && g_ev_head == g_ev_tail) {
+    /* Scripted click injection (click 0 after frame 2, subsequent clicks spaced 25 frames apart) */
+    if (g_inject_idx < g_ninject && g_ev_head == g_ev_tail &&
+        g_frames >= (2 + g_inject_idx * 25)) {
         int x = g_inject_x[g_inject_idx], y = g_inject_y[g_inject_idx];
         if (g_inject_stage == 0) {
             ev_push(AFW_EV_TOUCH_DOWN, x, y, 0);

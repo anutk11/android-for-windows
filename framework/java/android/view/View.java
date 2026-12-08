@@ -263,8 +263,9 @@ public class View implements Drawable.Callback {
         return cur;
     }
     public Handler getHandler() { return new Handler(Looper.getMainLooper()); }
-    public IBinder getWindowToken() { return null; }
-    public IBinder getApplicationWindowToken() { return null; }
+    private static final IBinder sWindowToken = new android.os.Binder();
+    public IBinder getWindowToken() { return sWindowToken; }
+    public IBinder getApplicationWindowToken() { return sWindowToken; }
     public WindowId getWindowId() { return null; }
     public int getWindowVisibility() { return mVisibility; }
     boolean mAttachedToWindow;

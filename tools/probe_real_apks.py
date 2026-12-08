@@ -81,6 +81,10 @@ def main():
                 "--auto-exit=2000",
                 "--watchdog=45",
             ]
+            if name == "game_2048":
+                cmd += ["--inject-click=35,710", "--inject-click=210,610", "--auto-exit=3500"]
+            elif name == "aurora_store":
+                cmd += ["--inject-click=380,710", "--inject-click=210,585", "--auto-exit=4000"]
             try:
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
                 print(f"[probe] {name} exit={r.returncode}", flush=True)
