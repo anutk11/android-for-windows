@@ -33,6 +33,8 @@
 #define DT_RELR              36
 #define DT_RELRENT           37
 #define DT_GNU_HASH          0x6ffffef5
+#define DT_ANDROID_RELA      0x60000011
+#define DT_ANDROID_RELASZ    0x60000012
 
 #define R_AARCH64_ABS64      257
 #define R_AARCH64_GLOB_DAT   1025
@@ -297,6 +299,107 @@ static int apply_rela_table_locked(arm64_lib *lib, const elf64_rela *rela, size_
     return 0;
 }
 
+
+/* APS2 packed RELA records: signed LEB128 values in relocation groups.
+ * Format reference: Android bionic linker/linker_reloc_iterators.h
+ * (blob c6a8cf620ab2f7d3ea1c7e921f12e06743265fa2).
+ * Independent C implementation; every read and delta is checked. */
+static int aps2_sleb(const uint8_t **cursor, const uint8_t *end, int64_t *out) {
+    uint64_t value = 0;
+    for (unsigned i = 0; i < 10; ++i) {
+        uint8_t byte, payload;
+        unsigned shift = i * 7u;
+        if (*cursor == end) return -1;
+        byte = *(*cursor)++;
+        payload = byte & 0x7fu;
+        if (i == 9 && (payload != 0 && payload != 0x7f)) return -1;
+        if (i == 9) value |= (uint64_t)(payload & 1u) << 63;
+        else value |= (uint64_t)payload << shift;
+        if (!(byte & 0x80u)) {
+            if (i < 9 && (byte & 0x40u))
+                value |= UINT64_MAX << (shift + 7u);
+            /* Avoid a conversion of out-of-range unsigned values to signed. */
+            *out = value <= INT64_MAX ? (int64_t)value :
+                   -1 - (int64_t)(UINT64_MAX - value);
+            return 0;
+        }
+    }
+    return -1;
+}
+static int aps2_add_signed(int64_t *a, int64_t b) {
+    if ((b > 0 && *a > INT64_MAX - b) ||
+        (b < 0 && *a < INT64_MIN - b)) return -1;
+    *a += b;
+    return 0;
+}
+static int aps2_add_offset(uint64_t *a, int64_t b) {
+    if (b < 0) {
+        uint64_t magnitude = 0ULL - (uint64_t)b;
+        if (*a < magnitude) return -1;
+        *a -= magnitude;
+    } else {
+        if (*a > UINT64_MAX - (uint64_t)b) return -1;
+        *a += (uint64_t)b;
+    }
+    return 0;
+}
+/* Caller holds the library write lock. Read from a private copy so a
+ * relocation cannot modify the compressed stream while it is decoded. */
+static int apply_aps2_locked(arm64_lib *lib, uint64_t va, uint64_t size) {
+    uint8_t *encoded;
+    const uint8_t *p, *end;
+    int64_t count, initial, addend = 0;
+    uint64_t offset, remaining;
+    int result = -1;
+    if (size < 4 || !in_range_u64(lib->min_vaddr, lib->memsz, va, size))
+        return -1;
+    encoded = (uint8_t *)malloc((size_t)size);
+    if (!encoded) return -1;
+    memcpy(encoded, lib->mem + (va - lib->min_vaddr), (size_t)size);
+    if (memcmp(encoded, "APS2", 4) != 0) goto finish;
+    p = encoded + 4;
+    end = encoded + (size_t)size;
+    if (aps2_sleb(&p, end, &count) || aps2_sleb(&p, end, &initial) ||
+        count < 0 || initial < 0 ||
+        (uint64_t)count > lib->memsz / 8u) goto finish;
+    remaining = (uint64_t)count;
+    offset = (uint64_t)initial;
+    while (remaining) {
+        int64_t n, flags, stride = 0, info = 0, delta;
+        if (aps2_sleb(&p, end, &n) || aps2_sleb(&p, end, &flags) ||
+            n <= 0 || (uint64_t)n > remaining ||
+            flags < 0 || flags > 15 || ((flags & 4) && !(flags & 8)))
+            goto finish;
+        if ((flags & 2) && aps2_sleb(&p, end, &stride)) goto finish;
+        if ((flags & 1) && aps2_sleb(&p, end, &info)) goto finish;
+        if (!(flags & 8)) addend = 0;
+        else if (flags & 4) {
+            if (aps2_sleb(&p, end, &delta) || aps2_add_signed(&addend, delta))
+                goto finish;
+        }
+        for (int64_t i = 0; i < n; ++i) {
+            elf64_rela r;
+            if (!(flags & 2) && aps2_sleb(&p, end, &stride)) goto finish;
+            if (aps2_add_offset(&offset, stride)) goto finish;
+            if (!(flags & 1) && aps2_sleb(&p, end, &info)) goto finish;
+            if ((flags & 8) && !(flags & 4)) {
+                if (aps2_sleb(&p, end, &delta) || aps2_add_signed(&addend, delta))
+                    goto finish;
+            }
+            r.r_offset = offset;
+            r.r_info = (uint64_t)info;
+            r.r_addend = addend;
+            if (apply_rela_table_locked(lib, &r, 1)) goto finish;
+        }
+        remaining -= (uint64_t)n;
+    }
+    /* Require an exact stream; no silently ignored trailing relocations. */
+    if (p == end) result = 0;
+finish:
+    free(encoded);
+    return result;
+}
+
 SYSV int32_t afw_arm64_load(const char *path) {
     FILE *f;
     long fsz;
@@ -436,6 +539,8 @@ SYSV int32_t afw_arm64_load(const char *path) {
         uint64_t relr_va = 0, relrsz = 0;
         uint64_t relaent = sizeof(elf64_rela), relrent = 8, pltrel = DT_RELA;
         uint64_t syment = sizeof(elf64_sym), hash_va = 0, gnu_hash_va = 0;
+        uint64_t aps2_va = 0, aps2_size = 0;
+        int have_aps2 = 0, have_aps2_size = 0;
         int terminated = 0, have_sym = 0, have_str = 0, have_strsz = 0;
         int have_hash = 0, have_gnu_hash = 0;
         for (size_t k = 0; k * sizeof(elf64_dyn) + sizeof(elf64_dyn) <= (size_t)dyn_sz; k++) {
@@ -449,6 +554,8 @@ SYSV int32_t afw_arm64_load(const char *path) {
             case DT_SYMENT:      syment = dk.d_val; break;
             case DT_HASH:        hash_va = dk.d_val; have_hash = 1; break;
             case DT_GNU_HASH:    gnu_hash_va = dk.d_val; have_gnu_hash = 1; break;
+            case DT_ANDROID_RELA:   aps2_va = dk.d_val; have_aps2 = 1; break;
+            case DT_ANDROID_RELASZ: aps2_size = dk.d_val; have_aps2_size = 1; break;
             case DT_RELA:        rela_va = dk.d_val; break;
             case DT_RELASZ:      relasz = dk.d_val; break;
             case DT_RELAENT:     relaent = dk.d_val; break;
@@ -463,7 +570,9 @@ SYSV int32_t afw_arm64_load(const char *path) {
             default: break;
             }
         }
-        if (!terminated ||
+        if (!terminated || have_aps2 != have_aps2_size ||
+            (have_aps2 && (aps2_size < 4 ||
+                           !in_range_u64(tmp.min_vaddr, tmp.memsz, aps2_va, aps2_size))) ||
             (relasz && (relaent != sizeof(elf64_rela) || relasz % sizeof(elf64_rela) != 0 ||
                         !in_range_u64(tmp.min_vaddr, tmp.memsz, rela_va, relasz))) ||
             (pltrelsz && (pltrel != DT_RELA || pltrelsz % sizeof(elf64_rela) != 0 ||
@@ -538,6 +647,8 @@ SYSV int32_t afw_arm64_load(const char *path) {
                 }
             }
         }
+        if (have_aps2 && apply_aps2_locked(&tmp, aps2_va, aps2_size) != 0)
+            goto invalid_dynamic;
         if (relasz >= sizeof(elf64_rela) && in_range_u64(tmp.min_vaddr, tmp.memsz, rela_va, relasz)) {
             if (apply_rela_table_locked(&tmp, (const elf64_rela *)(tmp.mem + (rela_va - tmp.min_vaddr)),
                                         (size_t)(relasz / sizeof(elf64_rela))) != 0) goto invalid_dynamic;

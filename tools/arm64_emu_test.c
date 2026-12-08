@@ -218,9 +218,98 @@ static void test_elf_symbols(void) {
     check_symbol_count("valid dynamic symbols after rejected metadata", 1);
 }
 
+
+/* A packed table in the padding after the two actual symbols. Relocations
+ * write to 0x70/0x78; these bytes are inspected through the exported symbol.
+ * The load headers have already been parsed before relocation is applied. */
+static void elf_aps2_fixture(uint8_t b[512], const uint8_t *stream, size_t n) {
+    elf_symbol_fixture(b, 0);
+    elf_put(b + 152, 128, 8);
+    elf_put(b + 160, 128, 8);
+    elf_put(b + 0x150, 0x60000011, 8);
+    elf_put(b + 0x158, 0x1b0, 8);
+    elf_put(b + 0x160, 0x60000012, 8);
+    elf_put(b + 0x168, n, 8);
+    elf_put(b + 0x1a0, 0x70, 8); /* "real" points to first relocation */
+    memset(b + 0x1b0, 0, 32);
+    memcpy(b + 0x1b0, stream, n);
+}
+static void check_aps2_values(const char *label, const uint8_t *stream,
+                              size_t n, uint64_t first, uint64_t second) {
+    uint8_t b[512];
+    const char *path = "afw-arm64-aps2-fixture-test.tmp";
+    FILE *f;
+    int ok, handle;
+    uint64_t addr, vals[2];
+    elf_aps2_fixture(b, stream, n);
+    f = fopen(path, "wb");
+    if (!f) { check(label, 0); return; }
+    ok = fwrite(b, 1, sizeof b, f) == sizeof b;
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) { remove(path); check(label, 0); return; }
+    handle = afw_arm64_load(path);
+    remove(path);
+    addr = handle > 0 ? afw_arm64_sym(handle, "real") : 0;
+    ok = addr != 0;
+    if (ok) {
+        memcpy(vals, (const void *)(uintptr_t)addr, sizeof vals);
+        ok = vals[0] == addr - 0x70 + first &&
+             vals[1] == addr - 0x70 + second;
+    }
+    if (handle > 0 && afw_arm64_unload(handle) != 0) ok = 0;
+    check(label, ok);
+}
+static void test_elf_aps2(void) {
+    /* count=2, initial=0x68, group=2, flags=11 (grouped info/stride,
+     * separate addend deltas), stride=8, R_AARCH64_RELATIVE=1027,
+     * addend=0x80 then -8 -> 0x78. */
+    static const uint8_t mixed[] = {
+        'A','P','S','2', 2, 0xe8,0x00, 2,11,8,0x83,0x08,0x80,0x01,0x78
+    };
+    /* Fully grouped values: addend applied once for the whole group. */
+    static const uint8_t grouped[] = {
+        'A','P','S','2', 2, 0xe8,0x00, 2,15,8,0x83,0x08,0x80,0x01
+    };
+    /* Two groups: first supplies addend, second resets it to zero. */
+    static const uint8_t reset[] = {
+        'A','P','S','2', 2, 0xe8,0x00, 1,8,8,0x83,0x08,0x80,0x01,
+        1,0,8,0x83,0x08
+    };
+    uint8_t b[512], bad[sizeof mixed];
+    check_aps2_values("APS2 per-record signed addend deltas", mixed, sizeof mixed, 0x80, 0x78);
+    check_aps2_values("APS2 fully grouped addend and offset", grouped, sizeof grouped, 0x80, 0x80);
+    check_aps2_values("APS2 ungrouped records and addend reset", reset, sizeof reset, 0x80, 0);
+    elf_aps2_fixture(b, mixed, sizeof mixed - 1);
+    check_elf("reject truncated APS2 stream", b, 0);
+    memcpy(bad, mixed, sizeof bad); bad[0] = 'X';
+    elf_aps2_fixture(b, bad, sizeof bad);
+    check_elf("reject invalid APS2 signature", b, 0);
+    memcpy(bad, mixed, sizeof bad); bad[7] = 0;
+    elf_aps2_fixture(b, bad, sizeof bad);
+    check_elf("reject zero APS2 group size", b, 0);
+    memcpy(bad, mixed, sizeof bad); bad[7] = 3;
+    elf_aps2_fixture(b, bad, sizeof bad);
+    check_elf("reject APS2 group exceeds relocation count", b, 0);
+    memcpy(bad, mixed, sizeof bad); bad[8] = 16;
+    elf_aps2_fixture(b, bad, sizeof bad);
+    check_elf("reject unknown APS2 group flags", b, 0);
+    memcpy(bad, mixed, sizeof bad); bad[8] = 7;
+    elf_aps2_fixture(b, bad, sizeof bad);
+    check_elf("reject grouped addend without HAS_ADDEND", b, 0);
+    memcpy(bad, mixed, sizeof bad); bad[4] = 1; bad[7] = 1;
+    elf_aps2_fixture(b, bad, sizeof bad);
+    check_elf("reject trailing bytes in APS2 stream", b, 0);
+    elf_aps2_fixture(b, mixed, sizeof mixed); elf_put(b + 0x160, 1, 8);
+    check_elf("reject APS2 pointer without size tag", b, 0);
+    elf_aps2_fixture(b, mixed, sizeof mixed); elf_put(b + 0x168, 4096, 8);
+    check_elf("reject APS2 data outside mapped image", b, 0);
+    check_aps2_values("valid APS2 after malformed streams", mixed, sizeof mixed, 0x80, 0x78);
+}
+
 int main(void) {
     test_elf_validation();
     test_elf_symbols();
+    test_elf_aps2();
     /* Test 1: ARM64 tight loop sum(1..n) = n*(n+1)/2 for n=10 (JIT + Interp) and n=100000 (JIT)
      *   mov x1, #0          ; 0xD2800001
      * loop:
