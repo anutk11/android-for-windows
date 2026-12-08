@@ -1093,6 +1093,12 @@ int main(int argc, char **argv) {
             afw_os_mount_add("/__afw_rt__", art_dir);
             afw_os_mount_add("/__afw_fw__", fw_dir);
             afw_os_mount_add("/__afw_apk__", apk_dir);
+            {
+                char cacerts_dir[1024];
+                snprintf(cacerts_dir, sizeof cacerts_dir, "%s/etc/security/cacerts", art_dir);
+                afw_os_mount_add("/apex/com.android.conscrypt/cacerts", cacerts_dir);
+                afw_os_mount_add("/system/etc/security/cacerts", cacerts_dir);
+            }
             snprintf(virt_fw, sizeof virt_fw, "/__afw_fw__/%s", fw_base[0] ? fw_base : "afw-framework.jar");
             if (apk_non_ascii) {
                 afw_os_mount_add("/__afw_apk__/__app__.apk", apk_path);

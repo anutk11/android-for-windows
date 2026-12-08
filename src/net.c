@@ -27,6 +27,7 @@ typedef int os_socklen_t;
 #else
 #  include <errno.h>
 #  include <fcntl.h>
+#  include <netdb.h>
 #  include <netinet/in.h>
 #  include <netinet/tcp.h>
 #  include <poll.h>
@@ -1180,4 +1181,58 @@ int afw_net_syscall(int64_t nr, const int64_t *a, int64_t *ret_out) {
     default:
         return 0;
     }
+}
+
+SYSV int32_t afw_net_resolve_host(const char *host, int32_t lnx_family, int32_t lnx_flags,
+                                  uint8_t *out_addrs, int32_t *out_lens, int32_t max_addrs) {
+    struct addrinfo hints, *res = NULL, *cur;
+    int32_t count = 0;
+    int pass;
+    if (!host || !host[0] || !out_addrs || !out_lens || max_addrs <= 0) return 0;
+    if (!g_net_inited) (void)afw_net_init();
+
+    memset(&hints, 0, sizeof hints);
+    if (lnx_family == LNX_AF_INET) hints.ai_family = AF_INET;
+    else if (lnx_family == LNX_AF_INET6) hints.ai_family = AF_INET6;
+    else hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (lnx_flags & 0x0004) hints.ai_flags |= AI_NUMERICHOST;
+
+    if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) {
+        return 0;
+    }
+
+    /* Pass 0: IPv4 first (avoids IPv6 blackholes on Windows/CI); Pass 1: IPv6 */
+    for (pass = 0; pass < 2 && count < max_addrs; pass++) {
+        for (cur = res; cur && count < max_addrs; cur = cur->ai_next) {
+            const uint8_t *raw = NULL;
+            int32_t len = 0;
+            int dup = 0, i;
+            if (pass == 0 && cur->ai_family == AF_INET && cur->ai_addrlen >= (int)sizeof(struct sockaddr_in)) {
+                const struct sockaddr_in *sa4 = (const struct sockaddr_in *)cur->ai_addr;
+                raw = (const uint8_t *)&sa4->sin_addr;
+                len = 4;
+            } else if (pass == 1 && cur->ai_family == AF_INET6 && cur->ai_addrlen >= (int)sizeof(struct sockaddr_in6)) {
+                const struct sockaddr_in6 *sa6 = (const struct sockaddr_in6 *)cur->ai_addr;
+                raw = (const uint8_t *)&sa6->sin6_addr;
+                len = 16;
+            } else {
+                continue;
+            }
+            for (i = 0; i < count; i++) {
+                if (out_lens[i] == len && memcmp(out_addrs + (size_t)i * 16u, raw, (size_t)len) == 0) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (dup) continue;
+            memset(out_addrs + (size_t)count * 16u, 0, 16);
+            memcpy(out_addrs + (size_t)count * 16u, raw, (size_t)len);
+            out_lens[count] = len;
+            count++;
+        }
+    }
+
+    freeaddrinfo(res);
+    return count;
 }

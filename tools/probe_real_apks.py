@@ -186,20 +186,21 @@ def main():
                     cmd2 = base_cmd + [
                         "--inject-click=380,710",
                         "--inject-click=380,710",
-                        "--inject-click=380,710",
-                        "--inject-click=380,710",
-                        "--auto-exit=5000",
+                        "--auto-exit=3500",
                     ]
-                    rc2, ok2 = run_probe_cmd("aurora_step2_onboard", cmd2, bmp, os.path.join(shots, "aurora_step2_onboard.png"))
+                    rc2, ok2 = run_probe_cmd("aurora_step2_login", cmd2, bmp, os.path.join(shots, "aurora_step2_login.png"))
                     cmd3 = base_cmd + [
-                        "--inject-click=210,585",
-                        "--auto-exit=4500",
+                        "--inject-click=210,550",
+                        "--auto-exit=7000",
                     ]
                     rc3, ok3 = run_probe_cmd("aurora_step3_anon", cmd3, bmp, png)
                     rc = rc0 or rc1 or rc2 or rc3
                     bmp_ok = ok0 and ok1 and ok2 and ok3
                 elif name == "k9_mail":
-                    cmd = base_cmd + ["--auto-exit=4500"]
+                    cmd = base_cmd + ["--inject-click=210,565", "--auto-exit=4500"]
+                    rc, bmp_ok = run_probe_cmd(name, cmd, bmp, png)
+                elif name == "foss_browser":
+                    cmd = base_cmd + ["--auto-exit=5000"]
                     rc, bmp_ok = run_probe_cmd(name, cmd, bmp, png)
                 else:
                     cmd = base_cmd + ["--auto-exit=2000"]

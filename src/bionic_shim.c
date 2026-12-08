@@ -12,6 +12,7 @@
 #include "win_host.h"
 #include "gles_host.h"
 #include "arm64_emu.h"
+#include "net.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -690,6 +691,8 @@ static const shim_entry g_shims[] = {
     S("__afw_arm64_sym", afw_arm64_sym),
     S("__afw_arm64_list_exports", afw_arm64_list_exports),
     S("__afw_arm64_exec", afw_arm64_exec),
+    /* Host OS DNS resolution (Winsock2/POSIX getaddrinfo) */
+    S("__afw_net_resolve_host", afw_net_resolve_host),
 };
 #undef S
 

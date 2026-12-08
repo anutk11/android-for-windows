@@ -104,6 +104,8 @@ typedef int32_t  (*fn_arm64_unload)(int32_t);
 typedef uint64_t (*fn_arm64_sym)(int32_t, const char *);
 typedef int32_t  (*fn_arm64_exec)(uint64_t, const uint64_t *, const double *,
                                   fn_arm64_jni_cb, void *, uint64_t *, double *);
+typedef int32_t  (*fn_net_resolve_host)(const char *, int32_t, int32_t,
+                                        uint8_t *, int32_t *, int32_t);
 
 static fn_window_create g_win_create = nullptr;
 static fn_present       g_present    = nullptr;
@@ -176,6 +178,7 @@ static fn_arm64_load           g_arm64_load = nullptr;
 static fn_arm64_unload         g_arm64_unload = nullptr;
 static fn_arm64_sym            g_arm64_sym = nullptr;
 static fn_arm64_exec           g_arm64_exec = nullptr;
+static fn_net_resolve_host     g_net_resolve_host = nullptr;
 
 static bool resolve_host_shims() {
     g_win_create  = reinterpret_cast<fn_window_create>(dlsym(RTLD_DEFAULT, "__afw_host_window_create"));
@@ -249,6 +252,7 @@ static bool resolve_host_shims() {
     g_arm64_unload         = reinterpret_cast<fn_arm64_unload>(dlsym(RTLD_DEFAULT, "__afw_arm64_unload"));
     g_arm64_sym            = reinterpret_cast<fn_arm64_sym>(dlsym(RTLD_DEFAULT, "__afw_arm64_sym"));
     g_arm64_exec           = reinterpret_cast<fn_arm64_exec>(dlsym(RTLD_DEFAULT, "__afw_arm64_exec"));
+    g_net_resolve_host     = reinterpret_cast<fn_net_resolve_host>(dlsym(RTLD_DEFAULT, "__afw_net_resolve_host"));
 
     return g_win_create && g_present && g_poll_event && g_get_size &&
            g_audio_open && g_audio_write && g_audio_close && g_sleep_ms && g_get_stats;
@@ -784,6 +788,101 @@ static jlong JNICALL jni_colorspace_rgb_finalizer(JNIEnv *, jclass) {
     return static_cast<jlong>(reinterpret_cast<uintptr_t>(afw_noop_finalizer));
 }
 
+static void throw_gai_exception(JNIEnv *env, int32_t gai_err) {
+    jclass gai_cls = env->FindClass("android/system/GaiException");
+    if (gai_cls) {
+        jmethodID ctor = env->GetMethodID(gai_cls, "<init>", "(Ljava/lang/String;I)V");
+        if (ctor) {
+            jstring fn = env->NewStringUTF("android_getaddrinfo");
+            jthrowable ex = static_cast<jthrowable>(env->NewObject(gai_cls, ctor, fn, static_cast<jint>(gai_err)));
+            if (ex) {
+                env->Throw(ex);
+                return;
+            }
+        }
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    jclass uhe = env->FindClass("java/net/UnknownHostException");
+    if (uhe) env->ThrowNew(uhe, "Unable to resolve host");
+}
+
+static jobjectArray JNICALL jni_android_getaddrinfo(
+        JNIEnv *env, jobject, jstring jnode, jobject jhints, jint) {
+    int32_t ai_family = 0;
+    int32_t ai_flags = 0;
+    if (jhints) {
+        jclass hcls = env->GetObjectClass(jhints);
+        if (hcls) {
+            jfieldID ff = env->GetFieldID(hcls, "ai_family", "I");
+            jfieldID fl = env->GetFieldID(hcls, "ai_flags", "I");
+            if (ff) ai_family = env->GetIntField(jhints, ff);
+            if (fl) ai_flags = env->GetIntField(jhints, fl);
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        }
+    }
+
+    jclass ia_cls = env->FindClass("java/net/InetAddress");
+    jmethodID get_by_addr = ia_cls
+        ? env->GetStaticMethodID(ia_cls, "getByAddress", "(Ljava/lang/String;[B)Ljava/net/InetAddress;")
+        : nullptr;
+    if (!ia_cls || !get_by_addr) {
+        throw_gai_exception(env, 7);
+        return nullptr;
+    }
+
+    if (!jnode) {
+        if (ai_flags & 0x0004 /* AI_NUMERICHOST */) {
+            throw_gai_exception(env, 7);
+            return nullptr;
+        }
+        jbyte lo[4] = { 127, 0, 0, 1 };
+        jbyteArray ba = env->NewByteArray(4);
+        env->SetByteArrayRegion(ba, 0, 4, lo);
+        jstring lh = env->NewStringUTF("localhost");
+        jobject addr = env->CallStaticObjectMethod(ia_cls, get_by_addr, lh, ba);
+        jobjectArray arr = env->NewObjectArray(1, ia_cls, nullptr);
+        env->SetObjectArrayElement(arr, 0, addr);
+        return arr;
+    }
+
+    const char *host = env->GetStringUTFChars(jnode, nullptr);
+    if (!host || !host[0]) {
+        if (host) env->ReleaseStringUTFChars(jnode, host);
+        throw_gai_exception(env, 7);
+        return nullptr;
+    }
+
+    uint8_t addrs[16 * 16];
+    int32_t lens[16];
+    int32_t count = g_net_resolve_host
+        ? g_net_resolve_host(host, ai_family, ai_flags, addrs, lens, 16)
+        : 0;
+    env->ReleaseStringUTFChars(jnode, host);
+
+    if (count <= 0) {
+        throw_gai_exception(env, 7 /* EAI_NODATA */);
+        return nullptr;
+    }
+
+    jobjectArray arr = env->NewObjectArray(count, ia_cls, nullptr);
+    if (!arr) return nullptr;
+    for (int32_t i = 0; i < count; i++) {
+        int32_t blen = lens[i];
+        jbyteArray ba = env->NewByteArray(blen);
+        if (!ba) break;
+        env->SetByteArrayRegion(ba, 0, blen, reinterpret_cast<const jbyte *>(addrs + i * 16));
+        jobject ia = env->CallStaticObjectMethod(ia_cls, get_by_addr, jnode, ba);
+        env->DeleteLocalRef(ba);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            continue;
+        }
+        env->SetObjectArrayElement(arr, i, ia);
+        if (ia) env->DeleteLocalRef(ia);
+    }
+    return arr;
+}
+
 /* Convert backslashes and escape Windows drive letters ("C:/..." -> "/__afw_drv__/C/...")
  * so ART's colon-separated -Xbootclasspath / -Djava.class.path never splits a drive letter. */
 static std::string to_art_path(std::string p) {
@@ -1092,6 +1191,25 @@ int main(int argc, char **argv) {
             }
         }
         if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+
+    /* Route Java DNS (libcore.io.Linux.android_getaddrinfo) through host OS getaddrinfo
+     * (Winsock2 on Windows) since Android's /dev/socket/dnsproxyd daemon does not exist on Windows. */
+    if (g_net_resolve_host) {
+        jclass linux_cls = env->FindClass("libcore/io/Linux");
+        if (linux_cls) {
+            static const JNINativeMethod m_gai = {
+                const_cast<char *>("android_getaddrinfo"),
+                const_cast<char *>("(Ljava/lang/String;Landroid/system/StructAddrinfo;I)[Ljava/net/InetAddress;"),
+                reinterpret_cast<void *>(jni_android_getaddrinfo)
+            };
+            if (env->RegisterNatives(linux_cls, &m_gai, 1) != 0) {
+                std::fprintf(stderr, "[afw] WARN: RegisterNatives(libcore/io/Linux.android_getaddrinfo) failed\n");
+                if (env->ExceptionCheck()) env->ExceptionClear();
+            }
+        } else if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
     }
 
     jclass launcher_cls = env->FindClass("com/afw/AfwLauncher");

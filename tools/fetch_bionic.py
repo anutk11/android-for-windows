@@ -229,7 +229,44 @@ def extract_art_full(system, out):
                         print("== tz  %-24s %9d bytes" % (n, len(d)))
             except FileNotFoundError:
                 pass
+            try:
+                cacerts_dir = os.path.join(out, "art", "etc", "security", "cacerts")
+                cacert_count = 0
+                for n, ino in fs.listdir(fs.lookup("/cacerts")):
+                    if not n.startswith("."):
+                        try:
+                            d = fs.data(ino)
+                        except (FileNotFoundError, IOError, ValueError):
+                            continue
+                        os.makedirs(cacerts_dir, exist_ok=True)
+                        with open(os.path.join(cacerts_dir, n), "wb") as cf:
+                            cf.write(d)
+                        cacert_count += 1
+                if cacert_count:
+                    print("== cacerts %d root CAs extracted from %s" % (cacert_count, cand[0]))
+            except FileNotFoundError:
+                pass
         os.remove(pimg)
+
+    # Fallback: extract /system/etc/security/cacerts if conscrypt APEX had none
+    cacerts_dir = os.path.join(out, "art", "etc", "security", "cacerts")
+    if not os.path.isdir(cacerts_dir) or not os.listdir(cacerts_dir):
+        try:
+            cacert_count = 0
+            for n, ino in system.listdir(system.lookup("/system/etc/security/cacerts")):
+                if not n.startswith("."):
+                    try:
+                        d = system.data(ino)
+                    except (FileNotFoundError, IOError, ValueError):
+                        continue
+                    os.makedirs(cacerts_dir, exist_ok=True)
+                    with open(os.path.join(cacerts_dir, n), "wb") as cf:
+                        cf.write(d)
+                    cacert_count += 1
+            if cacert_count:
+                print("== cacerts %d root CAs extracted from /system/etc/security/cacerts" % cacert_count)
+        except (FileNotFoundError, IOError, ValueError):
+            pass
 
     # Also extract Android 14 /system/framework SDK JARs into art/javalib as bootclasspath
     # fallback AFTER afw-framework.jar (so pure-Java android.* SDK classes work automatically).

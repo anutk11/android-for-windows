@@ -454,7 +454,7 @@ public class TypedArray implements AutoCloseable {
                 outValue.data = 1;
             } else {
                 outValue.type = TypedValue.TYPE_INT_COLOR_ARGB8;
-                outValue.data = 0xFF6200EE;
+                outValue.data = 0xFF1A73E8;
             }
             outValue.resourceId = mAttrs[index];
             outValue.string = null;

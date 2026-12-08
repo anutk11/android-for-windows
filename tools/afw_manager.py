@@ -445,8 +445,80 @@ def install_from_store(item: dict, progress_cb=None) -> dict:
         return install_local_apk(str(tmp_apk), display_name=item["name"], pkg_hint=pkg)
 
 
+def _der_read_tlv(buf: bytes, off: int):
+    tag = buf[off]
+    off += 1
+    b = buf[off]
+    off += 1
+    if b & 0x80:
+        n = b & 0x7F
+        length = int.from_bytes(buf[off:off + n], "big")
+        off += n
+    else:
+        length = b
+    return tag, off, off + length
+
+
+def _cert_subject_hash_old(der: bytes) -> str:
+    import hashlib
+    tag, p, _ = _der_read_tlv(der, 0)
+    if tag != 0x30:
+        return ""
+    tag, p, _ = _der_read_tlv(der, p)
+    if tag != 0x30:
+        return ""
+    t, _, nxt = _der_read_tlv(der, p)
+    if t == 0xA0:
+        p = nxt
+    for _ in range(4):
+        _, _, p = _der_read_tlv(der, p)
+    subj_start = p
+    t, _, subj_end = _der_read_tlv(der, p)
+    if t != 0x30:
+        return ""
+    h = hashlib.md5(der[subj_start:subj_end]).digest()
+    return f"{int.from_bytes(h[:4], 'little'):08x}"
+
+
+def ensure_windows_cacerts(root: Path) -> None:
+    """Ensure Android Conscrypt CA cert store exists (export from Windows ROOT store if missing)."""
+    cacerts_dir = root / "bionic" / "art" / "etc" / "security" / "cacerts"
+    try:
+        if cacerts_dir.is_dir() and len(list(cacerts_dir.iterdir())) >= 10:
+            return
+    except OSError:
+        pass
+    if os.name != "nt":
+        return
+    try:
+        import base64
+        import ssl
+        certs = ssl.enum_certificates("ROOT")
+        if not certs:
+            return
+        cacerts_dir.mkdir(parents=True, exist_ok=True)
+        counts = {}
+        for cert_der, encoding, trust in certs:
+            if encoding != "x509_asn" or not cert_der:
+                continue
+            try:
+                h = _cert_subject_hash_old(cert_der)
+                if not h:
+                    continue
+                idx = counts.get(h, 0)
+                counts[h] = idx + 1
+                b64 = base64.encodebytes(cert_der).decode("ascii")
+                pem = "-----BEGIN CERTIFICATE-----\n" + b64 + "-----END CERTIFICATE-----\n"
+                (cacerts_dir / f"{h}.{idx}").write_text(pem, encoding="ascii")
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+
 def launch_apk(apk_path: str) -> subprocess.Popen:
     root = get_install_root()
+    ensure_windows_cacerts(root)
     cfg = load_config()
     save_config(cfg)  # ensure gps.txt is up to date
     loader = root / "afw-loader.exe"

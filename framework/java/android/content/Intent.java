@@ -127,6 +127,9 @@ public class Intent implements Parcelable, Cloneable {
     public void setExtrasClassLoader(ClassLoader loader) { mExtras.setClassLoader(loader); }
     public Intent putExtra(String k, String v) { mExtras.putString(k, v); return this; }
     public Intent putExtra(String k, CharSequence v) { mExtras.putCharSequence(k, v); return this; }
+    public Intent putExtra(String k, byte v) { mExtras.putByte(k, v); return this; }
+    public Intent putExtra(String k, char v) { mExtras.putChar(k, v); return this; }
+    public Intent putExtra(String k, short v) { mExtras.putShort(k, v); return this; }
     public Intent putExtra(String k, int v) { mExtras.putInt(k, v); return this; }
     public Intent putExtra(String k, long v) { mExtras.putLong(k, v); return this; }
     public Intent putExtra(String k, float v) { mExtras.putFloat(k, v); return this; }
@@ -134,10 +137,30 @@ public class Intent implements Parcelable, Cloneable {
     public Intent putExtra(String k, boolean v) { mExtras.putBoolean(k, v); return this; }
     public Intent putExtra(String k, byte[] v) { mExtras.putByteArray(k, v); return this; }
     public Intent putExtra(String k, int[] v) { mExtras.putIntArray(k, v); return this; }
+    public Intent putExtra(String k, long[] v) { mExtras.putLongArray(k, v); return this; }
+    public Intent putExtra(String k, float[] v) { mExtras.putFloatArray(k, v); return this; }
     public Intent putExtra(String k, String[] v) { mExtras.putStringArray(k, v); return this; }
+    public Intent putExtra(String k, CharSequence[] v) { mExtras.putCharSequenceArray(k, v); return this; }
+    public Intent putExtra(String k, Parcelable[] v) { mExtras.putParcelableArray(k, v); return this; }
     public Intent putExtra(String k, Bundle v) { mExtras.putBundle(k, v); return this; }
     public Intent putExtra(String k, Parcelable v) { mExtras.putParcelable(k, v); return this; }
     public Intent putExtra(String k, Serializable v) { mExtras.putSerializable(k, v); return this; }
+    public Intent putParcelableArrayListExtra(String k, java.util.ArrayList<? extends Parcelable> v) {
+        mExtras.putParcelableArrayList(k, v);
+        return this;
+    }
+    public Intent putStringArrayListExtra(String k, java.util.ArrayList<String> v) {
+        mExtras.putStringArrayList(k, v);
+        return this;
+    }
+    public Intent putIntegerArrayListExtra(String k, java.util.ArrayList<Integer> v) {
+        mExtras.putIntegerArrayList(k, v);
+        return this;
+    }
+    public Intent putCharSequenceArrayListExtra(String k, java.util.ArrayList<CharSequence> v) {
+        mExtras.putCharSequenceArrayList(k, v);
+        return this;
+    }
     public Intent putExtras(Bundle b) { mExtras.putAll(b); return this; }
     public Intent putExtras(Intent src) { if (src != null) mExtras.putAll(src.mExtras); return this; }
     public Intent replaceExtras(Bundle extras) {
@@ -166,12 +189,22 @@ public class Intent implements Parcelable, Cloneable {
     public boolean getBooleanExtra(String k, boolean def) { return mExtras.getBoolean(k, def); }
     public int[] getIntArrayExtra(String k) { return mExtras.getIntArray(k); }
     public String[] getStringArrayExtra(String k) { return mExtras.getStringArray(k); }
+    public CharSequence[] getCharSequenceArrayExtra(String k) { return mExtras.getCharSequenceArray(k); }
+    public Parcelable[] getParcelableArrayExtra(String k) { return mExtras.getParcelableArray(k); }
     public Bundle getBundleExtra(String k) { return mExtras.getBundle(k); }
     public <T extends Parcelable> T getParcelableExtra(String k) { return mExtras.getParcelable(k); }
     public <T> T getParcelableExtra(String k, Class<T> clazz) { return mExtras.getParcelable(k, clazz); }
     public <T> T[] getParcelableArrayExtra(String k, Class<T> clazz) { return mExtras.getParcelableArray(k, clazz); }
+    public <T extends Parcelable> java.util.ArrayList<T> getParcelableArrayListExtra(String k) {
+        return mExtras.getParcelableArrayList(k);
+    }
     public <T> java.util.ArrayList<T> getParcelableArrayListExtra(String k, Class<? extends T> clazz) {
         return mExtras.getParcelableArrayList(k, clazz);
+    }
+    public java.util.ArrayList<String> getStringArrayListExtra(String k) { return mExtras.getStringArrayList(k); }
+    public java.util.ArrayList<Integer> getIntegerArrayListExtra(String k) { return mExtras.getIntegerArrayList(k); }
+    public java.util.ArrayList<CharSequence> getCharSequenceArrayListExtra(String k) {
+        return mExtras.getCharSequenceArrayList(k);
     }
     public Serializable getSerializableExtra(String k) { return mExtras.getSerializable(k); }
     public <T extends Serializable> T getSerializableExtra(String k, Class<T> clazz) {

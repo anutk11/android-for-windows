@@ -237,8 +237,23 @@ public class Resources {
                     || name.endsWith("Color") || name.endsWith("Background")));
             if (isColorAttr) {
                 outValue.type = TypedValue.TYPE_INT_COLOR_ARGB8;
-                outValue.data = (name != null && (name.contains("Surface") || name.contains("Background")))
-                    ? 0xFF1E1E24 : 0xFF6200EE;
+                boolean isBg = (resid == 0x01010031 || resid == 0x01010054
+                    || (name != null && (name.contains("Background") || name.contains("Surface"))));
+                boolean isText = (resid == 0x01010036 || resid == 0x01010038 || resid == 0x01010039
+                    || (name != null && (name.startsWith("textColor") || name.contains("OnSurface")
+                        || name.contains("OnBackground") || name.contains("TextColor"))));
+                boolean isSecondaryText = (resid == 0x01010038 || resid == 0x01010039
+                    || (name != null && (name.contains("Secondary") || name.contains("Tertiary")
+                        || name.contains("Hint") || name.contains("Variant"))));
+                if (isBg) {
+                    outValue.data = 0xFFFAFAFA;
+                } else if (isSecondaryText) {
+                    outValue.data = 0xFF616161;
+                } else if (isText) {
+                    outValue.data = 0xFF212121;
+                } else {
+                    outValue.data = 0xFF1A73E8;
+                }
                 outValue.resourceId = resid;
                 outValue.string = null;
                 return true;
