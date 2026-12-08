@@ -121,6 +121,7 @@ public final class AfwAxml {
         public final List<ProviderEntry> providers = new ArrayList<>();
         public final Map<String, Object> appMetaData = new HashMap<>();
         public final Map<String, Integer> activityThemes = new HashMap<>();
+        public final List<String> hosts = new ArrayList<>();
     }
 
     private static int u16(byte[] b, int off) {
@@ -826,6 +827,12 @@ public final class AfwAxml {
                         String n = item.attrString("name");
                         if ("action".equals(item.tag) && "android.intent.action.MAIN".equals(n)) hasMain = true;
                         if ("category".equals(item.tag) && "android.intent.category.LAUNCHER".equals(n)) hasLauncher = true;
+                        if ("data".equals(item.tag)) {
+                            String host = resolveAttrString(item.attr("host"), resStrings);
+                            if (host != null && !host.isEmpty() && !info.hosts.contains(host)) {
+                                info.hosts.add(host);
+                            }
+                        }
                     }
                 }
                 if (info.mainActivity == null && hasMain && hasLauncher && full != null) {

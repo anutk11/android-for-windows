@@ -112,6 +112,15 @@ public abstract class Drawable {
     public void setTintMode(PorterDuff.Mode tintMode) { mTintMode = tintMode; }
     public void setTintBlendMode(BlendMode blendMode) { mTintBlendMode = blendMode; }
 
+    public android.graphics.BlendModeColorFilter updateBlendModeFilter(
+            android.graphics.BlendModeColorFilter tintFilter,
+            ColorStateList tint,
+            BlendMode tintMode) {
+        if (tint == null || tintMode == null) return null;
+        int color = tint.getColorForState(getState(), 0);
+        return new android.graphics.BlendModeColorFilter(color, tintMode);
+    }
+
     public void setHotspot(float x, float y) {}
     public void setHotspotBounds(int left, int top, int right, int bottom) {}
     public void getHotspotBounds(Rect outRect) { if (outRect != null) outRect.set(mBounds); }

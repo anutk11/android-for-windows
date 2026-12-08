@@ -311,6 +311,10 @@ public abstract class Context {
     public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, String broadcastPermission, Handler scheduler, int flags) {
         return com.afw.AfwLauncher.registerReceiver(receiver, filter, scheduler);
     }
+    public Intent registerReceiverAsUser(BroadcastReceiver receiver, android.os.UserHandle user,
+            IntentFilter filter, String broadcastPermission, Handler scheduler) {
+        return registerReceiver(receiver, filter, broadcastPermission, scheduler);
+    }
     public void unregisterReceiver(BroadcastReceiver receiver) {
         com.afw.AfwLauncher.unregisterReceiver(receiver);
     }
