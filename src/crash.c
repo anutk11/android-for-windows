@@ -204,8 +204,10 @@ static LONG CALLBACK probe_veh_handler(EXCEPTION_POINTERS *ep) {
         return EXCEPTION_CONTINUE_SEARCH;
     if (InterlockedExchange(&g_probe_veh_logged, 1) == 0) {
         on_crash(ep);
-        afw_syscall_probe_summary();
-        afw_syscall_report();
+        if (afw_syscall_probe_log) {
+            afw_syscall_probe_summary();
+            afw_syscall_report();
+        }
         fflush(stdout);
         fflush(stderr);
     }

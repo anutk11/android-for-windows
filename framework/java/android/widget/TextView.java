@@ -417,7 +417,10 @@ public class TextView extends View {
         String[] lines = s.isEmpty() ? new String[]{""} : s.split("\n", -1);
         float maxW = 0f;
         for (String line : lines) maxW = Math.max(maxW, mPaint.measureText(line));
-        float lineH = mPaint.getTextSize() * 1.35f;
+        float asc = -mPaint.ascent();
+        float desc = mPaint.descent();
+        float glyphH = asc + desc;
+        float lineH = Math.max(mPaint.getTextSize() * 1.25f, glyphH);
         int dwL = mCompoundDrawables[0] != null ? Math.max(24, mCompoundDrawables[0].getIntrinsicWidth()) : 0;
         int dwT = mCompoundDrawables[1] != null ? Math.max(24, mCompoundDrawables[1].getIntrinsicWidth()) : 0;
         int dwR = mCompoundDrawables[2] != null ? Math.max(24, mCompoundDrawables[2].getIntrinsicWidth()) : 0;
@@ -487,13 +490,16 @@ public class TextView extends View {
         int savedColor = mPaint.getColor();
         if (drawingHint) mPaint.setColor(getCurrentHintTextColor());
         String[] lines = s.split("\n", -1);
-        float lineH = mPaint.getTextSize() * 1.35f;
-        float totalH = lines.length * lineH;
+        float asc = -mPaint.ascent();
+        float desc = mPaint.descent();
+        float glyphH = asc + desc;
+        float lineH = Math.max(mPaint.getTextSize() * 1.25f, glyphH);
+        float totalH = (lines.length == 1) ? glyphH : (lines.length * lineH);
         float availW = Math.max(0, w - mPadLeft - mPadRight);
         float availH = Math.max(0, h - mPadTop - mPadBottom);
-        float startY = mPadTop + mPaint.getTextSize();
+        float startY = mPadTop + asc;
         if ((mGravity & Gravity.CENTER_VERTICAL) == Gravity.CENTER_VERTICAL) {
-            startY = mPadTop + (availH - totalH) * 0.5f + mPaint.getTextSize() * 0.85f;
+            startY = mPadTop + Math.max(0f, (availH - totalH) * 0.5f) + asc;
         }
         boolean viewRtl = isLayoutRtl();
         int relH = mGravity & Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK;

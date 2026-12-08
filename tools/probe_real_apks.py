@@ -312,6 +312,7 @@ def main():
                 "--apk", apk,
                 "--runtime-dir=out",
                 "--headless",
+                "--crash-veh",
                 f"--screenshot={bmp}",
                 "--watchdog=45",
             ]
