@@ -587,6 +587,7 @@ public final class AfwLauncher {
                 Activity cur = sActivityStack.peek();
 
                 // 1. Pump all pending Win32 input / resize / quit events
+                boolean resized = false;
                 while (AfwHost.pollEvent(ev) != 0) {
                     int type = ev[0];
                     if (type == AfwHost.EV_QUIT) {
@@ -595,11 +596,14 @@ public final class AfwLauncher {
                     } else if (type == AfwHost.EV_RESIZE) {
                         int nw = Math.max(64, ev[1]);
                         int nh = Math.max(64, ev[2]);
+                        if (nw > 1600 || nh > 1600) {
+                            float sc = 1600.0f / (float) Math.max(nw, nh);
+                            nw = Math.max(64, Math.round(nw * sc));
+                            nh = Math.max(64, Math.round(nh * sc));
+                        }
                         if (nw != width || nh != height) {
                             width = nw; height = nh;
-                            dm.widthPixels = width; dm.heightPixels = height;
-                            fb = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                            canvas = new Canvas(fb);
+                            resized = true;
                         }
                     } else if (type == AfwHost.EV_TOUCH_DOWN || type == AfwHost.EV_TOUCH_MOVE || type == AfwHost.EV_TOUCH_UP) {
                         long now = SystemClock.uptimeMillis();
@@ -613,24 +617,53 @@ public final class AfwLauncher {
                             action = MotionEvent.ACTION_UP;
                         }
                         MotionEvent me = MotionEvent.obtain(sTouchDownTime, now, action, (float) ev[1], (float) ev[2], 0);
-                        cur.dispatchTouchEvent(me);
+                        try {
+                            cur.dispatchTouchEvent(me);
+                        } catch (Throwable t) {
+                            System.err.println("[afw] dispatchTouchEvent error: " + t);
+                            t.printStackTrace(System.err);
+                        }
                     } else if (type == AfwHost.EV_KEY_DOWN || type == AfwHost.EV_KEY_UP) {
                         int action = (type == AfwHost.EV_KEY_DOWN) ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP;
-                        KeyEvent ke = new KeyEvent(action, ev[1]);
-                        if (action == KeyEvent.ACTION_DOWN && ev[1] == KeyEvent.KEYCODE_BACK) {
-                            cur.onBackPressed();
-                        } else {
-                            try {
+                        long now = SystemClock.uptimeMillis();
+                        KeyEvent ke = new KeyEvent(now, now, action, ev[1], 0, ev[3]);
+                        try {
+                            if (action == KeyEvent.ACTION_DOWN && ev[1] == KeyEvent.KEYCODE_BACK) {
+                                cur.onBackPressed();
+                            } else {
                                 cur.dispatchKeyEvent(ke);
-                            } catch (IllegalStateException ise) {
-                                System.err.println("[afw] dispatchKeyEvent ignored: " + ise.getMessage());
                             }
+                        } catch (Throwable t) {
+                            System.err.println("[afw] dispatchKeyEvent error: " + t);
+                            t.printStackTrace(System.err);
                         }
                     } else if (type == AfwHost.EV_CHAR) {
-                        cur.dispatchCharInput((char) ev[1]);
+                        try {
+                            cur.dispatchCharInput((char) ev[1]);
+                        } catch (Throwable t) {
+                            System.err.println("[afw] dispatchCharInput error: " + t);
+                        }
                     } else if (type == AfwHost.EV_SCROLL) {
-                        cur.dispatchMouseWheel(ev[1], ev[2], ev[3]);
+                        try {
+                            cur.dispatchMouseWheel(ev[1], ev[2], ev[3]);
+                        } catch (Throwable t) {
+                            System.err.println("[afw] dispatchMouseWheel error: " + t);
+                        }
                     }
+                }
+                if (resized) {
+                    dm.widthPixels = width; dm.heightPixels = height;
+                    android.content.res.Configuration cfg = sApplication.getResources().getConfiguration();
+                    if (cfg != null) {
+                        cfg.screenWidthDp = width;
+                        cfg.screenHeightDp = height;
+                        cfg.smallestScreenWidthDp = Math.min(width, height);
+                        cfg.orientation = (width > height)
+                            ? android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                            : android.content.res.Configuration.ORIENTATION_PORTRAIT;
+                    }
+                    fb = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                    canvas = new Canvas(fb);
                 }
                 if (!sRunning) break;
 
