@@ -819,6 +819,9 @@ public class Canvas {
                 int xClipL = Math.max(0, mClipL);
                 int xClipR = Math.min(mW, mClipR);
                 float[] xs = new float[nEdges];
+                int[] dirs = new int[nEdges];
+                boolean evenOdd = (path.getFillType() == Path.FillType.EVEN_ODD
+                        || path.getFillType() == Path.FillType.INVERSE_EVEN_ODD);
                 int a = (color >>> 24) & 0xFF;
                 for (int y = yStart; y < yEnd; y++) {
                     float fy = y + 0.5f;
@@ -826,24 +829,45 @@ public class Canvas {
                     for (int e = 0; e < nEdges; e++) {
                         float y0 = ey0[e], y1 = ey1[e];
                         if ((y0 <= fy && y1 > fy) || (y1 <= fy && y0 > fy)) {
-                            xs[nx++] = ex0[e] + (fy - y0) * (ex1[e] - ex0[e]) / (y1 - y0);
+                            xs[nx] = ex0[e] + (fy - y0) * (ex1[e] - ex0[e]) / (y1 - y0);
+                            dirs[nx] = (y1 > y0) ? 1 : -1;
+                            nx++;
                         }
                     }
                     if (nx < 2) continue;
-                    // Insertion sort small intersection array
+                    // Insertion sort small intersection array keeping winding direction paired
                     for (int k = 1; k < nx; k++) {
                         float v = xs[k];
+                        int dv = dirs[k];
                         int j = k - 1;
-                        while (j >= 0 && xs[j] > v) { xs[j + 1] = xs[j]; j--; }
+                        while (j >= 0 && xs[j] > v) {
+                            xs[j + 1] = xs[j];
+                            dirs[j + 1] = dirs[j];
+                            j--;
+                        }
                         xs[j + 1] = v;
+                        dirs[j + 1] = dv;
                     }
                     int row = y * mW;
-                    for (int k = 0; k + 1 < nx; k += 2) {
-                        int x0 = Math.max(xClipL, (int) Math.ceil(xs[k] - 0.5f));
-                        int x1 = Math.min(xClipR, (int) Math.floor(xs[k + 1] + 0.5f));
-                        if (x0 >= x1) continue;
-                        if (a == 255) Arrays.fill(mPixels, row + x0, row + x1, color);
-                        else for (int x = x0; x < x1; x++) mPixels[row + x] = AfwFont.blend(mPixels[row + x], color);
+                    if (evenOdd) {
+                        for (int k = 0; k + 1 < nx; k += 2) {
+                            int x0 = Math.max(xClipL, (int) Math.ceil(xs[k] - 0.5f));
+                            int x1 = Math.min(xClipR, (int) Math.floor(xs[k + 1] + 0.5f));
+                            if (x0 >= x1) continue;
+                            if (a == 255) Arrays.fill(mPixels, row + x0, row + x1, color);
+                            else for (int x = x0; x < x1; x++) mPixels[row + x] = AfwFont.blend(mPixels[row + x], color);
+                        }
+                    } else {
+                        int winding = 0;
+                        for (int k = 0; k + 1 < nx; k++) {
+                            winding += dirs[k];
+                            if (winding == 0) continue;
+                            int x0 = Math.max(xClipL, (int) Math.ceil(xs[k] - 0.5f));
+                            int x1 = Math.min(xClipR, (int) Math.floor(xs[k + 1] + 0.5f));
+                            if (x0 >= x1) continue;
+                            if (a == 255) Arrays.fill(mPixels, row + x0, row + x1, color);
+                            else for (int x = x0; x < x1; x++) mPixels[row + x] = AfwFont.blend(mPixels[row + x], color);
+                        }
                     }
                 }
             }

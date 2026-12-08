@@ -106,15 +106,19 @@ public class Path {
         cubicTo(mLastX + x1, mLastY + y1, mLastX + x2, mLastY + y2, mLastX + x3, mLastY + y3);
     }
     public void arcTo(RectF oval, float startAngle, float sweepAngle, boolean forceMoveTo) {
-        if (oval == null) return;
+        if (oval == null || oval.isEmpty()) return;
         float cx = oval.centerX(), cy = oval.centerY();
         float rx = oval.width() * 0.5f, ry = oval.height() * 0.5f;
-        double a0 = Math.toRadians(startAngle);
-        double a1 = Math.toRadians(startAngle + sweepAngle);
-        float sx = cx + (float) (rx * Math.cos(a0));
-        float sy = cy + (float) (ry * Math.sin(a0));
-        if (forceMoveTo || mCmds.isEmpty()) moveTo(sx, sy); else lineTo(sx, sy);
-        lineTo(cx + (float) (rx * Math.cos(a1)), cy + (float) (ry * Math.sin(a1)));
+        if (rx <= 0f || ry <= 0f) return;
+        float absSweep = Math.abs(sweepAngle);
+        int segs = Math.max(2, Math.min(72, (int) Math.ceil(absSweep / 7.5f)));
+        for (int i = 0; i <= segs; i++) {
+            double ang = Math.toRadians(startAngle + (sweepAngle * i) / segs);
+            float px = cx + (float) (rx * Math.cos(ang));
+            float py = cy + (float) (ry * Math.sin(ang));
+            if (i == 0 && (forceMoveTo || mCmds.isEmpty())) moveTo(px, py);
+            else lineTo(px, py);
+        }
     }
     public void arcTo(RectF oval, float startAngle, float sweepAngle) {
         arcTo(oval, startAngle, sweepAngle, false);
@@ -134,16 +138,32 @@ public class Path {
         if (rect != null) addRect(rect.left, rect.top, rect.right, rect.bottom, dir);
     }
     public void addRect(float left, float top, float right, float bottom, Direction dir) {
-        moveTo(left, top); lineTo(right, top); lineTo(right, bottom); lineTo(left, bottom); close();
+        if (dir == Direction.CCW) {
+            moveTo(left, top); lineTo(left, bottom); lineTo(right, bottom); lineTo(right, top); close();
+        } else {
+            moveTo(left, top); lineTo(right, top); lineTo(right, bottom); lineTo(left, bottom); close();
+        }
     }
     public void addOval(RectF oval, Direction dir) {
-        if (oval != null) addRect(oval, dir);
+        if (oval != null) addOval(oval.left, oval.top, oval.right, oval.bottom, dir);
     }
     public void addOval(float left, float top, float right, float bottom, Direction dir) {
-        addRect(left, top, right, bottom, dir);
+        float cx = (left + right) * 0.5f, cy = (top + bottom) * 0.5f;
+        float rx = Math.abs(right - left) * 0.5f, ry = Math.abs(bottom - top) * 0.5f;
+        if (rx <= 0f || ry <= 0f) return;
+        final int segs = 36;
+        float sign = (dir == Direction.CCW) ? -1f : 1f;
+        for (int i = 0; i < segs; i++) {
+            double a = sign * (2.0 * Math.PI * i / segs);
+            float px = cx + (float) (rx * Math.cos(a));
+            float py = cy + (float) (ry * Math.sin(a));
+            if (i == 0) moveTo(px, py); else lineTo(px, py);
+        }
+        close();
     }
     public void addCircle(float x, float y, float radius, Direction dir) {
-        addRect(x - radius, y - radius, x + radius, y + radius, dir);
+        if (radius <= 0f) return;
+        addOval(x - radius, y - radius, x + radius, y + radius, dir);
     }
     public void addArc(RectF oval, float startAngle, float sweepAngle) {
         arcTo(oval, startAngle, sweepAngle, true);
@@ -151,13 +171,45 @@ public class Path {
     public void addArc(float left, float top, float right, float bottom, float startAngle, float sweepAngle) {
         arcTo(new RectF(left, top, right, bottom), startAngle, sweepAngle, true);
     }
-    public void addRoundRect(RectF rect, float rx, float ry, Direction dir) { addRect(rect, dir); }
-    public void addRoundRect(float left, float top, float right, float bottom, float rx, float ry, Direction dir) {
-        addRect(left, top, right, bottom, dir);
+    public void addRoundRect(RectF rect, float rx, float ry, Direction dir) {
+        if (rect != null) addRoundRect(rect.left, rect.top, rect.right, rect.bottom, rx, ry, dir);
     }
-    public void addRoundRect(RectF rect, float[] radii, Direction dir) { addRect(rect, dir); }
+    public void addRoundRect(float left, float top, float right, float bottom, float rx, float ry, Direction dir) {
+        addRoundRect(left, top, right, bottom, new float[] { rx, ry, rx, ry, rx, ry, rx, ry }, dir);
+    }
+    public void addRoundRect(RectF rect, float[] radii, Direction dir) {
+        if (rect != null) addRoundRect(rect.left, rect.top, rect.right, rect.bottom, radii, dir);
+    }
     public void addRoundRect(float left, float top, float right, float bottom, float[] radii, Direction dir) {
-        addRect(left, top, right, bottom, dir);
+        float w = right - left, h = bottom - top;
+        if (w <= 0f || h <= 0f) return;
+        if (radii == null || radii.length < 8) {
+            addRect(left, top, right, bottom, dir);
+            return;
+        }
+        float hw = w * 0.5f, hh = h * 0.5f;
+        float tlx = Math.max(0f, Math.min(radii[0], hw)), tly = Math.max(0f, Math.min(radii[1], hh));
+        float trx = Math.max(0f, Math.min(radii[2], hw)), try_ = Math.max(0f, Math.min(radii[3], hh));
+        float brx = Math.max(0f, Math.min(radii[4], hw)), bry = Math.max(0f, Math.min(radii[5], hh));
+        float blx = Math.max(0f, Math.min(radii[6], hw)), bly = Math.max(0f, Math.min(radii[7], hh));
+        if (tlx == 0f && tly == 0f && trx == 0f && try_ == 0f && brx == 0f && bry == 0f && blx == 0f && bly == 0f) {
+            addRect(left, top, right, bottom, dir);
+            return;
+        }
+        moveTo(left + tlx, top);
+        lineTo(right - trx, top);
+        if (trx > 0f && try_ > 0f) arcTo(right - 2f * trx, top, right, top + 2f * try_, -90f, 90f, false);
+        else lineTo(right, top);
+        lineTo(right, bottom - bry);
+        if (brx > 0f && bry > 0f) arcTo(right - 2f * brx, bottom - 2f * bry, right, bottom, 0f, 90f, false);
+        else lineTo(right, bottom);
+        lineTo(left + blx, bottom);
+        if (blx > 0f && bly > 0f) arcTo(left, bottom - 2f * bly, left + 2f * blx, bottom, 90f, 90f, false);
+        else lineTo(left, bottom);
+        lineTo(left, top + tly);
+        if (tlx > 0f && tly > 0f) arcTo(left, top, left + 2f * tlx, top + 2f * tly, 180f, 90f, false);
+        else lineTo(left, top);
+        close();
     }
 
     public void addPath(Path src, float dx, float dy) {

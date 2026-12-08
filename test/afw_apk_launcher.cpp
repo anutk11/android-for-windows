@@ -1160,6 +1160,9 @@ int main(int argc, char **argv) {
     setenv("ANDROID_ROOT", art_dir.c_str(), 1);
     setenv("ANDROID_DATA", data_dir.c_str(), 1);
     setenv("ANDROID_LOG_TAGS", "*:w", 1);
+    if (!std::getenv("PATH")) {
+        setenv("PATH", "/system/bin:/system/xbin", 1);
+    }
 
     /* Redirect Android liblog to stderr for warnings/errors. */
     void *h_log = dlopen("liblog.so", RTLD_NOW);

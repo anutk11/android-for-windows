@@ -13,28 +13,68 @@ import java.io.InputStream;
  * with pure-Java WAV fallback, playing through WinMM-backed AudioTrack.
  */
 public class MediaPlayer {
+    public static final int MEDIA_ERROR_UNKNOWN = 1;
+    public static final int MEDIA_ERROR_SERVER_DIED = 100;
+    public static final int MEDIA_ERROR_NOT_VALID_FOR_PROGRESSIVE_PLAYBACK = 200;
+    public static final int MEDIA_ERROR_IO = -1004;
+    public static final int MEDIA_ERROR_MALFORMED = -1007;
+    public static final int MEDIA_ERROR_UNSUPPORTED = -1010;
+    public static final int MEDIA_ERROR_TIMED_OUT = -110;
+
+    public static final int MEDIA_INFO_UNKNOWN = 1;
+    public static final int MEDIA_INFO_STARTED_AS_NEXT = 2;
+    public static final int MEDIA_INFO_VIDEO_RENDERING_START = 3;
+    public static final int MEDIA_INFO_BUFFERING_START = 701;
+    public static final int MEDIA_INFO_BUFFERING_END = 702;
+
     public interface OnCompletionListener { void onCompletion(MediaPlayer mp); }
     public interface OnPreparedListener { void onPrepared(MediaPlayer mp); }
+    public interface OnErrorListener { boolean onError(MediaPlayer mp, int what, int extra); }
+    public interface OnInfoListener { boolean onInfo(MediaPlayer mp, int what, int extra); }
+    public interface OnBufferingUpdateListener { void onBufferingUpdate(MediaPlayer mp, int percent); }
+    public interface OnSeekCompleteListener { void onSeekComplete(MediaPlayer mp); }
+    public interface OnVideoSizeChangedListener { void onVideoSizeChanged(MediaPlayer mp, int width, int height); }
 
     private String mPath;
     private byte[] mPcmData;
     private int mSampleRate = 44100;
     private int mChannels = 2;
     private int mPositionBytes = 0;
+    private int mAudioSessionId = 1;
+    private float mLeftVolume = 1.0f;
+    private float mRightVolume = 1.0f;
     private boolean mLooping = false;
     private volatile boolean mPlaying = false;
     private AudioTrack mTrack;
     private Thread mThread;
+    private MediaPlayer mNextPlayer;
     private OnCompletionListener mCompletionListener;
     private OnPreparedListener mPreparedListener;
+    private OnErrorListener mErrorListener;
+    private OnInfoListener mInfoListener;
+    private OnBufferingUpdateListener mBufferingUpdateListener;
+    private OnSeekCompleteListener mSeekCompleteListener;
+    private OnVideoSizeChangedListener mVideoSizeChangedListener;
 
     public void setLooping(boolean looping) { mLooping = looping; }
     public boolean isLooping() { return mLooping; }
     public boolean isPlaying() { return mPlaying; }
     public void setAudioStreamType(int streamtype) {}
+    public void setAudioAttributes(AudioAttributes attributes) {}
     public void setWakeMode(Context context, int mode) {}
+    public void setVolume(float leftVolume, float rightVolume) { mLeftVolume = leftVolume; mRightVolume = rightVolume; }
+    public void setNextMediaPlayer(MediaPlayer next) { mNextPlayer = next; }
+    public void attachAuxEffect(int effectId) {}
+    public void setAuxEffectSendLevel(float level) {}
+    public int getAudioSessionId() { return mAudioSessionId; }
+    public void setAudioSessionId(int sessionId) { mAudioSessionId = sessionId; }
     public void setOnCompletionListener(OnCompletionListener l) { mCompletionListener = l; }
     public void setOnPreparedListener(OnPreparedListener l) { mPreparedListener = l; }
+    public void setOnErrorListener(OnErrorListener l) { mErrorListener = l; }
+    public void setOnInfoListener(OnInfoListener l) { mInfoListener = l; }
+    public void setOnBufferingUpdateListener(OnBufferingUpdateListener l) { mBufferingUpdateListener = l; }
+    public void setOnSeekCompleteListener(OnSeekCompleteListener l) { mSeekCompleteListener = l; }
+    public void setOnVideoSizeChangedListener(OnVideoSizeChangedListener l) { mVideoSizeChangedListener = l; }
 
     public int getDuration() {
         if (mPcmData == null || mSampleRate <= 0 || mChannels <= 0) return 0;

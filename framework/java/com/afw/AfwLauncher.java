@@ -45,6 +45,7 @@ public final class AfwLauncher {
     private static Map<Integer, String[]> sResStringArrays = new HashMap<>();
     private static Map<Integer, int[]> sResIntArrays = new HashMap<>();
     private static Map<Integer, AfwAxml.StyleBag> sResStyles = new HashMap<>();
+    private static Map<Integer, String> sResTypeNames = new HashMap<>();
     private static final Map<String, String> sArm64Libs = new HashMap<>();
     private static Application sApplication;
     private static final java.util.List<android.content.ContentProvider> sContentProviders = new java.util.ArrayList<>();
@@ -496,7 +497,7 @@ public final class AfwLauncher {
             }
             if (!arscTables.isEmpty()) {
                 AfwAxml.parseResourcesArscAll(arscTables, sResStrings, sResInts, sResNames, sResTypes,
-                    sResStringArrays, sResIntArrays, sResStyles);
+                    sResStringArrays, sResIntArrays, sResStyles, sResTypeNames);
             }
             // Append afw-compat.jar LAST so real APKs always resolve their own bundled
             // androidx.* / com.google.android.material.* first, while minimal APKs still work.
@@ -539,7 +540,7 @@ public final class AfwLauncher {
 
             AssetManager am = new AssetManager(sApkZip, splitZips);
             Resources res = new Resources(am, dm, sResStrings, sResInts, sResNames, sResTypes,
-                sResStringArrays, sResIntArrays, sResStyles);
+                sResStringArrays, sResIntArrays, sResStyles, sResTypeNames);
 
             sAppClassLoader = createUnifiedAppClassLoader(dexClassPaths, libDir);
             Thread.currentThread().setContextClassLoader(sAppClassLoader);

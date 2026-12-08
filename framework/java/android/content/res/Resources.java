@@ -23,6 +23,7 @@ public class Resources {
     private final Map<Integer, String[]> mStringArrays;
     private final Map<Integer, int[]> mIntArrays;
     private final Map<Integer, com.afw.AfwAxml.StyleBag> mStyles;
+    private final Map<Integer, String> mTypeNames;
 
     public static class NotFoundException extends RuntimeException {
         public NotFoundException() {}
@@ -105,6 +106,9 @@ public class Resources {
                     outValue.type = rtype;
                     outValue.data = mInts.get(refId).intValue();
                     outValue.string = null;
+                    if (rtype == TypedValue.TYPE_ATTRIBUTE && theme != null && outValue.data != 0) {
+                        dereferenceTypedValue(outValue, theme, resolveRefs, depth + 1);
+                    }
                 }
             } else if ((refId >>> 16) == 0x0106) {
                 int sys = resolveAndroidSystemColor(refId);
@@ -211,21 +215,21 @@ public class Resources {
                     || "isLightTheme".equals(name) || "isMaterialTheme".equals(name) || "isMaterial3Theme".equals(name)) {
                 outValue.type = TypedValue.TYPE_INT_BOOLEAN;
                 outValue.data = 1;
-                outValue.resourceId = resid;
+                outValue.resourceId = 0;
                 outValue.string = null;
                 return true;
             }
             if ("windowActionBar".equals(name)) {
                 outValue.type = TypedValue.TYPE_INT_BOOLEAN;
                 outValue.data = 0;
-                outValue.resourceId = resid;
+                outValue.resourceId = 0;
                 outValue.string = null;
                 return true;
             }
             if (resid == 0x010102eb || "actionBarSize".equals(name)) {
                 outValue.type = TypedValue.TYPE_DIMENSION;
                 outValue.data = (56 << TypedValue.COMPLEX_MANTISSA_SHIFT) | TypedValue.COMPLEX_UNIT_DIP;
-                outValue.resourceId = resid;
+                outValue.resourceId = 0;
                 outValue.string = null;
                 return true;
             }
@@ -260,7 +264,7 @@ public class Resources {
                 } else {
                     outValue.data = 0xFF1A73E8;
                 }
-                outValue.resourceId = resid;
+                outValue.resourceId = 0;
                 outValue.string = null;
                 return true;
             }
@@ -295,19 +299,27 @@ public class Resources {
 
     public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings,
                      Map<Integer, Integer> ints, Map<Integer, String> names, Map<Integer, Integer> types) {
-        this(assets, metrics, strings, ints, names, types, null, null, null);
+        this(assets, metrics, strings, ints, names, types, null, null, null, null);
     }
 
     public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings,
                      Map<Integer, Integer> ints, Map<Integer, String> names, Map<Integer, Integer> types,
                      Map<Integer, String[]> stringArrays, Map<Integer, int[]> intArrays) {
-        this(assets, metrics, strings, ints, names, types, stringArrays, intArrays, null);
+        this(assets, metrics, strings, ints, names, types, stringArrays, intArrays, null, null);
     }
 
     public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings,
                      Map<Integer, Integer> ints, Map<Integer, String> names, Map<Integer, Integer> types,
                      Map<Integer, String[]> stringArrays, Map<Integer, int[]> intArrays,
                      Map<Integer, com.afw.AfwAxml.StyleBag> styles) {
+        this(assets, metrics, strings, ints, names, types, stringArrays, intArrays, styles, null);
+    }
+
+    public Resources(AssetManager assets, DisplayMetrics metrics, Map<Integer, String> strings,
+                     Map<Integer, Integer> ints, Map<Integer, String> names, Map<Integer, Integer> types,
+                     Map<Integer, String[]> stringArrays, Map<Integer, int[]> intArrays,
+                     Map<Integer, com.afw.AfwAxml.StyleBag> styles,
+                     Map<Integer, String> typeNames) {
         mAssets = assets;
         mMetrics = (metrics != null) ? metrics : new DisplayMetrics();
         mStrings = (strings != null) ? strings : new HashMap<>();
@@ -317,6 +329,7 @@ public class Resources {
         mStringArrays = (stringArrays != null) ? stringArrays : new HashMap<>();
         mIntArrays = (intArrays != null) ? intArrays : new HashMap<>();
         mStyles = (styles != null) ? styles : new HashMap<>();
+        mTypeNames = (typeNames != null) ? typeNames : new HashMap<>();
         mConfig.setToDefaults();
         mConfig.orientation = Configuration.ORIENTATION_PORTRAIT;
         mConfig.densityDpi = 160;
@@ -423,11 +436,15 @@ public class Resources {
         return app != null ? app.getPackageName() : "com.afw.app";
     }
     public String getResourceTypeName(int resid) {
+        String tn = mTypeNames.get(resid);
+        if (tn != null && !tn.isEmpty()) return tn;
         String p = mStrings.get(resid);
         if (p != null) {
             if (p.endsWith(".png") || p.endsWith(".jpg") || p.endsWith(".webp") || p.endsWith(".gif")) return "drawable";
             if (p.contains("/raw/")) return "raw";
             if (p.contains("/layout/")) return "layout";
+            if (p.contains("/color/")) return "color";
+            if (p.contains("/xml/")) return "xml";
         }
         return "drawable";
     }
@@ -437,10 +454,17 @@ public class Resources {
     }
     public int getIdentifier(String name, String defType, String defPackage) {
         if (name == null) return 0;
+        int fallback = 0;
         for (Map.Entry<Integer, String> e : mNames.entrySet()) {
-            if (name.equals(e.getValue())) return e.getKey();
+            if (name.equals(e.getValue())) {
+                int id = e.getKey().intValue();
+                if (defType == null || defType.isEmpty()) return id;
+                String tn = mTypeNames.get(id);
+                if (defType.equals(tn)) return id;
+                if (fallback == 0) fallback = id;
+            }
         }
-        return 0;
+        return fallback;
     }
 
     public InputStream openRawResource(int id) throws IOException {
@@ -661,45 +685,35 @@ public class Resources {
     }
 
     public int getColor(int id, Theme theme) {
+        return getColorInternal(id, theme, 0);
+    }
+
+    private int getColorInternal(int id, Theme theme, int depth) {
+        if (id == 0 || depth > 8) return 0xFFE0E0E0;
         Integer v = mInts.get(id);
-        if (v != null) return v;
+        if (v != null) {
+            Integer t = mTypes.get(id);
+            if (t != null && t.intValue() == TypedValue.TYPE_ATTRIBUTE && v.intValue() != 0) {
+                TypedValue tv = new TypedValue();
+                Theme th = (theme != null) ? theme : newTheme();
+                if (th.resolveAttribute(v.intValue(), tv, true)) {
+                    if (tv.type >= 0x1c && tv.type <= 0x1f) return tv.data;
+                    if (tv.resourceId != 0 && tv.resourceId != id) {
+                        return getColorInternal(tv.resourceId, theme, depth + 1);
+                    }
+                }
+                return 0xFFE0E0E0;
+            }
+            return v.intValue();
+        }
         if ((id >>> 16) == 0x0106) {
             int sys = resolveAndroidSystemColor(id);
             if (sys != Integer.MIN_VALUE) return sys;
         }
         String path = mStrings.get(id);
         if (path != null && path.endsWith(".xml") && mAssets != null) {
-            try (InputStream in = mAssets.openRawPath(path);
-                 java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
-                byte[] buf = new byte[2048];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                com.afw.AfwAxml.Node root = com.afw.AfwAxml.parseXml(out.toByteArray());
-                if (root != null && "selector".equals(root.tag)) {
-                    int fallback = 0;
-                    for (com.afw.AfwAxml.Node ch : root.children) {
-                        if (!"item".equals(ch.tag)) continue;
-                        com.afw.AfwAxml.Attr ca = ch.attr("color");
-                        if (ca == null) continue;
-                        int col = 0;
-                        if (ca.valueType >= 0x1c && ca.valueType <= 0x1f) col = ca.valueData;
-                        else if (ca.valueType == com.afw.AfwAxml.TYPE_REFERENCE && ca.valueData != 0 && ca.valueData != id) {
-                            col = getColor(ca.valueData, theme);
-                        } else if (ca.valueType == TypedValue.TYPE_ATTRIBUTE && ca.valueData != 0) {
-                            TypedValue tv = new TypedValue();
-                            Theme t = (theme != null) ? theme : newTheme();
-                            if (t.resolveAttribute(ca.valueData, tv, true) && tv.type >= 0x1c && tv.type <= 0x1f) {
-                                col = tv.data;
-                            }
-                        }
-                        if (col != 0) {
-                            fallback = col;
-                            if (ch.attrs.size() == 1) return col; // default state item
-                        }
-                    }
-                    if (fallback != 0) return fallback;
-                }
-            } catch (Throwable ignored) {}
+            ColorStateList csl = inflateColorStateListPath(path, id, theme, depth);
+            if (csl != null) return csl.getDefaultColor();
         }
         return 0xFFE0E0E0;
     }
@@ -709,7 +723,195 @@ public class Resources {
     }
 
     public ColorStateList getColorStateList(int id, Theme theme) {
-        return ColorStateList.valueOf(getColor(id, theme));
+        return getColorStateListInternal(id, theme, 0);
+    }
+
+    private ColorStateList getColorStateListInternal(int id, Theme theme, int depth) {
+        if (id == 0 || depth > 8) return ColorStateList.valueOf(0xFFE0E0E0);
+        Integer v = mInts.get(id);
+        if (v != null) {
+            Integer t = mTypes.get(id);
+            if (t != null && t.intValue() == TypedValue.TYPE_ATTRIBUTE && v.intValue() != 0) {
+                TypedValue tv = new TypedValue();
+                Theme th = (theme != null) ? theme : newTheme();
+                if (th.resolveAttribute(v.intValue(), tv, true)) {
+                    if (tv.type >= 0x1c && tv.type <= 0x1f) return ColorStateList.valueOf(tv.data);
+                    if (tv.resourceId != 0 && tv.resourceId != id) {
+                        return getColorStateListInternal(tv.resourceId, theme, depth + 1);
+                    }
+                }
+                return ColorStateList.valueOf(0xFFE0E0E0);
+            }
+            return ColorStateList.valueOf(v.intValue());
+        }
+        if ((id >>> 16) == 0x0106) {
+            int sys = resolveAndroidSystemColor(id);
+            if (sys != Integer.MIN_VALUE) return ColorStateList.valueOf(sys);
+        }
+        String path = mStrings.get(id);
+        if (path != null && path.endsWith(".xml") && mAssets != null) {
+            ColorStateList csl = inflateColorStateListPath(path, id, theme, depth);
+            if (csl != null) return csl;
+        }
+        return ColorStateList.valueOf(0xFFE0E0E0);
+    }
+
+    private static int stateAttrIdForName(String name) {
+        if (name == null) return 0;
+        switch (name) {
+            case "state_focused": return 0x0101009c;
+            case "state_window_focused": return 0x0101009d;
+            case "state_enabled": return 0x0101009e;
+            case "state_checkable": return 0x0101009f;
+            case "state_checked": return 0x010100a0;
+            case "state_selected": return 0x010100a1;
+            case "state_active": return 0x010100a2;
+            case "state_single": return 0x010100a3;
+            case "state_first": return 0x010100a4;
+            case "state_middle": return 0x010100a5;
+            case "state_last": return 0x010100a6;
+            case "state_pressed": return 0x010100a7;
+            case "state_expanded": return 0x010100a8;
+            case "state_empty": return 0x010100a9;
+            case "state_above_anchor": return 0x010100aa;
+            case "state_activated": return 0x010102fe;
+            case "state_accelerated": return 0x0101031b;
+            case "state_hovered": return 0x01010367;
+            case "state_drag_can_accept": return 0x01010368;
+            case "state_drag_hovered": return 0x01010369;
+            default: return 0;
+        }
+    }
+
+    private float resolveAttrFloat(com.afw.AfwAxml.Attr a, Theme theme, float fallback) {
+        if (a == null) return fallback;
+        if (a.valueType == com.afw.AfwAxml.TYPE_FLOAT) return Float.intBitsToFloat(a.valueData);
+        if (a.valueType == com.afw.AfwAxml.TYPE_INT_DEC || a.valueType == com.afw.AfwAxml.TYPE_INT_HEX) {
+            return (float) a.valueData;
+        }
+        if (a.valueType == 0x06) { // TYPE_FRACTION
+            return TypedValue.complexToFraction(a.valueData, 1f, 1f);
+        }
+        if (a.valueType == com.afw.AfwAxml.TYPE_REFERENCE && a.valueData != 0) {
+            return getFloat(a.valueData);
+        }
+        if (a.valueType == TypedValue.TYPE_ATTRIBUTE && a.valueData != 0) {
+            TypedValue tv = new TypedValue();
+            Theme th = (theme != null) ? theme : newTheme();
+            if (th.resolveAttribute(a.valueData, tv, true)) {
+                if (tv.type == TypedValue.TYPE_FLOAT) return Float.intBitsToFloat(tv.data);
+                if (tv.type == TypedValue.TYPE_INT_DEC || tv.type == TypedValue.TYPE_INT_HEX) return (float) tv.data;
+                if (tv.type == TypedValue.TYPE_FRACTION) return TypedValue.complexToFraction(tv.data, 1f, 1f);
+            }
+        }
+        if (a.stringValue != null && !a.stringValue.isEmpty()) {
+            try { return Float.parseFloat(a.stringValue.trim()); } catch (NumberFormatException ignored) {}
+        }
+        return fallback;
+    }
+
+    private static int modulateColor(int baseColor, float alphaMod, float lStar) {
+        int a = (baseColor >>> 24) & 0xFF;
+        int r = (baseColor >>> 16) & 0xFF;
+        int g = (baseColor >>> 8) & 0xFF;
+        int b = baseColor & 0xFF;
+        if (lStar >= 0f && lStar <= 100f) {
+            double targetY = (lStar <= 8.0) ? (lStar / 903.3) : Math.pow((lStar + 16.0) / 116.0, 3.0);
+            double lr = Math.pow(r / 255.0, 2.2);
+            double lg = Math.pow(g / 255.0, 2.2);
+            double lb = Math.pow(b / 255.0, 2.2);
+            double curY = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+            if (targetY > curY && curY < 0.999) {
+                double f = (targetY - curY) / (1.0 - curY);
+                lr += (1.0 - lr) * f;
+                lg += (1.0 - lg) * f;
+                lb += (1.0 - lb) * f;
+            } else if (targetY < curY && curY > 0.001) {
+                double f = targetY / curY;
+                lr *= f;
+                lg *= f;
+                lb *= f;
+            }
+            r = Math.max(0, Math.min(255, (int) Math.round(Math.pow(Math.max(0.0, Math.min(1.0, lr)), 1.0 / 2.2) * 255.0)));
+            g = Math.max(0, Math.min(255, (int) Math.round(Math.pow(Math.max(0.0, Math.min(1.0, lg)), 1.0 / 2.2) * 255.0)));
+            b = Math.max(0, Math.min(255, (int) Math.round(Math.pow(Math.max(0.0, Math.min(1.0, lb)), 1.0 / 2.2) * 255.0)));
+        }
+        int outA = Math.max(0, Math.min(255, Math.round(a * alphaMod)));
+        return (outA << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    private ColorStateList inflateColorStateListPath(String path, int selfId, Theme theme, int depth) {
+        if (depth > 8 || path == null || mAssets == null) return null;
+        try (InputStream in = mAssets.openRawPath(path);
+             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+            byte[] buf = new byte[2048];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            com.afw.AfwAxml.Node root = com.afw.AfwAxml.parseXml(out.toByteArray());
+            if (root == null || !"selector".equals(root.tag)) return null;
+            java.util.List<int[]> stateList = new java.util.ArrayList<>();
+            java.util.List<Integer> colorList = new java.util.ArrayList<>();
+            for (com.afw.AfwAxml.Node ch : root.children) {
+                if (!"item".equals(ch.tag)) continue;
+                com.afw.AfwAxml.Attr ca = ch.attr("color");
+                if (ca == null) continue;
+                int baseColor;
+                boolean resolved = false;
+                if (ca.valueType >= 0x1c && ca.valueType <= 0x1f) {
+                    baseColor = ca.valueData;
+                    resolved = true;
+                } else if (ca.valueType == com.afw.AfwAxml.TYPE_REFERENCE && ca.valueData != 0 && ca.valueData != selfId) {
+                    baseColor = getColorInternal(ca.valueData, theme, depth + 1);
+                    resolved = true;
+                } else if (ca.valueType == TypedValue.TYPE_ATTRIBUTE && ca.valueData != 0) {
+                    TypedValue tv = new TypedValue();
+                    Theme t = (theme != null) ? theme : newTheme();
+                    if (t.resolveAttribute(ca.valueData, tv, true)) {
+                        if (tv.type >= 0x1c && tv.type <= 0x1f) {
+                            baseColor = tv.data;
+                            resolved = true;
+                        } else if (tv.resourceId != 0 && tv.resourceId != selfId) {
+                            baseColor = getColorInternal(tv.resourceId, theme, depth + 1);
+                            resolved = true;
+                        } else {
+                            baseColor = 0;
+                        }
+                    } else {
+                        baseColor = 0;
+                    }
+                } else {
+                    baseColor = 0;
+                }
+                if (!resolved) continue;
+
+                float alphaMod = resolveAttrFloat(ch.attr("alpha"), theme, 1.0f);
+                float lStar = resolveAttrFloat(ch.attr("lStar"), theme, -1.0f);
+                int finalColor = modulateColor(baseColor, alphaMod, lStar);
+
+                int[] tmpStates = new int[ch.attrs.size()];
+                int stCount = 0;
+                for (com.afw.AfwAxml.Attr a : ch.attrs) {
+                    if ("color".equals(a.name) || "alpha".equals(a.name) || "lStar".equals(a.name)) continue;
+                    int stId = (a.resourceId != 0) ? a.resourceId : stateAttrIdForName(a.name);
+                    if (stId == 0) continue;
+                    tmpStates[stCount++] = (a.valueData != 0) ? stId : -stId;
+                }
+                int[] itemStates = new int[stCount];
+                System.arraycopy(tmpStates, 0, itemStates, 0, stCount);
+                stateList.add(itemStates);
+                colorList.add(Integer.valueOf(finalColor));
+            }
+            if (!colorList.isEmpty()) {
+                int[][] states = new int[stateList.size()][];
+                int[] colors = new int[colorList.size()];
+                for (int i = 0; i < colorList.size(); i++) {
+                    states[i] = stateList.get(i);
+                    colors[i] = colorList.get(i).intValue();
+                }
+                return new ColorStateList(states, colors);
+            }
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     private final Map<Integer, android.graphics.Bitmap> mBitmapCache = new HashMap<>();
@@ -754,7 +956,19 @@ public class Resources {
             return new android.graphics.drawable.VectorDrawable();
         }
         Integer col = mInts.get(id);
-        if (col != null) return new ColorDrawable(col);
+        if (col != null) {
+            Integer t = mTypes.get(id);
+            if (t != null && t.intValue() == TypedValue.TYPE_ATTRIBUTE && col.intValue() != 0) {
+                TypedValue tv = new TypedValue();
+                Theme th = (theme != null) ? theme : newTheme();
+                if (th.resolveAttribute(col.intValue(), tv, true)) {
+                    if (tv.type >= 0x1c && tv.type <= 0x1f) return new ColorDrawable(tv.data);
+                    if (tv.resourceId != 0 && tv.resourceId != id) return getDrawable(tv.resourceId, theme);
+                }
+                return new ColorDrawable(0x00000000);
+            }
+            return new ColorDrawable(col.intValue());
+        }
         if ((id >>> 16) == 0x0106) {
             int sys = resolveAndroidSystemColor(id);
             if (sys != Integer.MIN_VALUE) return new ColorDrawable(sys);
@@ -779,10 +993,33 @@ public class Resources {
         return fallback;
     }
 
+    private ColorStateList resolveAttrColorStateList(com.afw.AfwAxml.Attr ca, Theme theme) {
+        if (ca == null) return null;
+        if (ca.valueType == com.afw.AfwAxml.TYPE_REFERENCE && ca.valueData != 0) {
+            return getColorStateList(ca.valueData, theme);
+        }
+        if (ca.valueType == TypedValue.TYPE_ATTRIBUTE && ca.valueData != 0) {
+            TypedValue tv = new TypedValue();
+            Theme t = (theme != null) ? theme : newTheme();
+            if (t.resolveAttribute(ca.valueData, tv, true)) {
+                if (tv.type >= 0x1c && tv.type <= 0x1f) return ColorStateList.valueOf(tv.data);
+                if (tv.resourceId != 0) return getColorStateList(tv.resourceId, theme);
+            }
+            return null;
+        }
+        if (ca.valueType >= 0x1c && ca.valueType <= 0x1f) {
+            return ColorStateList.valueOf(ca.valueData);
+        }
+        return null;
+    }
+
     private float resolveAttrDimenPx(com.afw.AfwAxml.Attr da, float fallback) {
         if (da == null) return fallback;
         if (da.valueType == com.afw.AfwAxml.TYPE_DIMENSION) {
             return TypedValue.complexToDimension(da.valueData, mMetrics);
+        }
+        if (da.valueType == com.afw.AfwAxml.TYPE_FLOAT) {
+            return Float.intBitsToFloat(da.valueData);
         }
         if (da.valueType == com.afw.AfwAxml.TYPE_REFERENCE && da.valueData != 0) {
             return getDimension(da.valueData);
@@ -793,35 +1030,91 @@ public class Resources {
         return fallback;
     }
 
+    private static android.graphics.drawable.GradientDrawable.Orientation angleToOrientation(int angle) {
+        int a = ((angle % 360) + 360) % 360;
+        switch (a) {
+            case 0: return android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT;
+            case 45: return android.graphics.drawable.GradientDrawable.Orientation.BL_TR;
+            case 90: return android.graphics.drawable.GradientDrawable.Orientation.BOTTOM_TOP;
+            case 135: return android.graphics.drawable.GradientDrawable.Orientation.BR_TL;
+            case 180: return android.graphics.drawable.GradientDrawable.Orientation.RIGHT_LEFT;
+            case 225: return android.graphics.drawable.GradientDrawable.Orientation.TR_BL;
+            case 270: return android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM;
+            case 315: return android.graphics.drawable.GradientDrawable.Orientation.TL_BR;
+            default: return android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT;
+        }
+    }
+
     private Drawable parseDrawableNode(com.afw.AfwAxml.Node node, Theme theme, int depth) {
         if (node == null || depth > 8) return null;
         String tag = node.tag;
         if ("vector".equals(tag) || "animated-vector".equals(tag)) {
-            return android.graphics.drawable.VectorDrawable.fromAxml(node, this);
+            return android.graphics.drawable.VectorDrawable.fromAxml(node, this, theme);
         }
         if ("shape".equals(tag)) {
             android.graphics.drawable.GradientDrawable gd = new android.graphics.drawable.GradientDrawable();
             com.afw.AfwAxml.Attr sa = node.attr("shape");
-            if (sa != null && sa.valueData == 1) {
-                gd.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            if (sa != null) {
+                int sh = sa.valueData;
+                if (sh >= 0 && sh <= 3) gd.setShape(sh);
             }
             for (com.afw.AfwAxml.Node ch : node.children) {
                 if ("solid".equals(ch.tag)) {
-                    int c = resolveAttrColor(ch.attr("color"), theme, 0);
-                    if (c != 0) gd.setColor(c);
+                    ColorStateList csl = resolveAttrColorStateList(ch.attr("color"), theme);
+                    if (csl != null) gd.setColor(csl);
                 } else if ("gradient".equals(ch.tag)) {
-                    int c = resolveAttrColor(ch.attr("startColor"), theme, 0);
-                    if (c == 0) c = resolveAttrColor(ch.attr("centerColor"), theme, 0);
-                    if (c == 0) c = resolveAttrColor(ch.attr("endColor"), theme, 0);
-                    if (c != 0) gd.setColor(c);
+                    com.afw.AfwAxml.Attr startA = ch.attr("startColor");
+                    com.afw.AfwAxml.Attr centerA = ch.attr("centerColor");
+                    com.afw.AfwAxml.Attr endA = ch.attr("endColor");
+                    int sc = resolveAttrColor(startA, theme, 0);
+                    int ec = resolveAttrColor(endA, theme, 0);
+                    if (centerA != null) {
+                        int cc = resolveAttrColor(centerA, theme, 0);
+                        gd.setColors(new int[] { sc, cc, ec });
+                    } else if (startA != null || endA != null) {
+                        gd.setColors(new int[] { sc, ec });
+                    }
+                    com.afw.AfwAxml.Attr angA = ch.attr("angle");
+                    if (angA != null) {
+                        int angle = (angA.valueType == com.afw.AfwAxml.TYPE_FLOAT)
+                            ? Math.round(Float.intBitsToFloat(angA.valueData)) : angA.valueData;
+                        gd.setOrientation(angleToOrientation(angle));
+                    }
+                    com.afw.AfwAxml.Attr typeA = ch.attr("type");
+                    if (typeA != null) gd.setGradientType(typeA.valueData);
+                    com.afw.AfwAxml.Attr cxA = ch.attr("centerX");
+                    com.afw.AfwAxml.Attr cyA = ch.attr("centerY");
+                    if (cxA != null || cyA != null) {
+                        gd.setGradientCenter(resolveAttrFloat(cxA, theme, 0.5f), resolveAttrFloat(cyA, theme, 0.5f));
+                    }
+                    com.afw.AfwAxml.Attr grA = ch.attr("gradientRadius");
+                    if (grA != null) {
+                        float gr = resolveAttrDimenPx(grA, 0.5f);
+                        if (gr > 0f) gd.setGradientRadius(gr);
+                    }
                 } else if ("corners".equals(ch.tag)) {
-                    float rad = resolveAttrDimenPx(ch.attr("radius"), -1f);
-                    if (rad < 0f) rad = resolveAttrDimenPx(ch.attr("topLeftRadius"), 0f);
-                    if (rad > 0f) gd.setCornerRadius(rad);
+                    float baseRad = Math.max(0f, resolveAttrDimenPx(ch.attr("radius"), 0f));
+                    com.afw.AfwAxml.Attr tlA = ch.attr("topLeftRadius");
+                    com.afw.AfwAxml.Attr trA = ch.attr("topRightRadius");
+                    com.afw.AfwAxml.Attr brA = ch.attr("bottomRightRadius");
+                    com.afw.AfwAxml.Attr blA = ch.attr("bottomLeftRadius");
+                    if (tlA != null || trA != null || brA != null || blA != null) {
+                        float tl = Math.max(0f, resolveAttrDimenPx(tlA, baseRad));
+                        float tr = Math.max(0f, resolveAttrDimenPx(trA, baseRad));
+                        float br = Math.max(0f, resolveAttrDimenPx(brA, baseRad));
+                        float bl = Math.max(0f, resolveAttrDimenPx(blA, baseRad));
+                        gd.setCornerRadii(new float[] { tl, tl, tr, tr, br, br, bl, bl });
+                    } else if (baseRad > 0f) {
+                        gd.setCornerRadius(baseRad);
+                    }
                 } else if ("stroke".equals(ch.tag)) {
                     int sw = Math.max(1, Math.round(resolveAttrDimenPx(ch.attr("width"), 0f)));
-                    int sc = resolveAttrColor(ch.attr("color"), theme, 0);
-                    if (sc != 0) gd.setStroke(sw, sc);
+                    ColorStateList scsl = resolveAttrColorStateList(ch.attr("color"), theme);
+                    if (scsl != null) gd.setStroke(sw, scsl);
+                } else if ("size".equals(ch.tag)) {
+                    int w = Math.round(resolveAttrDimenPx(ch.attr("width"), -1f));
+                    int h = Math.round(resolveAttrDimenPx(ch.attr("height"), -1f));
+                    if (w >= 0 || h >= 0) gd.setSize(w, h);
                 }
             }
             return gd;
@@ -1002,8 +1295,19 @@ public class Resources {
             outValue.string = null;
             return;
         }
+        if ((id >>> 16) == 0x0106) {
+            int sys = resolveAndroidSystemColor(id);
+            if (sys != Integer.MIN_VALUE) {
+                outValue.type = TypedValue.TYPE_INT_COLOR_ARGB8;
+                outValue.data = sys;
+                outValue.resourceId = id;
+                outValue.string = null;
+                return;
+            }
+        }
         outValue.type = TypedValue.TYPE_NULL;
         outValue.data = 0;
+        outValue.resourceId = 0;
         outValue.string = null;
     }
 

@@ -1008,6 +1008,9 @@ public class View implements Drawable.Callback {
     public void setAllowedHandwritingDelegatePackage(String allowedPackageName) {}
     public void setAllowedHandwritingDelegatorPackage(String allowedPackageName) {}
     public long getUniqueDrawingId() { return System.identityHashCode(this) & 0xFFFFFFFFL; }
+    private boolean mHasTransientState = false;
+    public boolean hasTransientState() { return mHasTransientState; }
+    public void setHasTransientState(boolean hasTransientState) { mHasTransientState = hasTransientState; }
     public boolean isPaddingRelative() { return false; }
     public final int getLeft() { return mLeft; }
     public final int getTop() { return mTop; }

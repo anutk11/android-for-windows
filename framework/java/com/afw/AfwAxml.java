@@ -286,7 +286,7 @@ public final class AfwAxml {
         List<byte[]> single = new ArrayList<>(1);
         single.add(data);
         parseResourcesArscAll(single, stringsOut, intsOut, namesOut, typesOut,
-            stringArraysOut, intArraysOut, stylesOut);
+            stringArraysOut, intArraysOut, stylesOut, null);
     }
 
     public static void parseResourcesArscAll(List<byte[]> arscList, Map<Integer, String> stringsOut,
@@ -295,14 +295,28 @@ public final class AfwAxml {
                                              Map<Integer, String[]> stringArraysOut,
                                              Map<Integer, int[]> intArraysOut) {
         parseResourcesArscAll(arscList, stringsOut, intsOut, namesOut, typesOut,
-            stringArraysOut, intArraysOut, null);
+            stringArraysOut, intArraysOut, null, null);
     }
 
-    /** Score a RES_TABLE_TYPE_TYPE ResTable_config for style selection (higher wins; <0 = incompatible). */
-    private static int scoreStyleConfig(byte[] data, int cfgOff, int hdrEnd) {
-        if (cfgOff + 4 > hdrEnd) return 1000;
+    public static void parseResourcesArscAll(List<byte[]> arscList, Map<Integer, String> stringsOut,
+                                             Map<Integer, Integer> intsOut, Map<Integer, String> namesOut,
+                                             Map<Integer, Integer> typesOut,
+                                             Map<Integer, String[]> stringArraysOut,
+                                             Map<Integer, int[]> intArraysOut,
+                                             Map<Integer, StyleBag> stylesOut) {
+        parseResourcesArscAll(arscList, stringsOut, intsOut, namesOut, typesOut,
+            stringArraysOut, intArraysOut, stylesOut, null);
+    }
+
+    /**
+     * Full Android ResTable_config scorer (higher wins; <0 = incompatible with current device config:
+     * API 34, portrait 420x740dp, mdpi/xhdpi-capable, Light mode, LTR, en-US).
+     */
+    private static int scoreResConfig(byte[] data, int cfgOff, int hdrEnd, String typeName) {
+        if (cfgOff + 4 > hdrEnd) return 110400;
         int cfgSize = u32(data, cfgOff);
-        if (cfgSize < 4 || (long) cfgOff + (long) cfgSize > (long) hdrEnd) return 1000;
+        if (cfgSize < 4 || (long) cfgOff + (long) cfgSize > (long) hdrEnd) return 110400;
+
         int sdk = 0;
         if (cfgSize >= 28 && cfgOff + 26 <= hdrEnd) {
             sdk = u16(data, cfgOff + 24);
@@ -315,13 +329,14 @@ public final class AfwAxml {
             // Reject watch(6), television(4), car(3), appliance(5), vrheadset(7), desk(2)
             if (uiType != 0 && uiType != 1) return -1;
         }
+        int swDp = 0;
         if (cfgSize >= 32 && cfgOff + 32 <= hdrEnd) {
             int screenLayout = data[cfgOff + 28] & 0xFF;
             int layoutDir = screenLayout & 0xC0;
-            if (layoutDir == 0x80) return -1; // LAYOUTDIR_RTL
+            if (layoutDir == 0x80) return -1; // LAYOUTDIR_RTL in LTR mode
             int screenSize = screenLayout & 0x0F;
             if (screenSize > 2) return -1; // SCREENSIZE_LARGE(3) / XLARGE(4)
-            int swDp = u16(data, cfgOff + 30);
+            swDp = u16(data, cfgOff + 30);
             if (swDp > 420) return -1;
         }
         if (cfgSize >= 36 && cfgOff + 36 <= hdrEnd) {
@@ -329,33 +344,78 @@ public final class AfwAxml {
             int hDp = u16(data, cfgOff + 34);
             if (wDp > 420 || hDp > 740) return -1;
         }
-        int night = uiMode & 0x30;
-        if (night == 0x20) return 0; // UI_MODE_NIGHT_YES: only fallback if no light/default config exists
-        if (cfgSize >= 12 && cfgOff + 10 <= hdrEnd) {
+
+        // Locale scoring (en-US active)
+        int localeBonus = 400;
+        if (cfgSize >= 12 && cfgOff + 12 <= hdrEnd) {
             int l0 = data[cfgOff + 8] & 0xFF;
             int l1 = data[cfgOff + 9] & 0xFF;
-            if (l0 != 0 && !(l0 == 'e' && l1 == 'n')) return -1;
+            int c0 = data[cfgOff + 10] & 0xFF;
+            int c1 = data[cfgOff + 11] & 0xFF;
+            if (l0 != 0) {
+                if (l0 == 'e' && l1 == 'n') {
+                    if (c0 == 0 || (c0 == 'U' && c1 == 'S')) localeBonus = 500;
+                    else localeBonus = 300;
+                } else {
+                    return -1; // non-English locale
+                }
+            }
         }
+
+        int night = uiMode & 0x30;
+        if (night == 0x20) {
+            // UI_MODE_NIGHT_YES: fallback only if no default/light config exists
+            return Math.min(99, sdk);
+        }
+
         int orient = 0;
         if (cfgSize >= 16 && cfgOff + 13 <= hdrEnd) {
             orient = data[cfgOff + 12] & 0xFF;
         }
-        if (orient == 2) return 1; // landscape lower priority than default/portrait
-        return 1000 + sdk;
+        if (orient == 2) {
+            // Landscape: fallback only if no default/portrait config exists
+            return 100 + Math.min(99, sdk);
+        }
+
+        int score = 100000;
+        if (night == 0x10) score += 1000; // explicit notnight
+        if (orient == 1) score += 1000;   // explicit port
+        score += localeBonus;
+
+        // Density scoring for drawables/mipmaps (prefer vector anydpi > nodpi > xhdpi/xxhdpi/hdpi/mdpi > ldpi)
+        if (("drawable".equals(typeName) || "mipmap".equals(typeName)) && cfgSize >= 16 && cfgOff + 16 <= hdrEnd) {
+            int dpi = u16(data, cfgOff + 14);
+            if (dpi == 0xFFFE) score += 800;      // DENSITY_ANY (vector XMLs)
+            else if (dpi == 0xFFFF) score += 600; // DENSITY_NONE (nodpi)
+            else if (dpi == 320) score += 500;    // xhdpi
+            else if (dpi == 480) score += 480;    // xxhdpi
+            else if (dpi == 240) score += 450;    // hdpi
+            else if (dpi == 160) score += 400;    // mdpi
+            else if (dpi == 640) score += 350;    // xxxhdpi
+            else if (dpi == 0) score += 300;      // default
+            else if (dpi == 120) score += 100;    // ldpi
+            else score += 250;
+        }
+
+        // Prefer closest compatible swDp (<= 420) and highest compatible SDK (<= 34)
+        score += (swDp / 10) * 40;
+        score += sdk;
+        return score;
     }
 
-    /** Parse one or more resources.arsc tables (base + split APKs) before resolving cross-APK refs, arrays, and styles. */
+    /** Parse one or more resources.arsc tables (base + split APKs) with full ResTable_config scoring. */
     public static void parseResourcesArscAll(List<byte[]> arscList, Map<Integer, String> stringsOut,
                                              Map<Integer, Integer> intsOut, Map<Integer, String> namesOut,
                                              Map<Integer, Integer> typesOut,
                                              Map<Integer, String[]> stringArraysOut,
                                              Map<Integer, int[]> intArraysOut,
-                                             Map<Integer, StyleBag> stylesOut) {
+                                             Map<Integer, StyleBag> stylesOut,
+                                             Map<Integer, String> typeNamesOut) {
         if (arscList == null || arscList.isEmpty()) return;
         Map<Integer, Integer> refs = new HashMap<>();
         Map<Integer, RawArrayBag> rawArrays = (stringArraysOut != null || intArraysOut != null)
             ? new HashMap<Integer, RawArrayBag>() : null;
-        Map<Integer, Integer> styleScores = (stylesOut != null) ? new HashMap<Integer, Integer>() : null;
+        Map<Integer, Integer> entryScores = new HashMap<>();
         Map<Integer, Integer> styleAliases = (stylesOut != null) ? new HashMap<Integer, Integer>() : null;
 
         for (byte[] data : arscList) {
@@ -403,7 +463,7 @@ public final class AfwAxml {
                                 ? typeStrings[typeId - 1] : null;
                             boolean isArrayType = "array".equals(typeName);
                             boolean isStyleType = "style".equals(typeName);
-                            int styleScore = isStyleType ? scoreStyleConfig(data, sub + 20, sub + sh) : -1;
+                            int cfgScore = scoreResConfig(data, sub + 20, sub + sh, typeName);
                             int entryCount = u32(data, sub + 12);
                             int entriesStart = u32(data, sub + 16);
                             if (entryCount < 0 || entriesStart < sh || entriesStart > ss) {
@@ -439,17 +499,31 @@ public final class AfwAxml {
                                 int keyIdx;
                                 int valType = -1;
                                 int valData = 0;
-                                if ((eFlags & 0x0008) != 0) { // FLAG_COMPACT (Android 12+ aapt2)
+                                boolean isCompact = (eFlags & 0x0008) != 0;
+                                if (isCompact) {
                                     keyIdx = eSize;
                                     valType = (eFlags >>> 8) & 0xFF;
                                     valData = u32(data, ep + 4);
                                 } else {
                                     keyIdx = u32(data, ep + 4);
-                                    if ((eFlags & 1) == 0 && (long) ep + (long) eSize + 8L <= (long) subEnd) { // non-complex
+                                    if ((eFlags & 1) == 0 && (long) ep + (long) eSize + 8L <= (long) subEnd) {
                                         valType = data[ep + eSize + 3] & 0xFF;
                                         valData = u32(data, ep + eSize + 4);
-                                    } else if ((eFlags & 1) != 0 && isArrayType && rawArrays != null
-                                            && !rawArrays.containsKey(resId)
+                                    }
+                                }
+                                // Always record entry name & resource type name regardless of config score
+                                if (namesOut != null && keyIdx >= 0 && keyIdx < keyStrings.length) {
+                                    namesOut.putIfAbsent(resId, keyStrings[keyIdx]);
+                                }
+                                if (typeNamesOut != null && typeName != null) {
+                                    typeNamesOut.putIfAbsent(resId, typeName);
+                                }
+                                if (cfgScore < 0) continue;
+                                Integer prevScore = entryScores.get(resId);
+                                if (prevScore != null && cfgScore <= prevScore.intValue()) continue;
+
+                                if (!isCompact && (eFlags & 1) != 0) {
+                                    if (isArrayType && rawArrays != null
                                             && eSize >= 16 && (long) ep + 16L <= (long) subEnd) {
                                         int mCount = u32(data, ep + 12);
                                         if (mCount > 0 && mCount <= 4096
@@ -466,58 +540,68 @@ public final class AfwAxml {
                                                 }
                                             }
                                             rawArrays.put(resId, bag);
+                                            refs.remove(resId);
+                                            entryScores.put(resId, Integer.valueOf(cfgScore));
                                         }
-                                    } else if ((eFlags & 1) != 0 && isStyleType && stylesOut != null
-                                            && styleScore >= 0
+                                    } else if (isStyleType && stylesOut != null
                                             && eSize >= 16 && (long) ep + 16L <= (long) subEnd) {
-                                        Integer prev = styleScores.get(resId);
-                                        if (prev == null || styleScore > prev.intValue()) {
-                                            int parent = u32(data, ep + 8);
-                                            int mCount = u32(data, ep + 12);
-                                            if (mCount >= 0 && mCount <= 4096
-                                                    && (long) ep + (long) eSize + (long) mCount * 12L <= (long) subEnd) {
-                                                int[] attrIds = new int[mCount];
-                                                int[] mTypes = new int[mCount];
-                                                int[] mData = new int[mCount];
-                                                String[] mStrs = new String[mCount];
-                                                for (int j = 0; j < mCount; j++) {
-                                                    int mp = ep + eSize + j * 12;
-                                                    attrIds[j] = u32(data, mp);
-                                                    int it = data[mp + 7] & 0xFF;
-                                                    int id = u32(data, mp + 8);
-                                                    mTypes[j] = it;
-                                                    mData[j] = id;
-                                                    if (it == TYPE_STRING && id >= 0 && id < globalStrings.length) {
-                                                        mStrs[j] = globalStrings[id];
-                                                    }
+                                        int parent = u32(data, ep + 8);
+                                        int mCount = u32(data, ep + 12);
+                                        if (mCount >= 0 && mCount <= 4096
+                                                && (long) ep + (long) eSize + (long) mCount * 12L <= (long) subEnd) {
+                                            int[] attrIds = new int[mCount];
+                                            int[] mTypes = new int[mCount];
+                                            int[] mData = new int[mCount];
+                                            String[] mStrs = new String[mCount];
+                                            for (int j = 0; j < mCount; j++) {
+                                                int mp = ep + eSize + j * 12;
+                                                attrIds[j] = u32(data, mp);
+                                                int it = data[mp + 7] & 0xFF;
+                                                int id = u32(data, mp + 8);
+                                                mTypes[j] = it;
+                                                mData[j] = id;
+                                                if (it == TYPE_STRING && id >= 0 && id < globalStrings.length) {
+                                                    mStrs[j] = globalStrings[id];
                                                 }
-                                                stylesOut.put(resId, new StyleBag(parent, attrIds, mTypes, mData, mStrs));
-                                                styleScores.put(resId, Integer.valueOf(styleScore));
-                                                styleAliases.remove(resId);
                                             }
+                                            stylesOut.put(resId, new StyleBag(parent, attrIds, mTypes, mData, mStrs));
+                                            if (styleAliases != null) styleAliases.remove(resId);
+                                            refs.remove(resId);
+                                            entryScores.put(resId, Integer.valueOf(cfgScore));
                                         }
                                     }
+                                    continue;
                                 }
-                                if (namesOut != null && keyIdx >= 0 && keyIdx < keyStrings.length) {
-                                    namesOut.putIfAbsent(resId, keyStrings[keyIdx]);
-                                }
+
                                 if (valType == TYPE_STRING && valData >= 0 && valData < globalStrings.length) {
-                                    if (stringsOut != null) stringsOut.putIfAbsent(resId, globalStrings[valData]);
-                                    if (typesOut != null) typesOut.putIfAbsent(resId, valType);
+                                    if (stringsOut != null) stringsOut.put(resId, globalStrings[valData]);
+                                    if (intsOut != null) intsOut.remove(resId);
+                                    if (typesOut != null) typesOut.put(resId, valType);
+                                    refs.remove(resId);
+                                    entryScores.put(resId, Integer.valueOf(cfgScore));
                                 } else if (valType == TYPE_REFERENCE && valData != 0) {
-                                    if (isStyleType && styleAliases != null && styleScore >= 0) {
-                                        Integer prev = styleScores.get(resId);
-                                        if (prev == null || styleScore > prev.intValue()) {
-                                            styleAliases.put(resId, Integer.valueOf(valData));
-                                            styleScores.put(resId, Integer.valueOf(styleScore));
-                                            stylesOut.remove(resId);
-                                        }
+                                    if (isStyleType && styleAliases != null) {
+                                        styleAliases.put(resId, Integer.valueOf(valData));
+                                        stylesOut.remove(resId);
                                     }
-                                    refs.putIfAbsent(resId, valData);
+                                    if (stringsOut != null) stringsOut.remove(resId);
+                                    if (intsOut != null) intsOut.remove(resId);
+                                    if (typesOut != null) typesOut.remove(resId);
+                                    refs.put(resId, valData);
+                                    entryScores.put(resId, Integer.valueOf(cfgScore));
+                                } else if (valType == 0x02 && valData != 0) {
+                                    if (intsOut != null) intsOut.put(resId, valData);
+                                    if (stringsOut != null) stringsOut.remove(resId);
+                                    if (typesOut != null) typesOut.put(resId, valType);
+                                    refs.remove(resId);
+                                    entryScores.put(resId, Integer.valueOf(cfgScore));
                                 } else if (valType == TYPE_FLOAT || valType == TYPE_DIMENSION || valType == 0x06
                                         || (valType >= 0x10 && valType <= 0x1f)) {
-                                    if (intsOut != null) intsOut.putIfAbsent(resId, valData);
-                                    if (typesOut != null) typesOut.putIfAbsent(resId, valType);
+                                    if (intsOut != null) intsOut.put(resId, valData);
+                                    if (stringsOut != null) stringsOut.remove(resId);
+                                    if (typesOut != null) typesOut.put(resId, valType);
+                                    refs.remove(resId);
+                                    entryScores.put(resId, Integer.valueOf(cfgScore));
                                 }
                             }
                         }

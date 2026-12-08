@@ -553,12 +553,14 @@ SYSV int32_t afw_host_poll_event(afw_host_event *ev_out) {
             }
         }
     }
-    /* Optional auto-exit timer for CI / automated tests */
+    /* Optional auto-exit timer for CI / automated tests (elapsed since first rendered frame) */
     if (g_auto_exit_ms > 0 && !g_auto_exit_sent && g_start_ms > 0 &&
-        g_inject_idx >= g_ninject && g_frames >= 2 &&
-        (now_ms() - g_start_ms) >= (uint64_t)g_auto_exit_ms) {
-        ev_push(AFW_EV_QUIT, 0, 0, 0);
-        g_auto_exit_sent = 1;
+        g_inject_idx >= g_ninject && g_frames >= 2) {
+        uint64_t base_ms = g_first_frame_ms ? g_first_frame_ms : g_start_ms;
+        if ((now_ms() - base_ms) >= (uint64_t)g_auto_exit_ms) {
+            ev_push(AFW_EV_QUIT, 0, 0, 0);
+            g_auto_exit_sent = 1;
+        }
     }
     if (ev_pop(ev_out)) return 1;
     memset(ev_out, 0, sizeof *ev_out);

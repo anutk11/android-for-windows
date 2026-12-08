@@ -89,6 +89,9 @@ public class ContentResolver {
     public int delete(Uri url, String where, String[] selectionArgs) { return 0; }
     public String getType(Uri url) { return null; }
     public void registerContentObserver(Uri uri, boolean notifyForDescendants, android.database.ContentObserver observer) {}
+    public void registerContentObserver(Uri uri, boolean notifyForDescendants, android.database.ContentObserver observer, int userHandle) {
+        registerContentObserver(uri, notifyForDescendants, observer);
+    }
     public void unregisterContentObserver(android.database.ContentObserver observer) {}
     public void notifyChange(Uri uri, android.database.ContentObserver observer) {}
 

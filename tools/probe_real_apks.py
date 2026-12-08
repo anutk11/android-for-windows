@@ -225,6 +225,8 @@ def run_probe_cmd(label: str, cmd: list, bmp: str, png_dest: str, timeout: int =
         print(f"[probe] bmp: invalid format {bmp}", flush=True)
 
     errs = analyze_errors(r.stdout or "", r.stderr or "")
+    if errs["sample_sql"]:
+        print("--- sql_errors ---\n" + "\n".join(errs["sample_sql"]), flush=True)
     return {
         "rc": r.returncode,
         "bmp_ok": bmp_ok,
@@ -372,6 +374,7 @@ def main():
                     "sql_errors": sum(s["errors"]["sql_error_count"] for s in steps),
                     "csl_warns": sum(s["errors"]["csl_warn_count"] for s in steps),
                     "sample_fatal": last["errors"]["sample_fatal"],
+                    "sample_sql": last["errors"]["sample_sql"],
                     "extra": extra,
                     "reasons": reasons,
                 }

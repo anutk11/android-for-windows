@@ -424,8 +424,27 @@ public class TypedArray implements AutoCloseable {
     }
 
     public Drawable getDrawable(int index) {
+        if (index < 0 || index >= mResolved.length || mExplicitNull[index]) return null;
         int resId = getResourceId(index, 0);
         if (resId != 0 && mResources != null) return mResources.getDrawable(resId, mTheme);
+        AfwAxml.Attr a = mResolved[index];
+        if (a != null) {
+            if (a.valueType >= 0x1c && a.valueType <= 0x1f) {
+                return new android.graphics.drawable.ColorDrawable(a.valueData);
+            }
+            if (a.valueType == TypedValue.TYPE_ATTRIBUTE && mResources != null && a.valueData != 0) {
+                TypedValue tv = new TypedValue();
+                Resources.Theme t = activeTheme();
+                if (t != null && t.resolveAttribute(a.valueData, tv, true)) {
+                    if (tv.type >= 0x1c && tv.type <= 0x1f) {
+                        return new android.graphics.drawable.ColorDrawable(tv.data);
+                    }
+                    if (tv.resourceId != 0) {
+                        return mResources.getDrawable(tv.resourceId, mTheme);
+                    }
+                }
+            }
+        }
         return null;
     }
 
@@ -470,7 +489,7 @@ public class TypedArray implements AutoCloseable {
                 outValue.type = TypedValue.TYPE_INT_COLOR_ARGB8;
                 outValue.data = 0xFF1A73E8;
             }
-            outValue.resourceId = mAttrs[index];
+            outValue.resourceId = 0;
             outValue.string = null;
             return true;
         }

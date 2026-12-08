@@ -115,20 +115,29 @@ public final class AfwXmlResourceParser implements XmlResourceParser, AfwNodeHol
     @Override public String getAttributeType(int index) { return "CDATA"; }
     @Override public boolean isAttributeDefault(int index) { return false; }
 
+    private static String formatAttrValue(AfwAxml.Attr a) {
+        if (a == null) return null;
+        if (a.stringValue != null) return a.stringValue;
+        if (a.valueType == AfwAxml.TYPE_INT_BOOLEAN) return a.valueData != 0 ? "true" : "false";
+        if (a.valueType >= 0x1c && a.valueType <= 0x1f) return String.format("#%08x", a.valueData);
+        if (a.valueType == AfwAxml.TYPE_REFERENCE) return "@" + a.valueData;
+        if (a.valueType == 0x02) return "?" + a.valueData;
+        if (a.valueType == AfwAxml.TYPE_FLOAT) return Float.toString(Float.intBitsToFloat(a.valueData));
+        return Integer.toString(a.valueData);
+    }
+
     @Override
     public String getAttributeValue(int index) {
         AfwAxml.Node n = getAfwNode();
         if (n == null || index < 0 || index >= n.attrs.size()) return null;
-        AfwAxml.Attr a = n.attrs.get(index);
-        return a.stringValue != null ? a.stringValue : Integer.toString(a.valueData);
+        return formatAttrValue(n.attrs.get(index));
     }
 
     @Override
     public String getAttributeValue(String namespace, String name) {
         AfwAxml.Node n = getAfwNode();
         AfwAxml.Attr a = (n != null && name != null) ? n.attr(name) : null;
-        if (a == null) return null;
-        return a.stringValue != null ? a.stringValue : Integer.toString(a.valueData);
+        return formatAttrValue(a);
     }
 
     @Override public int getEventType() { return cur().type; }
@@ -194,7 +203,9 @@ public final class AfwXmlResourceParser implements XmlResourceParser, AfwNodeHol
     }
     @Override public int getAttributeResourceValue(int idx, int def) {
         AfwAxml.Node n = getAfwNode();
-        return (n != null && idx >= 0 && idx < n.attrs.size()) ? n.attrs.get(idx).valueData : def;
+        if (n == null || idx < 0 || idx >= n.attrs.size()) return def;
+        AfwAxml.Attr a = n.attrs.get(idx);
+        return (a.valueType == AfwAxml.TYPE_REFERENCE) ? a.valueData : def;
     }
     @Override public int getAttributeIntValue(int idx, int def) {
         AfwAxml.Node n = getAfwNode();

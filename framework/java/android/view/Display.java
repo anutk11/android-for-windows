@@ -34,6 +34,10 @@ public class Display {
         if (outSize != null) outSize.set(AfwHost.getWidth(), AfwHost.getHeight());
     }
 
+    public void getRectSize(android.graphics.Rect outSize) {
+        if (outSize != null) outSize.set(0, 0, AfwHost.getWidth(), AfwHost.getHeight());
+    }
+
     public void getRealSize(Point outSize) { getSize(outSize); }
 
     public void getCurrentSizeRange(Point outSmallestSize, Point outLargestSize) {
