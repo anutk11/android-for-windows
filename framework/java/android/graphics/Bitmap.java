@@ -18,6 +18,7 @@ public final class Bitmap {
     private Config mConfig;
     private int[] mPixels;
     private int mDensity = 160;
+    private ColorSpace mColorSpace;
     private boolean mHasAlpha = true;
     private boolean mMutable = true;
     private boolean mRecycled = false;
@@ -33,13 +34,68 @@ public final class Bitmap {
         return new Bitmap(width, height, config);
     }
 
+    public static Bitmap createBitmap(int width, int height, Config config, boolean hasAlpha) {
+        Bitmap b = new Bitmap(width, height, config);
+        b.mHasAlpha = hasAlpha;
+        return b;
+    }
+
+    public static Bitmap createBitmap(int width, int height, Config config, boolean hasAlpha, ColorSpace colorSpace) {
+        Bitmap b = new Bitmap(width, height, config);
+        b.mHasAlpha = hasAlpha;
+        b.mColorSpace = colorSpace;
+        return b;
+    }
+
     public static Bitmap createBitmap(DisplayMetrics display, int width, int height, Config config) {
-        return new Bitmap(width, height, config);
+        Bitmap b = new Bitmap(width, height, config);
+        if (display != null && display.densityDpi > 0) b.mDensity = display.densityDpi;
+        return b;
+    }
+
+    public static Bitmap createBitmap(DisplayMetrics display, int width, int height, Config config, boolean hasAlpha) {
+        Bitmap b = createBitmap(display, width, height, config);
+        b.mHasAlpha = hasAlpha;
+        return b;
+    }
+
+    public static Bitmap createBitmap(DisplayMetrics display, int width, int height, Config config,
+                                      boolean hasAlpha, ColorSpace colorSpace) {
+        Bitmap b = createBitmap(display, width, height, config);
+        b.mHasAlpha = hasAlpha;
+        b.mColorSpace = colorSpace;
+        return b;
     }
 
     public static Bitmap createBitmap(int[] colors, int width, int height, Config config) {
         Bitmap b = new Bitmap(width, height, config);
         if (colors != null) System.arraycopy(colors, 0, b.mPixels, 0, Math.min(colors.length, b.mPixels.length));
+        return b;
+    }
+
+    public static Bitmap createBitmap(int[] colors, int offset, int stride, int width, int height, Config config) {
+        Bitmap b = new Bitmap(width, height, config);
+        if (colors != null) {
+            for (int r = 0; r < b.mHeight; r++) {
+                int srcOff = offset + r * stride;
+                if (srcOff >= 0 && srcOff + b.mWidth <= colors.length) {
+                    System.arraycopy(colors, srcOff, b.mPixels, r * b.mWidth, b.mWidth);
+                }
+            }
+        }
+        return b;
+    }
+
+    public static Bitmap createBitmap(DisplayMetrics display, int[] colors, int width, int height, Config config) {
+        Bitmap b = createBitmap(colors, width, height, config);
+        if (display != null && display.densityDpi > 0) b.mDensity = display.densityDpi;
+        return b;
+    }
+
+    public static Bitmap createBitmap(DisplayMetrics display, int[] colors, int offset, int stride,
+                                      int width, int height, Config config) {
+        Bitmap b = createBitmap(colors, offset, stride, width, height, config);
+        if (display != null && display.densityDpi > 0) b.mDensity = display.densityDpi;
         return b;
     }
 
@@ -153,8 +209,17 @@ public final class Bitmap {
         }
     }
 
+    public ColorSpace getColorSpace() {
+        if (mColorSpace != null) return mColorSpace;
+        return ColorSpace.get(ColorSpace.Named.SRGB);
+    }
+    public void setColorSpace(ColorSpace colorSpace) { mColorSpace = colorSpace; }
+    public void prepareToDraw() {}
+    public int getGenerationId() { return 1; }
+    public boolean sameAs(Bitmap other) { return this == other; }
     public boolean compress(CompressFormat format, int quality, OutputStream stream) { return false; }
     public void eraseColor(int c) { Arrays.fill(mPixels, c); }
+    public void eraseColor(long color) { Arrays.fill(mPixels, Color.toArgb(color)); }
     public void recycle() { mRecycled = true; }
     public boolean isRecycled() { return mRecycled; }
 }
