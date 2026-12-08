@@ -175,10 +175,10 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         addView(child, -1, params);
     }
 
-    public void addView(View child, int index, LayoutParams params) {
-        if (child == null || child == this) return;
+    private boolean addViewInner(View child, int index, LayoutParams params) {
+        if (child == null || child == this) return false;
         for (ViewGroup anc = mParent; anc != null; anc = anc.mParent) {
-            if (anc == child) return;
+            if (anc == child) return false;
         }
         if (child.mParent != null) child.mParent.removeView(child);
         child.mParent = this;
@@ -188,7 +188,24 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         child.dispatchAttachedToWindowInternal();
         onViewAdded(child);
         if (mOnHierarchyChangeListener != null) mOnHierarchyChangeListener.onChildViewAdded(this, child);
+        return true;
     }
+
+    public void addView(View child, int index, LayoutParams params) {
+        addViewInner(child, index, params);
+    }
+
+    protected boolean addViewInLayout(View child, int index, LayoutParams params) {
+        return addViewInner(child, index, params);
+    }
+
+    protected boolean addViewInLayout(View child, int index, LayoutParams params, boolean preventRequestLayout) {
+        return addViewInner(child, index, params);
+    }
+
+    public void scheduleLayoutAnimation() {}
+    public void startLayoutAnimation() {}
+    public void setLayoutAnimation(android.view.animation.LayoutAnimationController controller) {}
 
     @Override
     void dispatchAttachedToWindowInternal() {
