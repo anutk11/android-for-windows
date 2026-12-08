@@ -19,6 +19,8 @@ public class Binder implements IBinder {
     public static boolean isProxy(IInterface iface) { return false; }
     public static void flushPendingCommands() {}
     public static void joinThreadPool() {}
+    public static void setThreadStrictModePolicy(int policyMask) {}
+    public static int getThreadStrictModePolicy() { return 0; }
 
     public void attachInterface(IInterface owner, String descriptor) {
         mOwner = owner;

@@ -1014,6 +1014,11 @@ public class View implements Drawable.Callback {
     public final int getHeight() { return Math.max(0, mBottom - mTop); }
     public void offsetLeftAndRight(int offset) { mLeft += offset; mRight += offset; }
     public void offsetTopAndBottom(int offset) { mTop += offset; mBottom += offset; }
+    public void setLeft(int left) { mLeft = left; }
+    public void setTop(int top) { mTop = top; }
+    public void setRight(int right) { mRight = right; }
+    public void setBottom(int bottom) { mBottom = bottom; }
+    public void drawableHotspotChanged(float x, float y) {}
     public void setLeftTopRightBottom(int left, int top, int right, int bottom) {
         mLeft = left; mTop = top; mRight = right; mBottom = bottom;
     }
