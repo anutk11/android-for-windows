@@ -8,10 +8,29 @@ import java.io.InputStream;
 /** Decodes PNG, JPEG, GIF, BMP, ICO, and WebP via Windows Imaging Component (WIC). */
 public class BitmapFactory {
     public static class Options {
-        public int inSampleSize = 1;
+        public Bitmap inBitmap;
+        public boolean inMutable = false;
         public boolean inJustDecodeBounds = false;
+        public int inSampleSize = 1;
+        public Bitmap.Config inPreferredConfig = Bitmap.Config.ARGB_8888;
+        public ColorSpace inPreferredColorSpace;
+        public boolean inPremultiplied = true;
+        public boolean inDither = false;
+        public int inDensity = 0;
+        public int inTargetDensity = 0;
+        public int inScreenDensity = 0;
+        public boolean inScaled = true;
+        public boolean inPurgeable = false;
+        public boolean inInputShareable = false;
+        public boolean inPreferQualityOverSpeed = false;
+        public byte[] inTempStorage;
+        public boolean mCancel = false;
         public int outWidth;
         public int outHeight;
+        public String outMimeType;
+        public Bitmap.Config outConfig;
+        public ColorSpace outColorSpace;
+        public void requestCancelDecode() { mCancel = true; }
     }
 
     public static Bitmap decodeByteArray(byte[] data, int offset, int length) {
@@ -25,7 +44,13 @@ public class BitmapFactory {
         int[] wh = new int[2];
         int[] px = AfwHost.decodeImage(slice, wh);
         if (px == null || wh[0] <= 0 || wh[1] <= 0) return null;
-        if (opts != null) { opts.outWidth = wh[0]; opts.outHeight = wh[1]; }
+        if (opts != null) {
+            opts.outWidth = wh[0];
+            opts.outHeight = wh[1];
+            opts.outMimeType = "image/png";
+            opts.outConfig = Bitmap.Config.ARGB_8888;
+            opts.outColorSpace = ColorSpace.get(ColorSpace.Named.SRGB);
+        }
         if (opts != null && opts.inJustDecodeBounds) return null;
         return Bitmap.createBitmap(px, wh[0], wh[1], Bitmap.Config.ARGB_8888);
     }
