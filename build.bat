@@ -30,10 +30,8 @@ if not exist out\sqlite3.obj (
     if errorlevel 1 exit /b 1
 )
 
-if not exist out\gfx_d2d.obj (
-    clang-cl /nologo /O2 /W3 /Z7 /c /std:c++17 /EHsc /D_CRT_SECURE_NO_WARNINGS /Foout\gfx_d2d.obj src\gfx_d2d.cpp
-    if errorlevel 1 exit /b 1
-)
+clang-cl /nologo /O2 /W3 /Z7 /c /std:c++17 /EHs-c- /GR- /D_CRT_SECURE_NO_WARNINGS /Foout\gfx_d2d.obj src\gfx_d2d.cpp
+if errorlevel 1 exit /b 1
 
 rem /Z7 + /DEBUG: a PDB beside the exe, so the watchdog and crash reports can
 rem name the loader's own functions (DbgHelp)
