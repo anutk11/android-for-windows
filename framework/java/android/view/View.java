@@ -727,7 +727,10 @@ public class View implements Drawable.Callback {
     public Drawable getForeground() { return mForeground; }
     private final ViewTreeObserver mViewTreeObserver = new ViewTreeObserver();
     private PointerIcon mPointerIcon;
-    public ViewTreeObserver getViewTreeObserver() { return mViewTreeObserver; }
+    public ViewTreeObserver getViewTreeObserver() {
+        View root = getRootView();
+        return (root != null) ? root.mViewTreeObserver : mViewTreeObserver;
+    }
     public void setPointerIcon(PointerIcon pointerIcon) { mPointerIcon = pointerIcon; }
     public PointerIcon getPointerIcon() { return mPointerIcon; }
     public int getBaseline() { return -1; }
@@ -1076,6 +1079,10 @@ public class View implements Drawable.Callback {
     void dispatchAttachedToWindowInternal() {
         if (mAttachedToWindow) return;
         mAttachedToWindow = true;
+        View root = getRootView();
+        if (root != null && root != this) {
+            root.mViewTreeObserver.merge(mViewTreeObserver);
+        }
         onAttachedToWindow();
         if (mAttachListeners != null && !mAttachListeners.isEmpty()) {
             List<OnAttachStateChangeListener> copy = new ArrayList<>(mAttachListeners);

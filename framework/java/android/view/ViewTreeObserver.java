@@ -39,6 +39,7 @@ public final class ViewTreeObserver {
     private final List<OnGlobalLayoutListener> mGlobalLayoutListeners = new ArrayList<>();
     private final List<OnPreDrawListener> mPreDrawListeners = new ArrayList<>();
     private final List<OnDrawListener> mDrawListeners = new ArrayList<>();
+    private final List<OnWindowFocusChangeListener> mWindowFocusListeners = new ArrayList<>();
 
     ViewTreeObserver() {}
 
@@ -46,8 +47,12 @@ public final class ViewTreeObserver {
 
     public void addOnWindowAttachListener(OnWindowAttachListener l) {}
     public void removeOnWindowAttachListener(OnWindowAttachListener l) {}
-    public void addOnWindowFocusChangeListener(OnWindowFocusChangeListener l) {}
-    public void removeOnWindowFocusChangeListener(OnWindowFocusChangeListener l) {}
+    public void addOnWindowFocusChangeListener(OnWindowFocusChangeListener l) {
+        if (l != null && !mWindowFocusListeners.contains(l)) mWindowFocusListeners.add(l);
+    }
+    public void removeOnWindowFocusChangeListener(OnWindowFocusChangeListener l) {
+        mWindowFocusListeners.remove(l);
+    }
     public void addOnWindowVisibilityChangeListener(OnWindowVisibilityChangeListener l) {}
     public void removeOnWindowVisibilityChangeListener(OnWindowVisibilityChangeListener l) {}
     public void addOnGlobalFocusChangeListener(OnGlobalFocusChangeListener l) {}
@@ -78,6 +83,18 @@ public final class ViewTreeObserver {
     }
     public void removeOnDrawListener(OnDrawListener victim) { mDrawListeners.remove(victim); }
 
+    void merge(ViewTreeObserver other) {
+        if (other == null || other == this) return;
+        for (OnGlobalLayoutListener l : other.mGlobalLayoutListeners) addOnGlobalLayoutListener(l);
+        other.mGlobalLayoutListeners.clear();
+        for (OnPreDrawListener l : other.mPreDrawListeners) addOnPreDrawListener(l);
+        other.mPreDrawListeners.clear();
+        for (OnDrawListener l : other.mDrawListeners) addOnDrawListener(l);
+        other.mDrawListeners.clear();
+        for (OnWindowFocusChangeListener l : other.mWindowFocusListeners) addOnWindowFocusChangeListener(l);
+        other.mWindowFocusListeners.clear();
+    }
+
     public void dispatchOnGlobalLayout() {
         for (OnGlobalLayoutListener l : new ArrayList<>(mGlobalLayoutListeners)) l.onGlobalLayout();
     }
@@ -92,5 +109,11 @@ public final class ViewTreeObserver {
 
     public void dispatchOnDraw() {
         for (OnDrawListener l : new ArrayList<>(mDrawListeners)) l.onDraw();
+    }
+
+    public void dispatchOnWindowFocusChange(boolean hasFocus) {
+        for (OnWindowFocusChangeListener l : new ArrayList<>(mWindowFocusListeners)) {
+            l.onWindowFocusChanged(hasFocus);
+        }
     }
 }

@@ -78,13 +78,12 @@ public final class AfwLauncher {
             });
             return;
         }
-        if (sActivityStack.size() <= 1) {
-            sRunning = false;
-        } else {
-            sActivityStack.remove(act);
-            act.dispatchPause();
-            act.dispatchStop();
-            act.dispatchDestroy();
+        boolean wasTop = (!sActivityStack.isEmpty() && sActivityStack.peek() == act);
+        sActivityStack.remove(act);
+        act.dispatchPause();
+        act.dispatchStop();
+        act.dispatchDestroy();
+        if (wasTop && !sActivityStack.isEmpty()) {
             Activity top = sActivityStack.peek();
             if (top != null) top.dispatchResume();
         }
@@ -582,6 +581,7 @@ public final class AfwLauncher {
             Canvas canvas = new Canvas(fb);
             int[] ev = new int[4];
             sRunning = true;
+            Activity lastFocusedActivity = null;
 
             while (sRunning && !sActivityStack.isEmpty()) {
                 Activity cur = sActivityStack.peek();
@@ -636,18 +636,49 @@ public final class AfwLauncher {
 
                 // 2. Drain Android main Looper / Handler messages & posted Runnables
                 Looper.getMainLooper().drainDueMessages();
+                if (!sRunning || sActivityStack.isEmpty()) break;
+                cur = sActivityStack.peek();
 
                 // 3. Measure, layout, and draw the Activity's root View hierarchy
                 View root = cur.getWindow().getDecorView();
                 if (root != null) {
                     boolean sizeChanged = (root.getWidth() != width || root.getHeight() != height);
+                    boolean newlyFocused = (cur != lastFocusedActivity);
                     int wSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY);
                     int hSpec = View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY);
                     root.measure(wSpec, hSpec);
                     root.layout(0, 0, width, height);
-                    if (sizeChanged) {
-                        android.view.ViewTreeObserver vto = root.getViewTreeObserver();
-                        if (vto != null) vto.dispatchOnGlobalLayout();
+                    android.view.ViewTreeObserver vto = root.getViewTreeObserver();
+                    if (sizeChanged && vto != null) {
+                        try { vto.dispatchOnGlobalLayout(); } catch (Throwable t) {
+                            System.err.println("[afw] onGlobalLayout ignored: " + t);
+                        }
+                    }
+                    if (newlyFocused) {
+                        if (lastFocusedActivity != null) {
+                            try {
+                                lastFocusedActivity.onWindowFocusChanged(false);
+                                View oldRoot = lastFocusedActivity.getWindow() != null
+                                    ? lastFocusedActivity.getWindow().getDecorView() : null;
+                                if (oldRoot != null) oldRoot.dispatchWindowFocusChanged(false);
+                            } catch (Throwable ignored) {}
+                        }
+                        lastFocusedActivity = cur;
+                        try {
+                            cur.onWindowFocusChanged(true);
+                            root.dispatchWindowFocusChanged(true);
+                            if (vto != null) vto.dispatchOnWindowFocusChange(true);
+                        } catch (Throwable t) {
+                            System.err.println("[afw] onWindowFocusChanged ignored: " + t);
+                        }
+                    }
+                    if (sizeChanged || newlyFocused) {
+                        // Re-measure/layout once in case onGlobalLayout/onWindowFocusChanged added views (e.g. 2048 board)
+                        root.measure(wSpec, hSpec);
+                        root.layout(0, 0, width, height);
+                    }
+                    if (vto != null) {
+                        try { vto.dispatchOnPreDraw(); } catch (Throwable ignored) {}
                     }
                     int bg = 0xFF121218;
                     android.content.res.Resources.Theme th = cur.getTheme();

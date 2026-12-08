@@ -55,11 +55,15 @@ public class ViewPropertyAnimator {
 
     public void start() {
         if (mStartAction != null) { Runnable r = mStartAction; mStartAction = null; r.run(); }
-        if (mListener != null) { mListener.onAnimationStart(null); mListener.onAnimationEnd(null); }
+        if (mListener != null) {
+            Animator anim = new ValueAnimator();
+            mListener.onAnimationStart(anim);
+            mListener.onAnimationEnd(anim);
+        }
         if (mEndAction != null) { Runnable r = mEndAction; mEndAction = null; r.run(); }
     }
 
     public void cancel() {
-        if (mListener != null) mListener.onAnimationCancel(null);
+        if (mListener != null) mListener.onAnimationCancel(new ValueAnimator());
     }
 }

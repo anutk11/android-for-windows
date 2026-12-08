@@ -62,6 +62,8 @@ public abstract class Context {
     public static final String INPUT_SERVICE = "input";
     public static final String CAMERA_SERVICE = "camera";
     public static final String BIOMETRIC_SERVICE = "biometric";
+    public static final String DOMAIN_VERIFICATION_SERVICE = "domain_verification";
+    public static final String APPWIDGET_SERVICE = "appwidget";
 
     public abstract Context getApplicationContext();
     public abstract String getPackageName();
@@ -171,12 +173,18 @@ public abstract class Context {
         if ("InputManager".equals(n)) return INPUT_SERVICE;
         if ("CameraManager".equals(n)) return CAMERA_SERVICE;
         if ("BiometricManager".equals(n)) return BIOMETRIC_SERVICE;
+        if ("DomainVerificationManager".equals(n)) return DOMAIN_VERIFICATION_SERVICE;
+        if ("AppWidgetManager".equals(n)) return APPWIDGET_SERVICE;
         return null;
     }
 
     @SuppressWarnings("unchecked")
     public final <T> T getSystemService(Class<T> serviceClass) {
         String name = getSystemServiceName(serviceClass);
+        if (name == null && serviceClass != null) {
+            System.err.println("[afw] getSystemService(unimplemented class): " + serviceClass.getName());
+            return null;
+        }
         return name != null ? (T) getSystemService(name) : null;
     }
 

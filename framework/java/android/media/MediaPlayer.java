@@ -31,6 +31,8 @@ public class MediaPlayer {
     public void setLooping(boolean looping) { mLooping = looping; }
     public boolean isLooping() { return mLooping; }
     public boolean isPlaying() { return mPlaying; }
+    public void setAudioStreamType(int streamtype) {}
+    public void setWakeMode(Context context, int mode) {}
     public void setOnCompletionListener(OnCompletionListener l) { mCompletionListener = l; }
     public void setOnPreparedListener(OnPreparedListener l) { mPreparedListener = l; }
 

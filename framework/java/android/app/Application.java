@@ -66,6 +66,9 @@ public class Application extends ContextWrapper implements android.content.Compo
     private final android.hardware.input.InputManager mInputManager = new android.hardware.input.InputManager();
     private final android.hardware.camera2.CameraManager mCameraManager = new android.hardware.camera2.CameraManager();
     private final android.hardware.biometrics.BiometricManager mBiometricManager = new android.hardware.biometrics.BiometricManager();
+    private final android.content.pm.verify.domain.DomainVerificationManager mDomainVerificationManager =
+        new android.content.pm.verify.domain.DomainVerificationManager();
+    private final android.appwidget.AppWidgetManager mAppWidgetManager = android.appwidget.AppWidgetManager.getInstance(null);
     private final WindowManager mWindowManager = new WindowManager() {
         private final Display mDisplay = new Display();
         @Override public Display getDefaultDisplay() { return mDisplay; }
@@ -305,6 +308,8 @@ public class Application extends ContextWrapper implements android.content.Compo
         if (INPUT_SERVICE.equals(name)) return mInputManager;
         if (CAMERA_SERVICE.equals(name)) return mCameraManager;
         if (BIOMETRIC_SERVICE.equals(name)) return mBiometricManager;
+        if (DOMAIN_VERIFICATION_SERVICE.equals(name)) return mDomainVerificationManager;
+        if (APPWIDGET_SERVICE.equals(name)) return mAppWidgetManager;
         if (name != null) System.err.println("[afw] getSystemService(unimplemented): " + name);
         return null;
     }
