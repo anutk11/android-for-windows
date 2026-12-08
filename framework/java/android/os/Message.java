@@ -9,6 +9,7 @@ public final class Message {
     Handler target;
     Runnable callback;
     long when;
+    private boolean mAsynchronous;
 
     public static Message obtain() { return new Message(); }
     public static Message obtain(Handler h) { Message m = new Message(); m.target = h; return m; }
@@ -26,6 +27,8 @@ public final class Message {
         return data;
     }
     public void setData(Bundle b) { data = b; }
+    public boolean isAsynchronous() { return mAsynchronous; }
+    public void setAsynchronous(boolean async) { mAsynchronous = async; }
     public void sendToTarget() { if (target != null) target.sendMessage(this); }
     public void recycle() {}
 }

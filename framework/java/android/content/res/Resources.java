@@ -847,23 +847,21 @@ public class Resources {
             return fallback;
         }
         if ("ripple".equals(tag)) {
+            int rippleColor = resolveAttrColor(node.attr("color"), theme, 0x33FFFFFF);
             Drawable content = null;
+            Drawable mask = null;
             for (com.afw.AfwAxml.Node ch : node.children) {
                 if (!"item".equals(ch.tag)) continue;
                 com.afw.AfwAxml.Attr ida = ch.attr("id");
-                if (ida != null && ida.valueData == 0x0102002e /* android.R.id.mask */) continue;
                 Drawable d = resolveItemDrawable(ch, theme, depth + 1);
-                if (d != null) { content = d; break; }
+                if (ida != null && ida.valueData == 0x0102002e /* android.R.id.mask */) {
+                    if (mask == null) mask = d;
+                } else if (content == null && d != null) {
+                    content = d;
+                }
             }
-            if (content != null) return content;
-            // Some ripples only define android:id="@android:id/mask" or a ripple color
-            for (com.afw.AfwAxml.Node ch : node.children) {
-                if (!"item".equals(ch.tag)) continue;
-                Drawable d = resolveItemDrawable(ch, theme, depth + 1);
-                if (d != null) return d;
-            }
-            int rc = resolveAttrColor(node.attr("color"), theme, 0);
-            return rc != 0 ? new ColorDrawable(rc) : null;
+            return new android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf(rippleColor), content, mask);
         }
         if ("inset".equals(tag) || "clip".equals(tag) || "scale".equals(tag)
                 || "rotate".equals(tag) || "adaptive-icon".equals(tag)) {
