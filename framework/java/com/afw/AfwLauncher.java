@@ -582,6 +582,8 @@ public final class AfwLauncher {
             int[] ev = new int[4];
             sRunning = true;
             Activity lastFocusedActivity = null;
+            long frameDrawNsSum = 0L;
+            int frameDrawCount = 0;
 
             while (sRunning && !sActivityStack.isEmpty()) {
                 Activity cur = sActivityStack.peek();
@@ -673,6 +675,7 @@ public final class AfwLauncher {
                 cur = sActivityStack.peek();
 
                 // 3. Measure, layout, and draw the Activity's root View hierarchy
+                long frameT0 = System.nanoTime();
                 View root = cur.getWindow().getDecorView();
                 if (root != null) {
                     boolean sizeChanged = (root.getWidth() != width || root.getHeight() != height);
@@ -730,6 +733,8 @@ public final class AfwLauncher {
 
                 // 4. Present ARGB_8888 framebuffer to Win32 window (and optional BMP screenshot)
                 AfwHost.present(fb.getPixelsArray(), width, height);
+                frameDrawNsSum += (System.nanoTime() - frameT0);
+                frameDrawCount++;
                 AfwHost.sleepMs(16);
             }
 
@@ -749,6 +754,15 @@ public final class AfwLauncher {
                 a.dispatchDestroy();
             }
             sApplication.onTerminate();
+            long[] hm = new long[6];
+            if (AfwHost.getMetrics(hm) == 0) {
+                double avgDrawMs = frameDrawCount > 0 ? (frameDrawNsSum / (double) frameDrawCount) / 1_000_000.0 : 0.0;
+                double fps = hm[1] > 0 ? (hm[2] * 1000.0) / (double) hm[1] : 0.0;
+                System.out.printf(java.util.Locale.US,
+                    "[afw] metrics: startup_ms=%d frames=%d elapsed_ms=%d fps=%.1f avg_draw_ms=%.2f peak_ram_mb=%.1f cur_ram_mb=%.1f priv_ram_mb=%.1f%n",
+                    hm[0], hm[2], hm[1], fps, avgDrawMs,
+                    hm[3] / 1024.0, hm[4] / 1024.0, hm[5] / 1024.0);
+            }
             System.out.println("[afw] clean shutdown (frames=" + AfwHost.getFrames() +
                                ", audio_bytes=" + AfwHost.getAudioBytes() + ")");
             return 0;

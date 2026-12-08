@@ -32,6 +32,7 @@ public final class AfwHost {
     public static native void sleepMs(int ms);
     public static native int getFrames();
     public static native long getAudioBytes();
+    public static native int getMetrics(long[] out6);
     public static native int[] decodeImage(byte[] encodedBytes, int[] outWH);
     public static native short[] decodeMedia(String filePath, int[] outRateChannels);
     public static native int drawTextTtf(int[] fb, int fbW, int fbH,

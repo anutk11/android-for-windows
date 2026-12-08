@@ -40,6 +40,7 @@ typedef int32_t (*fn_audio_rec_read)(int32_t, void *, int32_t);
 typedef int32_t (*fn_audio_rec_close)(int32_t);
 typedef void    (*fn_sleep_ms)(int32_t);
 typedef void    (*fn_get_stats)(int32_t *, int64_t *);
+typedef int32_t (*fn_get_metrics)(int64_t *);
 typedef uint32_t *(*fn_decode_image)(const uint8_t *, int32_t, int32_t *, int32_t *);
 typedef int16_t  *(*fn_decode_media)(const char *, int32_t *, int32_t *, int32_t *);
 typedef void      (*fn_free_buf)(void *);
@@ -119,6 +120,7 @@ static fn_audio_rec_read  g_audio_rec_read = nullptr;
 static fn_audio_rec_close g_audio_rec_close = nullptr;
 static fn_sleep_ms      g_sleep_ms   = nullptr;
 static fn_get_stats     g_get_stats  = nullptr;
+static fn_get_metrics   g_get_metrics = nullptr;
 static fn_decode_image  g_decode_image = nullptr;
 static fn_decode_media  g_decode_media = nullptr;
 static fn_free_buf      g_free_buf     = nullptr;
@@ -193,6 +195,7 @@ static bool resolve_host_shims() {
     g_audio_rec_close = reinterpret_cast<fn_audio_rec_close>(dlsym(RTLD_DEFAULT, "__afw_host_audio_rec_close"));
     g_sleep_ms    = reinterpret_cast<fn_sleep_ms>(dlsym(RTLD_DEFAULT, "__afw_host_sleep_ms"));
     g_get_stats   = reinterpret_cast<fn_get_stats>(dlsym(RTLD_DEFAULT, "__afw_host_get_stats"));
+    g_get_metrics = reinterpret_cast<fn_get_metrics>(dlsym(RTLD_DEFAULT, "__afw_host_get_metrics"));
     g_decode_image = reinterpret_cast<fn_decode_image>(dlsym(RTLD_DEFAULT, "__afw_host_decode_image_alloc"));
     g_decode_media = reinterpret_cast<fn_decode_media>(dlsym(RTLD_DEFAULT, "__afw_host_media_decode_alloc"));
     g_free_buf     = reinterpret_cast<fn_free_buf>(dlsym(RTLD_DEFAULT, "__afw_host_free_buf"));
@@ -334,6 +337,18 @@ static jlong JNICALL jni_get_audio_bytes(JNIEnv *, jclass) {
     int32_t f = 0; int64_t ab = 0;
     g_get_stats(&f, &ab);
     return ab;
+}
+
+static jint JNICALL jni_get_metrics(JNIEnv *env, jclass, jlongArray jout6) {
+    if (!g_get_metrics || !jout6 || env->GetArrayLength(jout6) < 6) return -1;
+    int64_t m[6] = { 0, 0, 0, 0, 0, 0 };
+    int32_t rc = g_get_metrics(m);
+    if (rc == 0) {
+        jlong jm[6];
+        for (int i = 0; i < 6; i++) jm[i] = static_cast<jlong>(m[i]);
+        env->SetLongArrayRegion(jout6, 0, 6, jm);
+    }
+    return rc;
 }
 
 static jintArray JNICALL jni_decode_image(JNIEnv *env, jclass, jbyteArray jdata, jintArray jwh) {
@@ -1079,6 +1094,7 @@ int main(int argc, char **argv) {
         { const_cast<char *>("sleepMs"),        const_cast<char *>("(I)V"),                                      reinterpret_cast<void *>(jni_sleep_ms) },
         { const_cast<char *>("getFrames"),      const_cast<char *>("()I"),                                       reinterpret_cast<void *>(jni_get_frames) },
         { const_cast<char *>("getAudioBytes"),  const_cast<char *>("()J"),                                       reinterpret_cast<void *>(jni_get_audio_bytes) },
+        { const_cast<char *>("getMetrics"),     const_cast<char *>("([J)I"),                                     reinterpret_cast<void *>(jni_get_metrics) },
         { const_cast<char *>("decodeImage"),    const_cast<char *>("([B[I)[I"),                                  reinterpret_cast<void *>(jni_decode_image) },
         { const_cast<char *>("decodeMedia"),    const_cast<char *>("(Ljava/lang/String;[I)[S"),                  reinterpret_cast<void *>(jni_decode_media) },
         { const_cast<char *>("drawTextTtf"),    const_cast<char *>("([IIIIIIILjava/lang/String;FFFIZ)I"),        reinterpret_cast<void *>(jni_draw_text_ttf) },

@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 """
 Download and test real-world open-source F-Droid APKs on afw-loader.exe.
+Measures startup latency, render draw time, FPS, peak/private RAM, pixel diffs
+across scripted interactions, uncaught/SQL/thread errors, and per-app functional
+checks — writing out/probe_shots/baseline_report.json alongside PNG screenshots.
 All downloaded APKs and temporary files are removed in finally (Rule 5).
 """
 import json
 import os
+import re
 import shutil
+import struct
 import subprocess
 import sys
 import urllib.request
+import zlib
 
 APPS = [
     ("vanilla_music",      "https://f-droid.org/repo/ch.blinkenlights.android.vanilla_13200.apk"),
@@ -27,6 +33,15 @@ APPS = [
     ("k9_mail",            "fdroid:com.fsck.k9"),
     ("gpstest",            "fdroid:com.android.gpstest.osmdroid"),
 ]
+
+METRICS_RE = re.compile(
+    r"\[afw\] metrics:\s+startup_ms=(\d+)\s+frames=(\d+)\s+elapsed_ms=(\d+)\s+"
+    r"fps=([0-9.]+)\s+avg_draw_ms=([0-9.]+)\s+peak_ram_mb=([0-9.]+)\s+"
+    r"cur_ram_mb=([0-9.]+)\s+priv_ram_mb=([0-9.]+)"
+)
+UI_SUMMARY_RE = re.compile(
+    r"\[afw\] ui summary:\s+top=(\S+)\s+views=(\d+)\s+visibleSized=(\d+)\s+texts=(\d+)"
+)
 
 
 def resolve_url(url: str) -> str:
@@ -53,10 +68,6 @@ def download_with_timeout(url: str, dest: str, timeout: int = 60) -> None:
     req = urllib.request.Request(url, headers={"User-Agent": "AndroidForWindows-CI/0.5"})
     with urllib.request.urlopen(req, timeout=timeout) as resp, open(dest, "wb") as out:
         shutil.copyfileobj(resp, out)
-
-
-import struct
-import zlib
 
 
 def bmp_to_png(bmp_path: str, png_path: str) -> None:
@@ -95,7 +106,70 @@ def bmp_to_png(bmp_path: str, png_path: str) -> None:
         out.write(png)
 
 
-def run_probe_cmd(label: str, cmd: list, bmp: str, png_dest: str, timeout: int = 60):
+def read_bmp_pixels(bmp_path: str):
+    if not os.path.exists(bmp_path):
+        return None
+    with open(bmp_path, "rb") as bf:
+        bdata = bf.read()
+    if len(bdata) < 54 or bdata[:2] != b"BM":
+        return None
+    bw = struct.unpack_from("<i", bdata, 18)[0]
+    bh = abs(struct.unpack_from("<i", bdata, 22)[0])
+    bpp = struct.unpack_from("<H", bdata, 28)[0]
+    if bw < 64 or bh < 64 or bpp != 32 or len(bdata) < 54 + bw * bh * 4:
+        return None
+    return bw, bh, bdata[54:54 + bw * bh * 4]
+
+
+def pixel_diff_pct(pix_a: bytes, pix_b: bytes) -> float:
+    if not pix_a or not pix_b or len(pix_a) != len(pix_b):
+        return -1.0
+    n = len(pix_a) // 4
+    if n == 0:
+        return 0.0
+    va = memoryview(pix_a).cast("I")
+    vb = memoryview(pix_b).cast("I")
+    diff = sum(1 for a, b in zip(va, vb) if a != b)
+    return (diff * 100.0) / n
+
+
+def analyze_errors(stdout: str, stderr: str) -> dict:
+    combined = (stdout or "") + "\n" + (stderr or "")
+    lines = [l for l in combined.splitlines() if "UNPROVEN-DETAIL" not in l and "[audit] UNPROVEN:" not in l]
+    fatal = []
+    sql_errs = []
+    csl_errs = []
+    for l in lines:
+        if "SupportSQLiteLock" in l:
+            continue
+        if any(k in l for k in (
+            "UNCAUGHT SUMMARY:",
+            "Exception in thread",
+            "NoSuchMethodError:",
+            "NoClassDefFoundError:",
+            "UnsatisfiedLinkError:",
+            "ClassCastException:",
+            "NullPointerException:",
+        )):
+            fatal.append(l.strip()[:180])
+        if any(k in l for k in ("SQLiteException", "SQLException", "SQL error", "syntax error")):
+            sql_errs.append(l.strip()[:180])
+        if "Failed to inflate ColorStateList" in l:
+            csl_errs.append(l.strip()[:180])
+    return {
+        "fatal_count": len(fatal),
+        "sql_error_count": len(sql_errs),
+        "csl_warn_count": len(csl_errs),
+        "sample_fatal": fatal[:5],
+        "sample_sql": sql_errs[:3],
+    }
+
+
+def run_probe_cmd(label: str, cmd: list, bmp: str, png_dest: str, timeout: int = 60) -> dict:
+    try:
+        os.remove(bmp)
+    except OSError:
+        pass
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     print(f"[probe] {label} exit={r.returncode}", flush=True)
     if r.stdout:
@@ -109,26 +183,100 @@ def run_probe_cmd(label: str, cmd: list, bmp: str, png_dest: str, timeout: int =
                 exc_hits.extend(err_lines[idx:idx + 8])
         if exc_hits:
             print("--- exceptions ---\n" + "\n".join(exc_hits[:40]), flush=True)
+
+    metrics = {}
+    m = METRICS_RE.search(r.stdout or "")
+    if m:
+        metrics = {
+            "startup_ms": int(m.group(1)),
+            "frames": int(m.group(2)),
+            "elapsed_ms": int(m.group(3)),
+            "fps": float(m.group(4)),
+            "avg_draw_ms": float(m.group(5)),
+            "peak_ram_mb": float(m.group(6)),
+            "cur_ram_mb": float(m.group(7)),
+            "priv_ram_mb": float(m.group(8)),
+        }
+    ui = {}
+    um = UI_SUMMARY_RE.search(r.stdout or "")
+    if um:
+        ui = {
+            "top": um.group(1),
+            "views": int(um.group(2)),
+            "visible_sized": int(um.group(3)),
+            "texts": int(um.group(4)),
+        }
+
     bmp_ok = False
-    if os.path.exists(bmp):
-        with open(bmp, "rb") as bf:
-            bdata = bf.read()
-        if len(bdata) >= 54 and bdata[:2] == b"BM":
-            bw = struct.unpack_from("<i", bdata, 18)[0]
-            bh = abs(struct.unpack_from("<i", bdata, 22)[0])
-            bpp = struct.unpack_from("<H", bdata, 28)[0]
-            if bw >= 64 and bh >= 64 and bpp == 32 and len(bdata) >= 54 + bw * bh * 4:
-                pix = memoryview(bdata)[54:54 + bw * bh * 4].cast("I")
-                total_colors = len(set(pix))
-                print(f"[probe] bmp: {bmp} ({bw}x{bh} {bpp}bpp, {total_colors} distinct colors across all pixels)", flush=True)
-                bmp_ok = (total_colors >= 3)
-                try:
-                    bmp_to_png(bmp, png_dest)
-                except Exception as e:
-                    print(f"[probe] png export error: {e}", flush=True)
-            else:
-                print(f"[probe] bmp: invalid dimensions {bw}x{bh} {bpp}bpp", flush=True)
-    return r.returncode, bmp_ok
+    total_colors = 0
+    raw_pixels = None
+    parsed = read_bmp_pixels(bmp)
+    if parsed:
+        bw, bh, raw_pixels = parsed
+        pix = memoryview(raw_pixels).cast("I")
+        total_colors = len(set(pix))
+        print(f"[probe] bmp: {bmp} ({bw}x{bh} 32bpp, {total_colors} distinct colors across all pixels)", flush=True)
+        bmp_ok = (total_colors >= 3)
+        try:
+            bmp_to_png(bmp, png_dest)
+        except Exception as e:
+            print(f"[probe] png export error: {e}", flush=True)
+    elif os.path.exists(bmp):
+        print(f"[probe] bmp: invalid format {bmp}", flush=True)
+
+    errs = analyze_errors(r.stdout or "", r.stderr or "")
+    return {
+        "rc": r.returncode,
+        "bmp_ok": bmp_ok,
+        "colors": total_colors,
+        "pixels": raw_pixels,
+        "metrics": metrics,
+        "ui": ui,
+        "errors": errs,
+        "stdout": r.stdout or "",
+        "stderr": r.stderr or "",
+    }
+
+
+def evaluate_functional(name: str, steps: list, extra: dict) -> tuple:
+    """Strict functional PASS evaluation (separate from launch-only PASS)."""
+    reasons = []
+    if any(s["rc"] != 0 for s in steps):
+        reasons.append(f"non-zero exit ({[s['rc'] for s in steps]})")
+    if not all(s["bmp_ok"] for s in steps):
+        reasons.append("blank/missing screenshot")
+    fatal_total = sum(s["errors"]["fatal_count"] for s in steps)
+    sql_total = sum(s["errors"]["sql_error_count"] for s in steps)
+    if fatal_total > 0:
+        reasons.append(f"{fatal_total} fatal/thread error(s)")
+    if sql_total > 0:
+        reasons.append(f"{sql_total} SQL error(s)")
+
+    last = steps[-1]
+    if name == "game_2048":
+        diff = extra.get("swipe_diff_pct", -1.0)
+        if diff < 0.5:
+            reasons.append(f"swipe did not change board (diff={diff:.2f}%)")
+    elif name == "aurora_store":
+        if "OKHTTP [NETWORK]" not in last["stdout"]:
+            reasons.append("no live HTTPS request from Anonymous login")
+        d01 = extra.get("step0_1_diff_pct", -1.0)
+        if d01 < 0.5:
+            reasons.append(f"Welcome->Permissions click did not change UI (diff={d01:.2f}%)")
+    elif name == "foss_browser":
+        if "DNS hook:" not in last["stdout"]:
+            reasons.append("DNS hook not active")
+        if last["colors"] < 80:
+            reasons.append(f"expected rendered webpage (colors={last['colors']})")
+    elif name == "k9_mail":
+        top = last["ui"].get("top", "")
+        if "UpgradeDatabase" in top:
+            reasons.append("stuck on UpgradeDatabaseActivity")
+    else:
+        if last["ui"].get("visible_sized", 0) <= 0:
+            reasons.append("no visible sized views")
+
+    return (len(reasons) == 0), reasons
 
 
 def main():
@@ -138,7 +286,10 @@ def main():
     shutil.rmtree(shots, ignore_errors=True)
     os.makedirs(work, exist_ok=True)
     os.makedirs(shots, exist_ok=True)
-    passed = 0
+    launch_passed = 0
+    func_passed = 0
+    report_apps = []
+
     try:
         for name, url in APPS:
             apk = os.path.join(work, f"{name}.apk")
@@ -151,7 +302,9 @@ def main():
                 print(f"[probe] downloaded {os.path.getsize(apk)} bytes from {real_url}", flush=True)
             except Exception as e:
                 print(f"[probe] download failed: {e}", flush=True)
+                report_apps.append({"app": name, "launch_ok": False, "functional_ok": False, "reasons": [f"download failed: {e}"]})
                 continue
+
             base_cmd = [
                 os.path.join("out", "afw-loader.exe"),
                 "--apk", apk,
@@ -160,10 +313,12 @@ def main():
                 f"--screenshot={bmp}",
                 "--watchdog=45",
             ]
+            steps = []
+            extra = {}
             try:
                 if name == "game_2048":
                     cmd0 = base_cmd + ["--inject-click=35,710", "--inject-click=210,610", "--auto-exit=3000"]
-                    rc0, ok0 = run_probe_cmd("game_2048_board", cmd0, bmp, os.path.join(shots, "game_2048_before_swipe.png"))
+                    s0 = run_probe_cmd("game_2048_board", cmd0, bmp, os.path.join(shots, "game_2048_before_swipe.png"))
                     shutil.rmtree(os.path.join(work, ".afw_data"), ignore_errors=True)
                     cmd1 = base_cmd + [
                         "--inject-click=35,710",
@@ -172,47 +327,55 @@ def main():
                         "--inject-swipe=210,280,210,560",
                         "--auto-exit=4500",
                     ]
-                    rc1, ok1 = run_probe_cmd("game_2048_after_swipe", cmd1, bmp, png)
-                    rc = rc0 or rc1
-                    bmp_ok = ok0 and ok1
+                    s1 = run_probe_cmd("game_2048_after_swipe", cmd1, bmp, png)
+                    extra["swipe_diff_pct"] = round(pixel_diff_pct(s0["pixels"], s1["pixels"]), 2)
+                    print(f"[probe] game_2048 swipe pixel diff: {extra['swipe_diff_pct']:.2f}%", flush=True)
+                    steps = [s0, s1]
                 elif name == "aurora_store":
-                    cmd0 = base_cmd + ["--auto-exit=1800"]
-                    rc0, ok0 = run_probe_cmd("aurora_step0_welcome", cmd0, bmp, os.path.join(shots, "aurora_step0_welcome.png"))
-                    cmd1 = base_cmd + [
-                        "--inject-click=380,710",
-                        "--auto-exit=2500",
-                    ]
-                    rc1, ok1 = run_probe_cmd("aurora_step1_perms", cmd1, bmp, os.path.join(shots, "aurora_step1_perms.png"))
-                    cmd2 = base_cmd + [
-                        "--inject-click=380,710",
-                        "--inject-click=380,710",
-                        "--auto-exit=3500",
-                    ]
-                    rc2, ok2 = run_probe_cmd("aurora_step2_login", cmd2, bmp, os.path.join(shots, "aurora_step2_login.png"))
-                    cmd3 = base_cmd + [
-                        "--inject-click=210,550",
-                        "--auto-exit=12000",
-                    ]
-                    rc3, ok3 = run_probe_cmd("aurora_step3_anon", cmd3, bmp, png)
-                    rc = rc0 or rc1 or rc2 or rc3
-                    bmp_ok = ok0 and ok1 and ok2 and ok3
+                    s0 = run_probe_cmd("aurora_step0_welcome", base_cmd + ["--auto-exit=1800"], bmp, os.path.join(shots, "aurora_step0_welcome.png"))
+                    s1 = run_probe_cmd("aurora_step1_perms", base_cmd + ["--inject-click=380,710", "--auto-exit=2500"], bmp, os.path.join(shots, "aurora_step1_perms.png"))
+                    s2 = run_probe_cmd("aurora_step2_login", base_cmd + ["--inject-click=380,710", "--inject-click=380,710", "--auto-exit=3500"], bmp, os.path.join(shots, "aurora_step2_login.png"))
+                    s3 = run_probe_cmd("aurora_step3_anon", base_cmd + ["--inject-click=210,550", "--auto-exit=12000"], bmp, png)
+                    extra["step0_1_diff_pct"] = round(pixel_diff_pct(s0["pixels"], s1["pixels"]), 2)
+                    extra["step1_3_diff_pct"] = round(pixel_diff_pct(s1["pixels"], s3["pixels"]), 2)
+                    print(f"[probe] aurora UI diffs: step0->1={extra['step0_1_diff_pct']:.2f}%, step1->3={extra['step1_3_diff_pct']:.2f}%", flush=True)
+                    steps = [s0, s1, s2, s3]
                 elif name == "k9_mail":
-                    cmd = base_cmd + ["--inject-click=210,565", "--auto-exit=4500"]
-                    rc, bmp_ok = run_probe_cmd(name, cmd, bmp, png)
+                    steps = [run_probe_cmd(name, base_cmd + ["--inject-click=210,565", "--auto-exit=4500"], bmp, png)]
                 elif name == "foss_browser":
-                    cmd = base_cmd + ["--auto-exit=8000"]
-                    rc, bmp_ok = run_probe_cmd(name, cmd, bmp, png)
+                    steps = [run_probe_cmd(name, base_cmd + ["--auto-exit=8000"], bmp, png)]
                 elif name == "newpipe":
-                    cmd = base_cmd + ["--auto-exit=6000"]
-                    rc, bmp_ok = run_probe_cmd(name, cmd, bmp, png)
+                    steps = [run_probe_cmd(name, base_cmd + ["--auto-exit=6000"], bmp, png)]
                 else:
-                    cmd = base_cmd + ["--auto-exit=2000"]
-                    rc, bmp_ok = run_probe_cmd(name, cmd, bmp, png)
-                if rc == 0 and bmp_ok:
-                    passed += 1
-                    print(f"[probe] RESULT {name}: PASS", flush=True)
+                    steps = [run_probe_cmd(name, base_cmd + ["--auto-exit=2000"], bmp, png)]
+
+                launch_ok = all(s["rc"] == 0 and s["bmp_ok"] for s in steps)
+                func_ok, reasons = evaluate_functional(name, steps, extra)
+                if launch_ok:
+                    launch_passed += 1
+                    print(f"[probe] RESULT {name}: PASS (functional={'PASS' if func_ok else 'FAIL: ' + '; '.join(reasons)})", flush=True)
                 else:
-                    print(f"[probe] RESULT {name}: FAIL (rc={rc}, bmp_ok={bmp_ok})", flush=True)
+                    print(f"[probe] RESULT {name}: FAIL (rc={[s['rc'] for s in steps]}, reasons={'; '.join(reasons)})", flush=True)
+                if func_ok:
+                    func_passed += 1
+
+                last = steps[-1]
+                entry = {
+                    "app": name,
+                    "launch_ok": launch_ok,
+                    "functional_ok": func_ok,
+                    "rc": last["rc"],
+                    "colors": last["colors"],
+                    "metrics": last["metrics"],
+                    "ui": last["ui"],
+                    "fatal_errors": sum(s["errors"]["fatal_count"] for s in steps),
+                    "sql_errors": sum(s["errors"]["sql_error_count"] for s in steps),
+                    "csl_warns": sum(s["errors"]["csl_warn_count"] for s in steps),
+                    "sample_fatal": last["errors"]["sample_fatal"],
+                    "extra": extra,
+                    "reasons": reasons,
+                }
+                report_apps.append(entry)
             except subprocess.TimeoutExpired as te:
                 print(f"[probe] {name} TIMEOUT (60s)", flush=True)
                 if te.stdout:
@@ -221,13 +384,41 @@ def main():
                 if te.stderr:
                     err_s = te.stderr.decode("utf-8", "replace") if isinstance(te.stderr, bytes) else te.stderr
                     print("--- stderr ---\n" + err_s[-2500:], flush=True)
-            # Clean up extracted .afw_data inside out/real_apks between apps
+                report_apps.append({"app": name, "launch_ok": False, "functional_ok": False, "reasons": ["timeout 60s"]})
+
             shutil.rmtree(os.path.join(work, ".afw_data"), ignore_errors=True)
             try:
                 os.remove(apk)
             except OSError:
                 pass
-        print(f"\n[probe] SUMMARY: {passed}/{len(APPS)} real-world F-Droid APKs passed", flush=True)
+
+        print(f"\n[probe] SUMMARY: launch={launch_passed}/{len(APPS)}, strict_functional={func_passed}/{len(APPS)}", flush=True)
+        print("\n| App | Launch | Functional | Startup(ms) | Draw(ms) | FPS | PeakRAM(MB) | Colors | Errors | Notes |", flush=True)
+        print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---|", flush=True)
+        for e in report_apps:
+            m = e.get("metrics") or {}
+            st = str(m.get("startup_ms", "-"))
+            dr = f"{m['avg_draw_ms']:.2f}" if "avg_draw_ms" in m else "-"
+            fps = f"{m['fps']:.1f}" if "fps" in m else "-"
+            ram = f"{m['peak_ram_mb']:.1f}" if "peak_ram_mb" in m else "-"
+            errs = f"F={e.get('fatal_errors',0)},S={e.get('sql_errors',0)}"
+            notes = "; ".join(e.get("reasons") or ["ok"])
+            print(
+                f"| {e['app']} | {'PASS' if e['launch_ok'] else 'FAIL'} | "
+                f"{'PASS' if e['functional_ok'] else 'FAIL'} | {st} | {dr} | {fps} | {ram} | "
+                f"{e.get('colors', 0)} | {errs} | {notes} |",
+                flush=True,
+            )
+
+        report_path = os.path.join(shots, "baseline_report.json")
+        with open(report_path, "w", encoding="utf-8") as rf:
+            json.dump({
+                "launch_passed": launch_passed,
+                "functional_passed": func_passed,
+                "total_apps": len(APPS),
+                "apps": report_apps,
+            }, rf, indent=2)
+        print(f"[probe] wrote baseline report: {report_path}", flush=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

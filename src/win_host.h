@@ -36,6 +36,7 @@ void afw_host_set_screenshot(const char *bmp_path);
 void afw_host_add_inject_click(int x, int y);
 void afw_host_add_inject_swipe(int x1, int y1, int x2, int y2);
 void afw_host_set_auto_exit_ms(int ms);
+void afw_host_mark_process_start(void);
 
 /* SYSV-ABI host bridge functions exposed to Android native code via bionic_shim.c. */
 SYSV int32_t afw_host_window_create(const char *title, int32_t width, int32_t height);
@@ -50,6 +51,8 @@ SYSV int32_t afw_host_audio_rec_read(int32_t handle, void *pcm_out, int32_t byte
 SYSV int32_t afw_host_audio_rec_close(int32_t handle);
 SYSV void    afw_host_sleep_ms(int32_t ms);
 SYSV void    afw_host_get_stats(int32_t *frames_out, int64_t *audio_bytes_out);
+/* out6: [0]=startup_ms, [1]=elapsed_ms, [2]=frames, [3]=peak_rss_kb, [4]=cur_rss_kb, [5]=private_kb */
+SYSV int32_t afw_host_get_metrics(int64_t out6[6]);
 
 /* Pillars 2 & 3: Windows Imaging Component (PNG/JPEG/GIF/WebP), Media Foundation
  * (MP3/AAC/FLAC/OGG/WAV/MP4), Win32 TrueType Unicode/Hebrew text, user folders,

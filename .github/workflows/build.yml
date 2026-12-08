@@ -885,7 +885,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: probe-screenshots
-          path: out/probe_shots/*.png
+          path: |
+            out/probe_shots/*.png
+            out/probe_shots/baseline_report.json
           retention-days: 1
           if-no-files-found: ignore
       - name: "G2-1 Probe (Items 2-5): Windows stack / NT_TIB / VEH / ExitThread probe (informational)"

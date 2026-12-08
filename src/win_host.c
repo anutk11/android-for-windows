@@ -20,11 +20,15 @@
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
 #endif
+#ifndef PSAPI_VERSION
+#define PSAPI_VERSION 2
+#endif
 #ifndef COBJMACROS
 #define COBJMACROS
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <psapi.h>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <mmsystem.h>
@@ -44,6 +48,7 @@
 #pragma comment(lib, "mfreadwrite.lib")
 #pragma comment(lib, "mfuuid.lib")
 #else
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 #endif
@@ -73,7 +78,9 @@ static uint32_t *g_fb = NULL;
 static int32_t   g_fb_w = 0, g_fb_h = 0;
 static int32_t   g_frames = 0;
 static int64_t   g_audio_bytes = 0;
+static uint64_t  g_proc_start_ms = 0;
 static uint64_t  g_start_ms = 0;
+static uint64_t  g_first_frame_ms = 0;
 
 static uint64_t now_ms(void) {
 #if defined(_WIN32)
@@ -134,6 +141,9 @@ void afw_host_add_inject_swipe(int x1, int y1, int x2, int y2) {
 }
 void afw_host_set_auto_exit_ms(int ms) {
     g_auto_exit_ms = ms > 0 ? ms : 0;
+}
+void afw_host_mark_process_start(void) {
+    g_proc_start_ms = now_ms();
 }
 
 /* Write top-down 32-bit BGRA Windows BMP file (zero external dependencies). */
@@ -422,6 +432,7 @@ SYSV int32_t afw_host_window_create(const char *title, int32_t width, int32_t he
         if (height >= 64 && height <= 4096) g_cfg_h = height;
     }
     g_start_ms = now_ms();
+    g_first_frame_ms = 0;
     g_frames = 0;
     g_auto_exit_sent = 0;
     g_inject_idx = 0;
@@ -483,6 +494,8 @@ SYSV int32_t afw_host_present(const uint32_t *argb_pixels, int32_t width, int32_
     }
     memcpy(g_fb, argb_pixels, n * 4u);
     g_frames++;
+    if (g_frames == 1 && g_first_frame_ms == 0)
+        g_first_frame_ms = now_ms();
     if (g_screenshot_path[0])
         write_bmp(g_screenshot_path, g_fb, g_fb_w, g_fb_h);
 #if defined(_WIN32)
@@ -681,6 +694,51 @@ SYSV void afw_host_sleep_ms(int32_t ms) {
 SYSV void afw_host_get_stats(int32_t *frames_out, int64_t *audio_bytes_out) {
     if (frames_out)      *frames_out      = g_frames;
     if (audio_bytes_out) *audio_bytes_out = g_audio_bytes;
+}
+
+SYSV int32_t afw_host_get_metrics(int64_t out6[6]) {
+    uint64_t now, base_ms;
+    if (!out6) return -1;
+    now = now_ms();
+    base_ms = g_proc_start_ms ? g_proc_start_ms : g_start_ms;
+    out6[0] = (g_first_frame_ms >= base_ms && base_ms > 0) ? (int64_t)(g_first_frame_ms - base_ms) : 0;
+    out6[1] = (g_first_frame_ms > 0 && now >= g_first_frame_ms) ? (int64_t)(now - g_first_frame_ms) : 0;
+    out6[2] = (int64_t)g_frames;
+    out6[3] = 0;
+    out6[4] = 0;
+    out6[5] = 0;
+#if defined(_WIN32)
+    {
+        PROCESS_MEMORY_COUNTERS_EX pmc;
+        memset(&pmc, 0, sizeof pmc);
+        pmc.cb = sizeof pmc;
+        if (GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pmc, sizeof pmc)) {
+            out6[3] = (int64_t)(pmc.PeakWorkingSetSize / 1024u);
+            out6[4] = (int64_t)(pmc.WorkingSetSize / 1024u);
+            out6[5] = (int64_t)(pmc.PrivateUsage / 1024u);
+        }
+    }
+#else
+    {
+        struct rusage ru;
+        if (getrusage(RUSAGE_SELF, &ru) == 0) {
+            out6[3] = (int64_t)ru.ru_maxrss; /* kilobytes on Linux */
+            out6[4] = (int64_t)ru.ru_maxrss;
+        }
+        {
+            FILE *f = fopen("/proc/self/statm", "r");
+            if (f) {
+                unsigned long sz = 0, res = 0;
+                if (fscanf(f, "%lu %lu", &sz, &res) == 2 && res > 0) {
+                    long ps = sysconf(_SC_PAGESIZE);
+                    if (ps > 0) out6[4] = (int64_t)((res * (unsigned long)ps) / 1024ul);
+                }
+                fclose(f);
+            }
+        }
+    }
+#endif
+    return 0;
 }
 
 SYSV void afw_host_free_buf(void *ptr) {

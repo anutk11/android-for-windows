@@ -142,6 +142,17 @@ int main(void) {
               afw_host_open_url("https://example.com/?a=1|calc") < 0);
     }
 
+    /* Runtime performance & memory baseline metrics (Stage 69) */
+    {
+        int64_t m[6] = { -1, -1, -1, -1, -1, -1 };
+        check("get_metrics rejects NULL output buffer", afw_host_get_metrics(NULL) < 0);
+        check("get_metrics succeeds", afw_host_get_metrics(m) == 0);
+        check("get_metrics startup_ms >= 0", m[0] >= 0);
+        check("get_metrics frames == 2", m[2] == 2);
+        check("get_metrics peak_rss_kb > 0", m[3] > 0);
+        check("get_metrics cur_rss_kb > 0", m[4] > 0);
+    }
+
     printf("win_host_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

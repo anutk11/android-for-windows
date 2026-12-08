@@ -885,6 +885,7 @@ int main(int argc, char **argv) {
 
     setvbuf(stdout, NULL, _IONBF, 0); /* never lose output on a crash */
     afw_crash_init();
+    afw_host_mark_process_start();
     printf("Android-for-Windows loader %s\n", AFW_VERSION);
     printf("bionic-win provides %d functions\n\n", afw_shim_count());
 
