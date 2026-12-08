@@ -93,6 +93,12 @@ def main():
                 if r.stderr:
                     err_lines = [l for l in r.stderr.splitlines() if "UNPROVEN-DETAIL" not in l and "[audit] UNPROVEN:" not in l]
                     print("--- stderr ---\n" + "\n".join(err_lines)[-4000:], flush=True)
+                    exc_hits = []
+                    for idx, l in enumerate(err_lines):
+                        if ("Exception in thread" in l or "NoSuchMethodError" in l or "NoClassDefFoundError" in l or "UnsatisfiedLinkError" in l) and "SupportSQLiteLock" not in l:
+                            exc_hits.extend(err_lines[idx:idx + 8])
+                    if exc_hits:
+                        print("--- exceptions ---\n" + "\n".join(exc_hits[:40]), flush=True)
                 bmp_ok = False
                 if os.path.exists(bmp):
                     with open(bmp, "rb") as bf:

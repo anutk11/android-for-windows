@@ -734,6 +734,7 @@ public class View implements Drawable.Callback {
     @Override public void invalidateDrawable(Drawable drawable) {}
     @Override public void scheduleDrawable(Drawable who, Runnable what, long when) { post(what); }
     @Override public void unscheduleDrawable(Drawable who, Runnable what) { removeCallbacks(what); }
+    public void unscheduleDrawable(Drawable who) {}
 
     public static final int LAYER_TYPE_NONE = 0;
     public static final int LAYER_TYPE_SOFTWARE = 1;
