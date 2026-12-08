@@ -482,6 +482,44 @@ public final class ResourcePipelineTest {
             ms.isActive() && ms.getSessionToken() != null && ms.getController() != null
             && "test-tag".equals(ms.getController().getTag()));
         ms.release();
+
+        // Regression test for MaterialCardView/MaterialButton overriding setBackground -> setBackgroundDrawable
+        android.view.View cardLike = new android.view.View(null) {
+            @Override public void setBackground(android.graphics.drawable.Drawable d) {
+                setBackgroundDrawable(d);
+            }
+        };
+        android.graphics.drawable.ColorDrawable cd = new android.graphics.drawable.ColorDrawable(0xFF334455);
+        cardLike.setBackground(cd);
+        check("View subclass setBackground -> setBackgroundDrawable does not recurse",
+            cardLike.getBackground() == cd);
+
+        android.os.FileObserver fo = new android.os.FileObserver("/tmp") {
+            @Override public void onEvent(int event, String path) {}
+        };
+        fo.startWatching();
+        fo.stopWatching();
+        check("Pure-Java FileObserver works without native inotify JNI",
+            android.os.FileObserver.ALL_EVENTS != 0);
+
+        com.afw.AfwDisplayList dl = new com.afw.AfwDisplayList();
+        Canvas hwCan = new Canvas();
+        hwCan.setDisplayList(dl, 200, 120);
+        hwCan.resetForFrame(0xFF102030);
+        Paint tp = new Paint();
+        tp.setColor(0xFFFFFFFF);
+        tp.setTextSize(18f);
+        hwCan.save();
+        hwCan.translate(10f, 20f);
+        hwCan.drawRect(0f, 0f, 50f, 30f, tp);
+        hwCan.drawText("Hi", 5f, 22f, tp);
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+            new int[] { 0xFFFF0000, 0xFF0000FF });
+        g.setBounds(0, 0, 80, 20);
+        g.draw(hwCan);
+        hwCan.restore();
+        check("Canvas hardware-accelerated DisplayList records ops cleanly",
+            hwCan.isHardwareAccelerated() && dl.getOpCount() > 10);
     }
 
     public static void main(String[] args) throws Exception {

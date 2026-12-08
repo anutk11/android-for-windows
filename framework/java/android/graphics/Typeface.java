@@ -99,13 +99,49 @@ public class Typeface {
         }
     }
 
+    private static byte[] readAllBytes(java.io.InputStream in) {
+        if (in == null) return null;
+        try (java.io.InputStream src = in;
+             java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = src.read(buf)) > 0) bos.write(buf, 0, n);
+            return bos.toByteArray();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void tryRegisterAssetFont(AssetManager mgr, String path) {
+        if (mgr == null || path == null || path.isEmpty()) return;
+        try {
+            byte[] data = readAllBytes(mgr.open(path));
+            if (data != null && data.length >= 12) {
+                com.afw.AfwHost.gfxRegisterFont(path, data);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void tryRegisterFileFont(File file) {
+        if (file == null || !file.isFile()) return;
+        try {
+            byte[] data = readAllBytes(new java.io.FileInputStream(file));
+            if (data != null && data.length >= 12) {
+                com.afw.AfwHost.gfxRegisterFont(file.getName(), data);
+                com.afw.AfwHost.gfxRegisterFont(file.getPath(), data);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     public static Typeface createFromAsset(AssetManager mgr, String path) {
         if (path == null) throw new NullPointerException("path");
+        tryRegisterAssetFont(mgr, path);
         return new Typeface(path, WEIGHT_NORMAL, false);
     }
 
     public static Typeface createFromFile(File file) {
         if (file == null) throw new NullPointerException("file");
+        tryRegisterFileFont(file);
         return new Typeface(file.getName(), WEIGHT_NORMAL, false);
     }
 
@@ -137,10 +173,19 @@ public class Typeface {
         private int mItalic = -1;
         private String mFallback;
 
-        public Builder(File path) { mName = path != null ? path.getName() : null; }
+        public Builder(File path) {
+            mName = path != null ? path.getName() : null;
+            if (path != null) tryRegisterFileFont(path);
+        }
         public Builder(FileDescriptor fd) { mName = "fd"; }
-        public Builder(String path) { mName = path; }
-        public Builder(AssetManager assetManager, String path) { mName = path; }
+        public Builder(String path) {
+            mName = path;
+            if (path != null) tryRegisterFileFont(new File(path));
+        }
+        public Builder(AssetManager assetManager, String path) {
+            mName = path;
+            if (assetManager != null && path != null) tryRegisterAssetFont(assetManager, path);
+        }
 
         public Builder setWeight(int weight) { mWeight = weight; return this; }
         public Builder setItalic(boolean italic) { mItalic = italic ? 1 : 0; return this; }

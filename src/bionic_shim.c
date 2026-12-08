@@ -14,6 +14,7 @@
 #include "arm64_emu.h"
 #include "net.h"
 #include "sqlite_host.h"
+#include "gfx_backend.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -702,6 +703,15 @@ static const shim_entry g_shims[] = {
     S("__afw_sqlite_query", afw_sqlite_query),
     S("__afw_sqlite_errcode", afw_sqlite_errcode),
     S("__afw_sqlite_free", afw_sqlite_free),
+    /* Modular 2D Graphics & Typography Backend (Direct2D/DirectWrite + C11 fallback) */
+    S("__afw_gfx_init", afw_gfx_init),
+    S("__afw_gfx_resize", afw_gfx_resize),
+    S("__afw_gfx_get_backend_name", afw_gfx_get_backend_name),
+    S("__afw_gfx_register_font", afw_gfx_register_font),
+    S("__afw_gfx_upload_texture", afw_gfx_upload_texture),
+    S("__afw_gfx_destroy_texture", afw_gfx_destroy_texture),
+    S("__afw_gfx_measure_text", afw_gfx_measure_text),
+    S("__afw_gfx_submit_frame", afw_gfx_submit_frame),
 };
 #undef S
 

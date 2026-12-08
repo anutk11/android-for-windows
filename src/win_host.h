@@ -11,6 +11,10 @@
 #include <stdint.h>
 #include "platform.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define AFW_EV_NONE       0
 #define AFW_EV_TOUCH_DOWN 1
 #define AFW_EV_TOUCH_MOVE 2
@@ -37,6 +41,13 @@ void afw_host_add_inject_click(int x, int y);
 void afw_host_add_inject_swipe(int x1, int y1, int x2, int y2);
 void afw_host_set_auto_exit_ms(int ms);
 void afw_host_mark_process_start(void);
+
+/* Decoupled accessors used by modular graphics backends (src/gfx_backend.c, src/gfx_d2d.cpp). */
+void       *afw_host_get_hwnd(void);
+int         afw_host_is_headless(void);
+const char *afw_host_get_screenshot_path(void);
+void        afw_host_set_gpu_paint_cb(void (*cb)(void));
+void        afw_host_notify_gpu_frame(int32_t width, int32_t height, const uint32_t *optional_argb);
 
 /* SYSV-ABI host bridge functions exposed to Android native code via bionic_shim.c. */
 SYSV int32_t afw_host_window_create(const char *title, int32_t width, int32_t height);
@@ -87,5 +98,9 @@ SYSV int32_t   afw_host_webview_go_back(int32_t handle);
 SYSV int32_t   afw_host_webview_go_forward(int32_t handle);
 SYSV int32_t   afw_host_webview_reload(int32_t handle);
 SYSV int32_t   afw_host_webview_destroy(int32_t handle);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

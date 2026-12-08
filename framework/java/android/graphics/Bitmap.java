@@ -13,6 +13,11 @@ public final class Bitmap {
 
     public static final int DENSITY_NONE = 0;
 
+    private static final java.util.concurrent.atomic.AtomicInteger sNextId =
+        new java.util.concurrent.atomic.AtomicInteger(1);
+    private final int mId = sNextId.getAndIncrement();
+    private int mGeneration = 1;
+
     private int mWidth;
     private int mHeight;
     private Config mConfig;
@@ -152,8 +157,11 @@ public final class Bitmap {
         mHeight = Math.max(1, height);
         if (config != null) mConfig = config;
         if (mPixels.length < mWidth * mHeight) mPixels = new int[mWidth * mHeight];
+        mGeneration++;
     }
 
+    public int getBitmapId() { return mId; }
+    public void bumpGeneration() { mGeneration++; }
     public int getWidth() { return mWidth; }
     public int getHeight() { return mHeight; }
     public int getScaledWidth(DisplayMetrics metrics) { return mWidth; }
@@ -183,6 +191,7 @@ public final class Bitmap {
     public void setPixel(int x, int y, int color) {
         if (x < 0 || y < 0 || x >= mWidth || y >= mHeight) return;
         mPixels[y * mWidth + x] = color;
+        mGeneration++;
     }
 
     public void getPixels(int[] pixels, int offset, int stride, int x, int y, int width, int height) {
@@ -207,6 +216,7 @@ public final class Bitmap {
                 if (sx >= 0 && sx < mWidth) mPixels[sy * mWidth + sx] = pixels[offset + r * stride + c];
             }
         }
+        mGeneration++;
     }
 
     public ColorSpace getColorSpace() {
@@ -215,11 +225,16 @@ public final class Bitmap {
     }
     public void setColorSpace(ColorSpace colorSpace) { mColorSpace = colorSpace; }
     public void prepareToDraw() {}
-    public int getGenerationId() { return 1; }
+    public int getGenerationId() { return mGeneration; }
     public boolean sameAs(Bitmap other) { return this == other; }
     public boolean compress(CompressFormat format, int quality, OutputStream stream) { return false; }
-    public void eraseColor(int c) { Arrays.fill(mPixels, c); }
-    public void eraseColor(long color) { Arrays.fill(mPixels, Color.toArgb(color)); }
-    public void recycle() { mRecycled = true; }
+    public void eraseColor(int c) { Arrays.fill(mPixels, c); mGeneration++; }
+    public void eraseColor(long color) { Arrays.fill(mPixels, Color.toArgb(color)); mGeneration++; }
+    public void recycle() {
+        if (!mRecycled) {
+            mRecycled = true;
+            try { com.afw.AfwHost.gfxDestroyTexture(mId); } catch (Throwable ignored) {}
+        }
+    }
     public boolean isRecycled() { return mRecycled; }
 }

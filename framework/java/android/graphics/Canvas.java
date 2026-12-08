@@ -33,6 +33,8 @@ public class Canvas {
     private int mW, mH;
     private int mDensity = Bitmap.DENSITY_NONE;
     private int mRenderNodeDepth = 0;
+    private com.afw.AfwDisplayList mDisplayList;
+    private boolean mMatrixDirty = false;
     // 2D affine current transform matrix:
     //   x' = m00*x + m01*y + m02
     //   y' = m10*x + m11*y + m12
@@ -45,6 +47,7 @@ public class Canvas {
     public Canvas(Bitmap bitmap) { setBitmap(bitmap); }
 
     void initVirtualBounds(int w, int h) {
+        mDisplayList = null;
         mBitmap = null;
         mPixels = null;
         mW = Math.max(0, w);
@@ -52,7 +55,17 @@ public class Canvas {
         resetForFrame(0);
     }
 
+    public void setDisplayList(com.afw.AfwDisplayList dl, int width, int height) {
+        mDisplayList = dl;
+        mBitmap = null;
+        mPixels = null;
+        mW = Math.max(0, width);
+        mH = Math.max(0, height);
+        resetForFrame(0);
+    }
+
     public void setBitmap(Bitmap bitmap) {
+        mDisplayList = null;
         mBitmap = bitmap;
         if (bitmap != null) {
             mPixels = bitmap.getPixelsArray();
@@ -64,19 +77,44 @@ public class Canvas {
         resetForFrame(0);
     }
 
+    private void syncMatrix() {
+        if (mDisplayList != null && mMatrixDirty) {
+            mDisplayList.opSetMatrix(m00, m01, m02, m10, m11, m12);
+            mMatrixDirty = false;
+        }
+    }
+
+    private void bumpTarget() {
+        if (mBitmap != null) mBitmap.bumpGeneration();
+    }
+
+    private static int styleOf(Paint p) {
+        Paint.Style s = p.getStyle();
+        if (s == Paint.Style.STROKE) return com.afw.AfwDisplayList.STYLE_STROKE;
+        if (s == Paint.Style.FILL_AND_STROKE) return com.afw.AfwDisplayList.STYLE_FILL_AND_STROKE;
+        return com.afw.AfwDisplayList.STYLE_FILL;
+    }
+
     public void resetForFrame(int clearColor) {
         mStack.clear();
         m00 = 1f; m01 = 0f; m02 = 0f;
         m10 = 0f; m11 = 1f; m12 = 0f;
         mClipL = 0; mClipT = 0; mClipR = mW; mClipB = mH;
-        if (mPixels != null && clearColor != 0) Arrays.fill(mPixels, clearColor);
+        mMatrixDirty = false;
+        if (mDisplayList != null) {
+            mDisplayList.reset();
+            if (clearColor != 0) mDisplayList.opClear(clearColor);
+        } else if (mPixels != null && clearColor != 0) {
+            Arrays.fill(mPixels, clearColor);
+            bumpTarget();
+        }
     }
 
     public int getWidth() { return mW; }
     public int getHeight() { return mH; }
     public int getDensity() { return mDensity; }
     public void setDensity(int density) { mDensity = density; }
-    public boolean isHardwareAccelerated() { return false; }
+    public boolean isHardwareAccelerated() { return mDisplayList != null; }
     public int getMaximumBitmapWidth() { return 4096; }
     public int getMaximumBitmapHeight() { return 4096; }
     public boolean isOpaque() { return false; }
@@ -103,6 +141,10 @@ public class Canvas {
     public int save() {
         int prevCount = mStack.size() + 1;
         mStack.push(new State(m00, m01, m02, m10, m11, m12, mClipL, mClipT, mClipR, mClipB));
+        if (mDisplayList != null) {
+            syncMatrix();
+            mDisplayList.opSave();
+        }
         return prevCount;
     }
 
@@ -111,10 +153,27 @@ public class Canvas {
         return save();
     }
 
+    private int saveLayerInternal(float l, float t, float r, float b, boolean hasBounds, int alpha) {
+        int prevCount = mStack.size() + 1;
+        mStack.push(new State(m00, m01, m02, m10, m11, m12, mClipL, mClipT, mClipR, mClipB));
+        if (mDisplayList != null) {
+            syncMatrix();
+            if (hasBounds) {
+                mDisplayList.opSaveLayer(alpha, l, t, r, b);
+                updateLocalClipRect(l, t, r, b);
+            } else {
+                mDisplayList.opSaveLayer(alpha, 0f, 0f, 0f, 0f);
+            }
+        } else if (hasBounds) {
+            updateLocalClipRect(l, t, r, b);
+        }
+        return prevCount;
+    }
+
     public int saveLayer(RectF bounds, Paint paint) {
-        int sc = save();
-        if (bounds != null) clipRect(bounds);
-        return sc;
+        int a = (paint != null) ? paint.getAlpha() : 255;
+        if (bounds != null) return saveLayerInternal(bounds.left, bounds.top, bounds.right, bounds.bottom, true, a);
+        return saveLayerInternal(0f, 0f, 0f, 0f, false, a);
     }
 
     public int saveLayer(RectF bounds, Paint paint, int saveFlags) {
@@ -122,9 +181,8 @@ public class Canvas {
     }
 
     public int saveLayer(float left, float top, float right, float bottom, Paint paint) {
-        int sc = save();
-        clipRect(left, top, right, bottom);
-        return sc;
+        int a = (paint != null) ? paint.getAlpha() : 255;
+        return saveLayerInternal(left, top, right, bottom, true, a);
     }
 
     public int saveLayer(float left, float top, float right, float bottom, Paint paint, int saveFlags) {
@@ -132,19 +190,22 @@ public class Canvas {
     }
 
     public int saveLayerAlpha(RectF bounds, int alpha) {
-        return saveLayer(bounds, null);
+        int a = Math.max(0, Math.min(255, alpha));
+        if (bounds != null) return saveLayerInternal(bounds.left, bounds.top, bounds.right, bounds.bottom, true, a);
+        return saveLayerInternal(0f, 0f, 0f, 0f, false, a);
     }
 
     public int saveLayerAlpha(RectF bounds, int alpha, int saveFlags) {
-        return saveLayer(bounds, null);
+        return saveLayerAlpha(bounds, alpha);
     }
 
     public int saveLayerAlpha(float left, float top, float right, float bottom, int alpha) {
-        return saveLayer(left, top, right, bottom, null);
+        int a = Math.max(0, Math.min(255, alpha));
+        return saveLayerInternal(left, top, right, bottom, true, a);
     }
 
     public int saveLayerAlpha(float left, float top, float right, float bottom, int alpha, int saveFlags) {
-        return saveLayer(left, top, right, bottom, null);
+        return saveLayerAlpha(left, top, right, bottom, alpha);
     }
 
     public void restore() {
@@ -153,6 +214,8 @@ public class Canvas {
             m00 = s.m00; m01 = s.m01; m02 = s.m02;
             m10 = s.m10; m11 = s.m11; m12 = s.m12;
             mClipL = s.cl; mClipT = s.ct; mClipR = s.cr; mClipB = s.cb;
+            mMatrixDirty = false;
+            if (mDisplayList != null) mDisplayList.opRestore();
         }
     }
 
@@ -164,11 +227,13 @@ public class Canvas {
     public void translate(float dx, float dy) {
         m02 += m00 * dx + m01 * dy;
         m12 += m10 * dx + m11 * dy;
+        mMatrixDirty = true;
     }
 
     public void scale(float sx, float sy) {
         m00 *= sx; m01 *= sy;
         m10 *= sx; m11 *= sy;
+        mMatrixDirty = true;
     }
 
     public final void scale(float sx, float sy, float px, float py) {
@@ -189,6 +254,7 @@ public class Canvas {
         float n11 = -m10 * s + m11 * c;
         m00 = n00; m01 = n01;
         m10 = n10; m11 = n11;
+        mMatrixDirty = true;
     }
 
     public final void rotate(float degrees, float px, float py) {
@@ -206,6 +272,7 @@ public class Canvas {
         float n11 = m10 * sx + m11;
         m00 = n00; m01 = n01;
         m10 = n10; m11 = n11;
+        mMatrixDirty = true;
     }
 
     public void concat(Matrix matrix) {
@@ -220,18 +287,21 @@ public class Canvas {
         float n12 = m10 * v[2] + m11 * v[5] + m12;
         m00 = n00; m01 = n01; m02 = n02;
         m10 = n10; m11 = n11; m12 = n12;
+        mMatrixDirty = true;
     }
 
     public void setMatrix(Matrix matrix) {
         if (matrix == null) {
             m00 = 1f; m01 = 0f; m02 = 0f;
             m10 = 0f; m11 = 1f; m12 = 0f;
+            mMatrixDirty = true;
             return;
         }
         float[] v = new float[9];
         matrix.getValues(v);
         m00 = v[0]; m01 = v[1]; m02 = v[2];
         m10 = v[3]; m11 = v[4]; m12 = v[5];
+        mMatrixDirty = true;
     }
 
     public void getMatrix(Matrix ctm) {
@@ -246,7 +316,7 @@ public class Canvas {
         return m;
     }
 
-    public boolean clipRect(float l, float t, float r, float b) {
+    private boolean updateLocalClipRect(float l, float t, float r, float b) {
         if (!Float.isFinite(l) || !Float.isFinite(t) || !Float.isFinite(r) || !Float.isFinite(b)
                 || l >= r || t >= b) {
             mClipR = mClipL;
@@ -274,6 +344,20 @@ public class Canvas {
         mClipR = Math.min(mClipR, ir);
         mClipB = Math.min(mClipB, ib);
         return mClipL < mClipR && mClipT < mClipB;
+    }
+
+    public boolean clipRect(float l, float t, float r, float b) {
+        boolean nonEmpty = updateLocalClipRect(l, t, r, b);
+        if (mDisplayList != null) {
+            syncMatrix();
+            if (!Float.isFinite(l) || !Float.isFinite(t) || !Float.isFinite(r) || !Float.isFinite(b)
+                    || l >= r || t >= b) {
+                mDisplayList.opClipRect(0f, 0f, 0f, 0f);
+            } else {
+                mDisplayList.opClipRect(l, t, r, b);
+            }
+        }
+        return nonEmpty;
     }
 
     public boolean clipRect(int l, int t, int r, int b) {
@@ -324,9 +408,43 @@ public class Canvas {
         if (b.isEmpty()) {
             mClipR = mClipL;
             mClipB = mClipT;
+            if (mDisplayList != null) {
+                syncMatrix();
+                mDisplayList.opClipRect(0f, 0f, 0f, 0f);
+            }
             return false;
         }
+        if (mDisplayList != null && !path.mCmds.isEmpty()) {
+            boolean nonEmpty = updateLocalClipRect(b.left, b.top, b.right, b.bottom);
+            emitClipPathDl(path);
+            return nonEmpty;
+        }
         return clipRect(b);
+    }
+
+    private void emitClipPathDl(Path path) {
+        int n = path.mCmds.size();
+        if (n <= 0 || n > 65536) return;
+        int[] verbs = new int[n];
+        float[] pts = new float[n * 2];
+        int pi = 0;
+        for (int i = 0; i < n; i++) {
+            int c = path.mCmds.get(i)[0];
+            float[] pt = path.mPts.get(i);
+            if (c == Path.CMD_MOVE) {
+                verbs[i] = com.afw.AfwDisplayList.PATH_MOVE;
+                pts[pi++] = pt[0]; pts[pi++] = pt[1];
+            } else if (c == Path.CMD_LINE) {
+                verbs[i] = com.afw.AfwDisplayList.PATH_LINE;
+                pts[pi++] = pt[0]; pts[pi++] = pt[1];
+            } else {
+                verbs[i] = com.afw.AfwDisplayList.PATH_CLOSE;
+            }
+        }
+        int fm = (path.getFillType() == Path.FillType.EVEN_ODD || path.getFillType() == Path.FillType.INVERSE_EVEN_ODD)
+            ? com.afw.AfwDisplayList.FILL_EVEN_ODD : com.afw.AfwDisplayList.FILL_WINDING;
+        syncMatrix();
+        mDisplayList.opClipPath(fm, verbs, pts, n);
     }
 
     public boolean clipPath(Path path, Region.Op op) {
@@ -420,6 +538,15 @@ public class Canvas {
     }
 
     public void drawColor(int color) {
+        if (mDisplayList != null) {
+            if (((color >>> 24) & 0xFF) == 0) return;
+            mDisplayList.opSave();
+            mDisplayList.opSetMatrix(1f, 0f, 0f, 0f, 1f, 0f);
+            mDisplayList.opDrawRect(color, com.afw.AfwDisplayList.STYLE_FILL,
+                Math.max(0, mClipL), Math.max(0, mClipT), Math.min(mW, mClipR), Math.min(mH, mClipB), 0f);
+            mDisplayList.opRestore();
+            return;
+        }
         if (mPixels == null) return;
         int x0 = Math.max(0, mClipL), y0 = Math.max(0, mClipT);
         int x1 = Math.min(mW, mClipR), y1 = Math.min(mH, mClipB);
@@ -434,15 +561,25 @@ public class Canvas {
                 for (int x = x0; x < x1; x++) mPixels[row + x] = AfwFont.blend(mPixels[row + x], color);
             }
         }
+        bumpTarget();
     }
 
     public void drawColor(int color, PorterDuff.Mode mode) {
+        if (mDisplayList != null) {
+            if (mode == PorterDuff.Mode.CLEAR) {
+                mDisplayList.opClear(0);
+            } else {
+                drawColor(color);
+            }
+            return;
+        }
         if (mode == PorterDuff.Mode.CLEAR) {
             if (mPixels == null) return;
             int x0 = Math.max(0, mClipL), y0 = Math.max(0, mClipT);
             int x1 = Math.min(mW, mClipR), y1 = Math.min(mH, mClipB);
             if (x0 >= x1 || y0 >= y1) return;
             for (int y = y0; y < y1; y++) Arrays.fill(mPixels, y * mW + x0, y * mW + x1, 0);
+            bumpTarget();
             return;
         }
         if (mode == PorterDuff.Mode.SRC) {
@@ -451,6 +588,7 @@ public class Canvas {
             int x1 = Math.min(mW, mClipR), y1 = Math.min(mH, mClipB);
             if (x0 >= x1 || y0 >= y1) return;
             for (int y = y0; y < y1; y++) Arrays.fill(mPixels, y * mW + x0, y * mW + x1, color);
+            bumpTarget();
             return;
         }
         drawColor(color);
@@ -486,6 +624,15 @@ public class Canvas {
         if (paint != null) drawColor(paint.getColor());
     }
 
+    /** Internal GPU gradient helper used by GradientDrawable when hardware-accelerated. */
+    public void drawGradientRoundRect(int gradType, int[] stopColors, float[] stopPos,
+                                      float l, float t, float r, float b, float rx, float ry,
+                                      float gx0, float gy0, float gx1, float gy1) {
+        if (mDisplayList == null || stopColors == null || stopColors.length < 2) return;
+        syncMatrix();
+        mDisplayList.opDrawGradientRoundRect(gradType, stopColors, stopPos, l, t, r, b, rx, ry, gx0, gy0, gx1, gy1);
+    }
+
     public void drawRect(Rect r, Paint p) {
         if (r != null) drawRect(r.left, r.top, r.right, r.bottom, p);
     }
@@ -495,7 +642,15 @@ public class Canvas {
     }
 
     public void drawRect(float l, float t, float r, float b, Paint p) {
-        if (mPixels == null || p == null) return;
+        if (p == null) return;
+        if (mDisplayList != null) {
+            int color = p.getColor();
+            if (((color >>> 24) & 0xFF) == 0) return;
+            syncMatrix();
+            mDisplayList.opDrawRect(color, styleOf(p), l, t, r, b, p.getStrokeWidth());
+            return;
+        }
+        if (mPixels == null) return;
         if (!isTranslateOnly()) {
             Path rectPath = new Path();
             rectPath.moveTo(l, t);
@@ -535,6 +690,7 @@ public class Canvas {
             if (a == 255) Arrays.fill(mPixels, row + x0, row + x1, color);
             else for (int x = x0; x < x1; x++) mPixels[row + x] = AfwFont.blend(mPixels[row + x], color);
         }
+        bumpTarget();
     }
 
     public void drawRoundRect(RectF r, float rx, float ry, Paint p) {
@@ -542,7 +698,17 @@ public class Canvas {
     }
 
     public void drawRoundRect(float l, float t, float r, float b, float rx, float ry, Paint p) {
-        if (mPixels == null || p == null) return;
+        if (p == null) return;
+        if (mDisplayList != null) {
+            int color = p.getColor();
+            if (((color >>> 24) & 0xFF) == 0) return;
+            syncMatrix();
+            float crx = Math.max(0f, Math.min(rx, Math.abs(r - l) * 0.5f));
+            float cry = Math.max(0f, Math.min(ry, Math.abs(b - t) * 0.5f));
+            mDisplayList.opDrawRoundRect(color, styleOf(p), l, t, r, b, crx, cry, p.getStrokeWidth());
+            return;
+        }
+        if (mPixels == null) return;
         if (!isTranslateOnly()) {
             drawRect(l, t, r, b, p);
             return;
@@ -580,10 +746,19 @@ public class Canvas {
                 mPixels[row + x] = AfwFont.blend(mPixels[row + x], color);
             }
         }
+        bumpTarget();
     }
 
     public void drawCircle(float cx, float cy, float radius, Paint p) {
-        if (mPixels == null || p == null || radius <= 0f) return;
+        if (p == null || radius <= 0f) return;
+        if (mDisplayList != null) {
+            int color = p.getColor();
+            if (((color >>> 24) & 0xFF) == 0) return;
+            syncMatrix();
+            mDisplayList.opDrawOval(color, styleOf(p), cx - radius, cy - radius, cx + radius, cy + radius, p.getStrokeWidth());
+            return;
+        }
+        if (mPixels == null) return;
         int color = p.getColor();
         float fx = mapX(cx, cy), fy = mapY(cx, cy);
         float s = linearScale();
@@ -609,6 +784,7 @@ public class Canvas {
                 }
             }
         }
+        bumpTarget();
     }
 
     public void drawOval(RectF oval, Paint paint) {
@@ -616,7 +792,15 @@ public class Canvas {
     }
 
     public void drawOval(float left, float top, float right, float bottom, Paint paint) {
-        if (mPixels == null || paint == null) return;
+        if (paint == null) return;
+        if (mDisplayList != null) {
+            int color = paint.getColor();
+            if (((color >>> 24) & 0xFF) == 0) return;
+            syncMatrix();
+            mDisplayList.opDrawOval(color, styleOf(paint), left, top, right, bottom, paint.getStrokeWidth());
+            return;
+        }
+        if (mPixels == null) return;
         float rx = Math.abs(right - left) * 0.5f;
         float ry = Math.abs(bottom - top) * 0.5f;
         if (rx <= 0f || ry <= 0f) return;
@@ -644,7 +828,7 @@ public class Canvas {
 
     public void drawArc(float left, float top, float right, float bottom,
                         float startAngle, float sweepAngle, boolean useCenter, Paint paint) {
-        if (mPixels == null || paint == null || sweepAngle == 0f) return;
+        if ((mPixels == null && mDisplayList == null) || paint == null || sweepAngle == 0f) return;
         if (Math.abs(sweepAngle) >= 360f) {
             drawOval(left, top, right, bottom, paint);
             return;
@@ -668,7 +852,17 @@ public class Canvas {
     }
 
     public void drawPoint(float x, float y, Paint p) {
-        if (mPixels == null || p == null) return;
+        if (p == null) return;
+        if (mDisplayList != null) {
+            int color = p.getColor();
+            if (((color >>> 24) & 0xFF) == 0) return;
+            float half = Math.max(0.5f, p.getStrokeWidth() * 0.5f);
+            syncMatrix();
+            mDisplayList.opDrawRect(color, com.afw.AfwDisplayList.STYLE_FILL,
+                x - half, y - half, x + half, y + half, 0f);
+            return;
+        }
+        if (mPixels == null) return;
         int color = p.getColor();
         int sw = Math.max(1, Math.round(p.getStrokeWidth() * linearScale()));
         int half = sw / 2;
@@ -681,6 +875,7 @@ public class Canvas {
                 for (int ox = -half; ox <= half; ox++)
                     plot(px + ox, py + oy, color);
         }
+        bumpTarget();
     }
 
     public void drawPoints(float[] pts, int offset, int count, Paint paint) {
@@ -696,7 +891,16 @@ public class Canvas {
     }
 
     public void drawLine(float x0, float y0, float x1, float y1, Paint p) {
-        if (mPixels == null || p == null) return;
+        if (p == null) return;
+        if (mDisplayList != null) {
+            int color = p.getColor();
+            if (((color >>> 24) & 0xFF) == 0) return;
+            if (!Float.isFinite(x0) || !Float.isFinite(y0) || !Float.isFinite(x1) || !Float.isFinite(y1)) return;
+            syncMatrix();
+            mDisplayList.opDrawLine(color, x0, y0, x1, y1, Math.max(1f, p.getStrokeWidth()));
+            return;
+        }
+        if (mPixels == null) return;
         int cl = Math.max(0, mClipL), ct = Math.max(0, mClipT);
         int cr = Math.min(mW, mClipR), cb = Math.min(mH, mClipB);
         if (cl >= cr || ct >= cb) return;
@@ -743,6 +947,7 @@ public class Canvas {
                         plot(px + ox, py + oy, color);
             }
         }
+        bumpTarget();
     }
 
     public void drawLines(float[] pts, int offset, int count, Paint paint) {
@@ -758,9 +963,35 @@ public class Canvas {
     }
 
     public void drawPath(Path path, Paint p) {
-        if (mPixels == null || path == null || p == null || path.mCmds.isEmpty()) return;
+        if (path == null || p == null || path.mCmds.isEmpty()) return;
         int color = p.getColor();
         if (((color >>> 24) & 0xFF) == 0) return;
+        if (mDisplayList != null) {
+            int n = path.mCmds.size();
+            if (n <= 0 || n > 65536) return;
+            int[] verbs = new int[n];
+            float[] pts = new float[n * 2];
+            int pi = 0;
+            for (int i = 0; i < n; i++) {
+                int c = path.mCmds.get(i)[0];
+                float[] pt = path.mPts.get(i);
+                if (c == Path.CMD_MOVE) {
+                    verbs[i] = com.afw.AfwDisplayList.PATH_MOVE;
+                    pts[pi++] = pt[0]; pts[pi++] = pt[1];
+                } else if (c == Path.CMD_LINE) {
+                    verbs[i] = com.afw.AfwDisplayList.PATH_LINE;
+                    pts[pi++] = pt[0]; pts[pi++] = pt[1];
+                } else {
+                    verbs[i] = com.afw.AfwDisplayList.PATH_CLOSE;
+                }
+            }
+            int fm = (path.getFillType() == Path.FillType.EVEN_ODD || path.getFillType() == Path.FillType.INVERSE_EVEN_ODD)
+                ? com.afw.AfwDisplayList.FILL_EVEN_ODD : com.afw.AfwDisplayList.FILL_WINDING;
+            syncMatrix();
+            mDisplayList.opDrawPath(color, styleOf(p), fm, p.getStrokeWidth(), verbs, pts, n);
+            return;
+        }
+        if (mPixels == null) return;
 
         Paint.Style style = p.getStyle();
         if (style != Paint.Style.STROKE) {
@@ -870,6 +1101,7 @@ public class Canvas {
                         }
                     }
                 }
+                bumpTarget();
             }
         }
 
@@ -893,7 +1125,26 @@ public class Canvas {
     }
 
     public void drawText(String text, float x, float y, Paint p) {
-        if (mPixels == null || text == null || text.isEmpty() || p == null) return;
+        if (text == null || text.isEmpty() || p == null) return;
+        if (mDisplayList != null) {
+            int col = p.getColor();
+            if (((col >>> 24) & 0xFF) == 0) return;
+            Typeface tf = p.getTypeface();
+            String fam = (tf != null) ? tf.getSystemFontFamilyName() : "sans-serif";
+            int weight = (tf != null) ? tf.getWeight() : 400;
+            if (p.isFakeBoldText() && weight < 700) weight = 700;
+            int flags = 0;
+            if (tf != null && tf.isItalic()) flags |= com.afw.AfwDisplayList.TEXT_ITALIC;
+            Paint.Align al = p.getTextAlign();
+            if (al == Paint.Align.CENTER) flags |= com.afw.AfwDisplayList.TEXT_ALIGN_CENTER;
+            else if (al == Paint.Align.RIGHT) flags |= com.afw.AfwDisplayList.TEXT_ALIGN_RIGHT;
+            if (p.isUnderlineText()) flags |= com.afw.AfwDisplayList.TEXT_UNDERLINE;
+            if (p.isStrikeThruText()) flags |= com.afw.AfwDisplayList.TEXT_STRIKETHRU;
+            syncMatrix();
+            mDisplayList.opDrawText(text, fam, col, weight, flags, x, y, Math.max(1f, p.getTextSize()));
+            return;
+        }
+        if (mPixels == null) return;
         float dx = mapX(x, y);
         float dy = mapY(x, y);
         float sz = Math.max(1f, p.getTextSize() * linearScale());
@@ -903,11 +1154,13 @@ public class Canvas {
         try {
             if (com.afw.AfwHost.drawTextTtf(mPixels, mW, mH, mClipL, mClipT, mClipR, mClipB,
                                             text, dx, dy, sz, p.getColor(), bold) == 0) {
+                bumpTarget();
                 return;
             }
         } catch (Throwable ignored) {}
         AfwFont.drawText(mPixels, mW, mH, mClipL, mClipT, mClipR, mClipB,
                          text, dx, dy, sz, p.getColor(), bold);
+        bumpTarget();
     }
 
     public void drawText(String text, int start, int end, float x, float y, Paint p) {
@@ -933,9 +1186,17 @@ public class Canvas {
     }
 
     public void drawBitmap(Bitmap bmp, float left, float top, Paint p) {
-        if (mPixels == null || bmp == null) return;
+        if (bmp == null) return;
         int paintAlpha = p != null ? p.getAlpha() : 255;
         if (paintAlpha <= 0) return;
+        if (mDisplayList != null) {
+            int bw = bmp.getWidth(), bh = bmp.getHeight();
+            if (bw <= 0 || bh <= 0) return;
+            syncMatrix();
+            mDisplayList.opDrawBitmap(bmp, paintAlpha, 0f, 0f, bw, bh, left, top, left + bw, top + bh);
+            return;
+        }
+        if (mPixels == null) return;
         if (!isTranslateOnly()) {
             Matrix m = new Matrix();
             m.setTranslate(left, top);
@@ -957,14 +1218,24 @@ public class Canvas {
                 mPixels[drow + dx] = AfwFont.blend(mPixels[drow + dx], sp);
             }
         }
+        bumpTarget();
     }
 
     public void drawBitmap(Bitmap bmp, Matrix matrix, Paint p) {
-        if (mPixels == null || bmp == null) return;
+        if (bmp == null) return;
         int paintAlpha = p != null ? p.getAlpha() : 255;
         if (paintAlpha <= 0) return;
         int bw = bmp.getWidth(), bh = bmp.getHeight();
         if (bw <= 0 || bh <= 0) return;
+        if (mDisplayList != null) {
+            save();
+            if (matrix != null) concat(matrix);
+            syncMatrix();
+            mDisplayList.opDrawBitmap(bmp, paintAlpha, 0f, 0f, bw, bh, 0f, 0f, bw, bh);
+            restore();
+            return;
+        }
+        if (mPixels == null) return;
         save();
         if (matrix != null) concat(matrix);
         float x0 = mapX(0, 0), y0 = mapY(0, 0);
@@ -993,15 +1264,15 @@ public class Canvas {
                     }
                 }
             }
+            bumpTarget();
         }
         restore();
     }
 
     public void drawBitmap(Bitmap bmp, Rect srcRect, Rect dstRect, Paint p) {
-        if (mPixels == null || bmp == null || dstRect == null || dstRect.isEmpty()) return;
+        if (bmp == null || dstRect == null || dstRect.isEmpty()) return;
         int paintAlpha = p != null ? p.getAlpha() : 255;
         if (paintAlpha <= 0) return;
-        int[] src = bmp.getPixelsArray();
         int bw = bmp.getWidth(), bh = bmp.getHeight();
         int sx0 = (srcRect != null) ? Math.max(0, srcRect.left) : 0;
         int sy0 = (srcRect != null) ? Math.max(0, srcRect.top) : 0;
@@ -1009,6 +1280,15 @@ public class Canvas {
         int sy1 = (srcRect != null) ? Math.min(bh, srcRect.bottom) : bh;
         int sw = sx1 - sx0, sh = sy1 - sy0;
         if (sw <= 0 || sh <= 0) return;
+
+        if (mDisplayList != null) {
+            syncMatrix();
+            mDisplayList.opDrawBitmap(bmp, paintAlpha, sx0, sy0, sx1, sy1,
+                dstRect.left, dstRect.top, dstRect.right, dstRect.bottom);
+            return;
+        }
+        if (mPixels == null) return;
+        int[] src = bmp.getPixelsArray();
 
         if (m01 != 0f || m10 != 0f || m00 < 0f || m11 < 0f) {
             float x0 = mapX(dstRect.left, dstRect.top), y0 = mapY(dstRect.left, dstRect.top);
@@ -1042,6 +1322,7 @@ public class Canvas {
                         }
                     }
                 }
+                bumpTarget();
             }
             return;
         }
@@ -1067,10 +1348,26 @@ public class Canvas {
                 mPixels[drow + dx0 + x] = AfwFont.blend(mPixels[drow + dx0 + x], sp);
             }
         }
+        bumpTarget();
     }
 
     public void drawBitmap(Bitmap bmp, Rect srcRect, RectF dstRect, Paint p) {
-        if (dstRect == null) return;
+        if (bmp == null || dstRect == null || dstRect.isEmpty()) return;
+        if (mDisplayList != null) {
+            int paintAlpha = p != null ? p.getAlpha() : 255;
+            if (paintAlpha <= 0) return;
+            int bw = bmp.getWidth(), bh = bmp.getHeight();
+            int sx0 = (srcRect != null) ? Math.max(0, srcRect.left) : 0;
+            int sy0 = (srcRect != null) ? Math.max(0, srcRect.top) : 0;
+            int sx1 = (srcRect != null) ? Math.min(bw, srcRect.right) : bw;
+            int sy1 = (srcRect != null) ? Math.min(bh, srcRect.bottom) : bh;
+            if (sx1 > sx0 && sy1 > sy0) {
+                syncMatrix();
+                mDisplayList.opDrawBitmap(bmp, paintAlpha, sx0, sy0, sx1, sy1,
+                    dstRect.left, dstRect.top, dstRect.right, dstRect.bottom);
+            }
+            return;
+        }
         drawBitmap(bmp, srcRect, new Rect(Math.round(dstRect.left), Math.round(dstRect.top),
                 Math.round(dstRect.right), Math.round(dstRect.bottom)), p);
     }
@@ -1178,7 +1475,7 @@ public class Canvas {
     public void drawMesh(Mesh mesh, BlendMode blendMode, Paint paint) {}
 
     public void drawRenderNode(RenderNode renderNode) {
-        if (mPixels == null || renderNode == null || !renderNode.hasDisplayList()) return;
+        if ((mPixels == null && mDisplayList == null) || renderNode == null || !renderNode.hasDisplayList()) return;
         if (mRenderNodeDepth >= 64) return;
         float nodeAlpha = renderNode.getAlpha();
         if (!Float.isFinite(nodeAlpha) || nodeAlpha <= 0f) return;
@@ -1219,13 +1516,19 @@ public class Canvas {
             }
 
             if (effectiveAlpha < 0.996f && nw > 0 && nh > 0 && nw <= 2048 && nh <= 2048) {
-                Bitmap layer = Bitmap.createBitmap(nw, nh, Bitmap.Config.ARGB_8888);
-                Canvas layerCanvas = new Canvas(layer);
-                layerCanvas.mRenderNodeDepth = this.mRenderNodeDepth;
-                renderNode.replayOps(layerCanvas);
-                Paint blitPaint = new Paint();
-                blitPaint.setAlpha(Math.round(effectiveAlpha * 255f));
-                drawBitmap(layer, 0f, 0f, blitPaint);
+                if (mDisplayList != null) {
+                    int lsc = saveLayerAlpha(0f, 0f, nw, nh, Math.round(effectiveAlpha * 255f));
+                    renderNode.replayOps(this);
+                    restoreToCount(lsc);
+                } else {
+                    Bitmap layer = Bitmap.createBitmap(nw, nh, Bitmap.Config.ARGB_8888);
+                    Canvas layerCanvas = new Canvas(layer);
+                    layerCanvas.mRenderNodeDepth = this.mRenderNodeDepth;
+                    renderNode.replayOps(layerCanvas);
+                    Paint blitPaint = new Paint();
+                    blitPaint.setAlpha(Math.round(effectiveAlpha * 255f));
+                    drawBitmap(layer, 0f, 0f, blitPaint);
+                }
             } else {
                 renderNode.replayOps(this);
             }

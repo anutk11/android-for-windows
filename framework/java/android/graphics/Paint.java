@@ -344,10 +344,18 @@ public class Paint {
     public float measureText(String text) {
         if (text == null || text.isEmpty()) return 0f;
         try {
-            float w = com.afw.AfwHost.measureTextTtf(text, mTextSize, mTypeface != null && mTypeface.isBold());
-            if (w >= 0f) return w;
+            String fam = (mTypeface != null) ? mTypeface.getSystemFontFamilyName() : "sans-serif";
+            int weight = (mTypeface != null) ? mTypeface.getWeight() : 400;
+            if ((mFlags & FAKE_BOLD_TEXT_FLAG) != 0 && weight < 700) weight = 700;
+            boolean italic = mTypeface != null && mTypeface.isItalic();
+            float w = com.afw.AfwHost.gfxMeasureText(text, fam, mTextSize, weight, italic, null);
+            if (w >= 0f) return w * mTextScaleX;
         } catch (Throwable ignored) {}
-        return AfwFont.measureText(text, mTextSize);
+        try {
+            float w = com.afw.AfwHost.measureTextTtf(text, mTextSize, mTypeface != null && mTypeface.isBold());
+            if (w >= 0f) return w * mTextScaleX;
+        } catch (Throwable ignored) {}
+        return AfwFont.measureText(text, mTextSize) * mTextScaleX;
     }
 
     public float measureText(String text, int start, int end) {

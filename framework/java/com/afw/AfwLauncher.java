@@ -445,6 +445,38 @@ public final class AfwLauncher {
         }
     }
 
+    private static int registerApkFonts(ZipFile zip) {
+        if (zip == null) return 0;
+        int count = 0;
+        try {
+            Enumeration<? extends ZipEntry> en = zip.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry e = en.nextElement();
+                if (e.isDirectory()) continue;
+                String name = e.getName();
+                String lower = name.toLowerCase(java.util.Locale.ROOT);
+                if (!lower.endsWith(".ttf") && !lower.endsWith(".otf")) continue;
+                if (!lower.startsWith("res/font/") && !lower.startsWith("assets/")) continue;
+                byte[] bytes = readZipEntry(zip, name);
+                if (bytes == null || bytes.length < 12) continue;
+                try {
+                    if (AfwHost.gfxRegisterFont(name, bytes) == 0) count++;
+                    if (name.startsWith("assets/")) {
+                        AfwHost.gfxRegisterFont(name.substring("assets/".length()), bytes);
+                    }
+                    int slash = name.lastIndexOf('/');
+                    if (slash >= 0 && slash + 1 < name.length()) {
+                        String base = name.substring(slash + 1);
+                        AfwHost.gfxRegisterFont(base, bytes);
+                        int dot = base.lastIndexOf('.');
+                        if (dot > 0) AfwHost.gfxRegisterFont(base.substring(0, dot), bytes);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+        return count;
+    }
+
     public static int launch(String apkPath, String dataDirPath) {
         return launch(apkPath, dataDirPath, null);
     }
@@ -528,6 +560,18 @@ public final class AfwLauncher {
             }
             int width = AfwHost.getWidth();
             int height = AfwHost.getHeight();
+            int gfxRc = 0;
+            try { gfxRc = AfwHost.gfxInit(width, height); } catch (Throwable ignored) {}
+            boolean gpuActive = (gfxRc > 0);
+            int nApkFonts = registerApkFonts(sApkZip);
+            for (ZipFile sz : splitZips) nApkFonts += registerApkFonts(sz);
+            String gfxName = "software";
+            try {
+                String n = AfwHost.gfxGetBackendName();
+                if (n != null && !n.isEmpty()) gfxName = n;
+            } catch (Throwable ignored) {}
+            System.out.println("[afw] Graphics backend: " + gfxName +
+                " (gpu=" + gpuActive + ", apk_fonts=" + nApkFonts + ")");
 
             DisplayMetrics dm = new DisplayMetrics();
             dm.widthPixels = width;
@@ -578,8 +622,10 @@ public final class AfwLauncher {
                 mainAct.dispatchResume();
             }
 
-            Bitmap fb = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-            Canvas canvas = new Canvas(fb);
+            Bitmap fb = gpuActive ? null : Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            AfwDisplayList dl = gpuActive ? new AfwDisplayList() : null;
+            Canvas canvas = gpuActive ? new Canvas() : new Canvas(fb);
+            if (gpuActive) canvas.setDisplayList(dl, width, height);
             int[] ev = new int[4];
             sRunning = true;
             Activity lastFocusedActivity = null;
@@ -665,8 +711,13 @@ public final class AfwLauncher {
                             ? android.content.res.Configuration.ORIENTATION_LANDSCAPE
                             : android.content.res.Configuration.ORIENTATION_PORTRAIT;
                     }
-                    fb = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                    canvas = new Canvas(fb);
+                    if (gpuActive) {
+                        AfwHost.gfxResize(width, height);
+                        canvas.setDisplayList(dl, width, height);
+                    } else {
+                        fb = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                        canvas = new Canvas(fb);
+                    }
                 }
                 if (!sRunning) break;
 
@@ -732,8 +783,12 @@ public final class AfwLauncher {
                     root.draw(canvas);
                 }
 
-                // 4. Present ARGB_8888 framebuffer to Win32 window (and optional BMP screenshot)
-                AfwHost.present(fb.getPixelsArray(), width, height);
+                // 4. Present via Direct2D GPU DisplayList (zero readback) or software framebuffer
+                if (gpuActive) {
+                    dl.submit(width, height);
+                } else {
+                    AfwHost.present(fb.getPixelsArray(), width, height);
+                }
                 frameDrawNsSum += (System.nanoTime() - frameT0);
                 frameDrawCount++;
                 AfwHost.sleepMs(16);

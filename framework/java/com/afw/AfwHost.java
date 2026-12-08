@@ -56,4 +56,16 @@ public final class AfwHost {
     public static native int webviewGoForward(int handle);
     public static native int webviewReload(int handle);
     public static native int webviewDestroy(int handle);
+
+    /* V2 Phase 4: Modular 2D Graphics & Typography Backend (Direct2D+DirectWrite / Software) */
+    public static native int gfxInit(int width, int height);
+    public static native int gfxResize(int width, int height);
+    public static native String gfxGetBackendName();
+    public static native int gfxRegisterFont(String alias, byte[] fontBytes);
+    public static native int gfxUploadTexture(int texId, int generation, int width, int height, int[] argbPixels);
+    public static native void gfxDestroyTexture(int texId);
+    public static native float gfxMeasureText(String text, String family, float pxSize,
+                                              int weight, boolean italic, float[] outMetrics4);
+    public static native int gfxSubmitFrame(int[] ops, int nops, float[] floats, int nfloats,
+                                            String[] strings, int nstrings, int width, int height);
 }

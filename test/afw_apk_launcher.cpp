@@ -123,6 +123,17 @@ typedef int32_t (*fn_sqlite_query)(int32_t, const char *, const AfwSqlVal *, int
 typedef int32_t (*fn_sqlite_errcode)(int32_t);
 typedef void    (*fn_sqlite_free)(void *);
 
+/* Modular 2D Graphics & Typography Backend shims */
+typedef int32_t (*fn_gfx_init)(int32_t, int32_t);
+typedef int32_t (*fn_gfx_resize)(int32_t, int32_t);
+typedef int32_t (*fn_gfx_get_backend_name)(char *, int32_t);
+typedef int32_t (*fn_gfx_register_font)(const char *, const uint8_t *, int32_t);
+typedef int32_t (*fn_gfx_upload_texture)(int32_t, int32_t, int32_t, int32_t, const uint32_t *);
+typedef void    (*fn_gfx_destroy_texture)(int32_t);
+typedef float   (*fn_gfx_measure_text)(const char *, const char *, float, int32_t, int32_t, float *);
+typedef int32_t (*fn_gfx_submit_frame)(const int32_t *, int32_t, const float *, int32_t,
+                                       const char *const *, int32_t, int32_t, int32_t);
+
 static fn_window_create g_win_create = nullptr;
 static fn_present       g_present    = nullptr;
 static fn_poll_event    g_poll_event = nullptr;
@@ -202,6 +213,14 @@ static fn_sqlite_exec          g_sqlite_exec = nullptr;
 static fn_sqlite_query         g_sqlite_query = nullptr;
 static fn_sqlite_errcode       g_sqlite_errcode = nullptr;
 static fn_sqlite_free          g_sqlite_free = nullptr;
+static fn_gfx_init             g_gfx_init = nullptr;
+static fn_gfx_resize           g_gfx_resize = nullptr;
+static fn_gfx_get_backend_name g_gfx_get_backend_name = nullptr;
+static fn_gfx_register_font    g_gfx_register_font = nullptr;
+static fn_gfx_upload_texture   g_gfx_upload_texture = nullptr;
+static fn_gfx_destroy_texture  g_gfx_destroy_texture = nullptr;
+static fn_gfx_measure_text     g_gfx_measure_text = nullptr;
+static fn_gfx_submit_frame     g_gfx_submit_frame = nullptr;
 
 static bool resolve_host_shims() {
     g_win_create  = reinterpret_cast<fn_window_create>(dlsym(RTLD_DEFAULT, "__afw_host_window_create"));
@@ -283,6 +302,14 @@ static bool resolve_host_shims() {
     g_sqlite_query         = reinterpret_cast<fn_sqlite_query>(dlsym(RTLD_DEFAULT, "__afw_sqlite_query"));
     g_sqlite_errcode       = reinterpret_cast<fn_sqlite_errcode>(dlsym(RTLD_DEFAULT, "__afw_sqlite_errcode"));
     g_sqlite_free          = reinterpret_cast<fn_sqlite_free>(dlsym(RTLD_DEFAULT, "__afw_sqlite_free"));
+    g_gfx_init             = reinterpret_cast<fn_gfx_init>(dlsym(RTLD_DEFAULT, "__afw_gfx_init"));
+    g_gfx_resize           = reinterpret_cast<fn_gfx_resize>(dlsym(RTLD_DEFAULT, "__afw_gfx_resize"));
+    g_gfx_get_backend_name = reinterpret_cast<fn_gfx_get_backend_name>(dlsym(RTLD_DEFAULT, "__afw_gfx_get_backend_name"));
+    g_gfx_register_font    = reinterpret_cast<fn_gfx_register_font>(dlsym(RTLD_DEFAULT, "__afw_gfx_register_font"));
+    g_gfx_upload_texture   = reinterpret_cast<fn_gfx_upload_texture>(dlsym(RTLD_DEFAULT, "__afw_gfx_upload_texture"));
+    g_gfx_destroy_texture  = reinterpret_cast<fn_gfx_destroy_texture>(dlsym(RTLD_DEFAULT, "__afw_gfx_destroy_texture"));
+    g_gfx_measure_text     = reinterpret_cast<fn_gfx_measure_text>(dlsym(RTLD_DEFAULT, "__afw_gfx_measure_text"));
+    g_gfx_submit_frame     = reinterpret_cast<fn_gfx_submit_frame>(dlsym(RTLD_DEFAULT, "__afw_gfx_submit_frame"));
 
     return g_win_create && g_present && g_poll_event && g_get_size &&
            g_audio_open && g_audio_write && g_audio_close && g_sleep_ms && g_get_stats;
@@ -569,6 +596,119 @@ static jint JNICALL jni_webview_reload(JNIEnv *, jclass, jint handle) {
 
 static jint JNICALL jni_webview_destroy(JNIEnv *, jclass, jint handle) {
     return g_webview_destroy ? g_webview_destroy(handle) : 0;
+}
+
+/* ---------- V2 Phase 4: Modular 2D Graphics & Typography JNI bindings ---------- */
+static jint JNICALL jni_gfx_init(JNIEnv *, jclass, jint w, jint h) {
+    return g_gfx_init ? g_gfx_init(w, h) : 0;
+}
+
+static jint JNICALL jni_gfx_resize(JNIEnv *, jclass, jint w, jint h) {
+    return g_gfx_resize ? g_gfx_resize(w, h) : -1;
+}
+
+static jstring JNICALL jni_gfx_get_backend_name(JNIEnv *env, jclass) {
+    char buf[64] = "software";
+    if (g_gfx_get_backend_name) {
+        g_gfx_get_backend_name(buf, static_cast<int32_t>(sizeof(buf)));
+    }
+    return env->NewStringUTF(buf);
+}
+
+static jint JNICALL jni_gfx_register_font(JNIEnv *env, jclass, jstring jalias, jbyteArray jbytes) {
+    if (!g_gfx_register_font || !jalias || !jbytes) return -1;
+    jsize len = env->GetArrayLength(jbytes);
+    if (len < 12) return -1;
+    const char *alias = env->GetStringUTFChars(jalias, nullptr);
+    if (!alias) return -1;
+    jbyte *ptr = env->GetByteArrayElements(jbytes, nullptr);
+    int32_t rc = -1;
+    if (ptr) {
+        rc = g_gfx_register_font(alias, reinterpret_cast<const uint8_t *>(ptr), static_cast<int32_t>(len));
+        env->ReleaseByteArrayElements(jbytes, ptr, JNI_ABORT);
+    }
+    env->ReleaseStringUTFChars(jalias, alias);
+    return rc;
+}
+
+static jint JNICALL jni_gfx_upload_texture(JNIEnv *env, jclass, jint texId, jint gen,
+                                           jint w, jint h, jintArray jpixels) {
+    if (!g_gfx_upload_texture || !jpixels || w <= 0 || h <= 0) return -1;
+    jsize len = env->GetArrayLength(jpixels);
+    if (static_cast<int64_t>(len) < static_cast<int64_t>(w) * static_cast<int64_t>(h)) return -1;
+    jint *ptr = env->GetIntArrayElements(jpixels, nullptr);
+    if (!ptr) return -1;
+    int32_t rc = g_gfx_upload_texture(texId, gen, w, h, reinterpret_cast<const uint32_t *>(ptr));
+    env->ReleaseIntArrayElements(jpixels, ptr, JNI_ABORT);
+    return rc;
+}
+
+static void JNICALL jni_gfx_destroy_texture(JNIEnv *, jclass, jint texId) {
+    if (g_gfx_destroy_texture) g_gfx_destroy_texture(texId);
+}
+
+static jfloat JNICALL jni_gfx_measure_text(JNIEnv *env, jclass, jstring jtext, jstring jfamily,
+                                           jfloat pxSize, jint weight, jboolean italic, jfloatArray jmetrics4) {
+    if (!g_gfx_measure_text || !jtext) return -1.0f;
+    const char *txt = env->GetStringUTFChars(jtext, nullptr);
+    if (!txt) return -1.0f;
+    const char *fam = jfamily ? env->GetStringUTFChars(jfamily, nullptr) : nullptr;
+    float m4[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    float w = g_gfx_measure_text(txt, fam, pxSize, weight, italic ? 1 : 0, jmetrics4 ? m4 : nullptr);
+    if (jmetrics4 && w >= 0.0f && env->GetArrayLength(jmetrics4) >= 4) {
+        env->SetFloatArrayRegion(jmetrics4, 0, 4, m4);
+    }
+    if (jfamily && fam) env->ReleaseStringUTFChars(jfamily, fam);
+    env->ReleaseStringUTFChars(jtext, txt);
+    return w;
+}
+
+static jint JNICALL jni_gfx_submit_frame(JNIEnv *env, jclass,
+                                         jintArray jops, jint nops,
+                                         jfloatArray jfloats, jint nfloats,
+                                         jobjectArray jstrings, jint nstrings,
+                                         jint width, jint height) {
+    if (!g_gfx_submit_frame || nops < 0 || nfloats < 0 || nstrings < 0) return -1;
+    if (nops > 0 && (!jops || env->GetArrayLength(jops) < nops)) return -1;
+    if (nfloats > 0 && (!jfloats || env->GetArrayLength(jfloats) < nfloats)) return -1;
+    if (nstrings > 0 && (!jstrings || env->GetArrayLength(jstrings) < nstrings)) return -1;
+
+    jint *ops_ptr = (nops > 0) ? env->GetIntArrayElements(jops, nullptr) : nullptr;
+    jfloat *flt_ptr = (nfloats > 0) ? env->GetFloatArrayElements(jfloats, nullptr) : nullptr;
+    if ((nops > 0 && !ops_ptr) || (nfloats > 0 && !flt_ptr)) {
+        if (ops_ptr) env->ReleaseIntArrayElements(jops, ops_ptr, JNI_ABORT);
+        if (flt_ptr) env->ReleaseFloatArrayElements(jfloats, flt_ptr, JNI_ABORT);
+        return -1;
+    }
+
+    std::vector<std::string> str_storage;
+    std::vector<const char *> str_ptrs;
+    if (nstrings > 0) {
+        str_storage.reserve(static_cast<size_t>(nstrings));
+        str_ptrs.reserve(static_cast<size_t>(nstrings));
+        for (jint i = 0; i < nstrings; i++) {
+            jstring js = static_cast<jstring>(env->GetObjectArrayElement(jstrings, i));
+            if (js) {
+                const char *utf = env->GetStringUTFChars(js, nullptr);
+                str_storage.emplace_back(utf ? utf : "");
+                if (utf) env->ReleaseStringUTFChars(js, utf);
+                env->DeleteLocalRef(js);
+            } else {
+                str_storage.emplace_back("");
+            }
+        }
+        for (const auto &s : str_storage) str_ptrs.push_back(s.c_str());
+    }
+
+    int32_t rc = g_gfx_submit_frame(
+        reinterpret_cast<const int32_t *>(ops_ptr), nops,
+        flt_ptr, nfloats,
+        str_ptrs.empty() ? nullptr : str_ptrs.data(), nstrings,
+        width, height);
+
+    if (flt_ptr) env->ReleaseFloatArrayElements(jfloats, flt_ptr, JNI_ABORT);
+    if (ops_ptr) env->ReleaseIntArrayElements(jops, ops_ptr, JNI_ABORT);
+    return rc;
 }
 
 /* ---------- OpenGL ES 2.0 JNI bindings (com.afw.AfwGles) ---------- */
@@ -1306,6 +1446,14 @@ int main(int argc, char **argv) {
         { const_cast<char *>("webviewGoForward"), const_cast<char *>("(I)I"),                                      reinterpret_cast<void *>(jni_webview_go_forward) },
         { const_cast<char *>("webviewReload"),    const_cast<char *>("(I)I"),                                      reinterpret_cast<void *>(jni_webview_reload) },
         { const_cast<char *>("webviewDestroy"),   const_cast<char *>("(I)I"),                                      reinterpret_cast<void *>(jni_webview_destroy) },
+        { const_cast<char *>("gfxInit"),          const_cast<char *>("(II)I"),                                     reinterpret_cast<void *>(jni_gfx_init) },
+        { const_cast<char *>("gfxResize"),        const_cast<char *>("(II)I"),                                     reinterpret_cast<void *>(jni_gfx_resize) },
+        { const_cast<char *>("gfxGetBackendName"),const_cast<char *>("()Ljava/lang/String;"),                      reinterpret_cast<void *>(jni_gfx_get_backend_name) },
+        { const_cast<char *>("gfxRegisterFont"),  const_cast<char *>("(Ljava/lang/String;[B)I"),                   reinterpret_cast<void *>(jni_gfx_register_font) },
+        { const_cast<char *>("gfxUploadTexture"), const_cast<char *>("(IIII[I)I"),                                 reinterpret_cast<void *>(jni_gfx_upload_texture) },
+        { const_cast<char *>("gfxDestroyTexture"),const_cast<char *>("(I)V"),                                      reinterpret_cast<void *>(jni_gfx_destroy_texture) },
+        { const_cast<char *>("gfxMeasureText"),   const_cast<char *>("(Ljava/lang/String;Ljava/lang/String;FIZ[F)F"), reinterpret_cast<void *>(jni_gfx_measure_text) },
+        { const_cast<char *>("gfxSubmitFrame"),   const_cast<char *>("([II[FI[Ljava/lang/String;III)I"),           reinterpret_cast<void *>(jni_gfx_submit_frame) },
     };
     if (env->RegisterNatives(host_cls, host_methods,
                              static_cast<jint>(sizeof(host_methods) / sizeof(host_methods[0]))) != 0) {

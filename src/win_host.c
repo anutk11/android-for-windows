@@ -142,8 +142,18 @@ void afw_host_add_inject_swipe(int x1, int y1, int x2, int y2) {
 void afw_host_set_auto_exit_ms(int ms) {
     g_auto_exit_ms = ms > 0 ? ms : 0;
 }
+static void (*g_gpu_paint_cb)(void) = NULL;
 void afw_host_mark_process_start(void) {
     g_proc_start_ms = now_ms();
+}
+int afw_host_is_headless(void) {
+    return g_headless;
+}
+const char *afw_host_get_screenshot_path(void) {
+    return g_screenshot_path;
+}
+void afw_host_set_gpu_paint_cb(void (*cb)(void)) {
+    g_gpu_paint_cb = cb;
 }
 
 /* Write top-down 32-bit BGRA Windows BMP file (zero external dependencies). */
@@ -271,7 +281,11 @@ static LRESULT CALLBACK afw_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
-        blit_to_hdc(hdc, hwnd);
+        if (g_gpu_paint_cb) {
+            g_gpu_paint_cb();
+        } else {
+            blit_to_hdc(hdc, hwnd);
+        }
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -509,6 +523,30 @@ SYSV int32_t afw_host_present(const uint32_t *argb_pixels, int32_t width, int32_
     }
 #endif
     return 0;
+}
+
+void *afw_host_get_hwnd(void) {
+#if defined(_WIN32)
+    return g_headless ? NULL : (void *)g_hwnd;
+#else
+    return NULL;
+#endif
+}
+
+void afw_host_notify_gpu_frame(int32_t width, int32_t height, const uint32_t *optional_argb) {
+    if (width > 0 && height > 0) {
+        g_fb_w = width;
+        g_fb_h = height;
+    }
+    g_frames++;
+    if (g_frames == 1 && g_first_frame_ms == 0)
+        g_first_frame_ms = now_ms();
+    if (g_screenshot_path[0] && optional_argb && width > 0 && height > 0)
+        write_bmp(g_screenshot_path, optional_argb, width, height);
+#if defined(_WIN32)
+    if (!g_headless && g_hwnd)
+        pump_win32_messages();
+#endif
 }
 
 SYSV int32_t afw_host_poll_event(afw_host_event *ev_out) {

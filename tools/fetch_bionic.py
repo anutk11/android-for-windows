@@ -268,6 +268,33 @@ def extract_art_full(system, out):
         except (FileNotFoundError, IOError, ValueError):
             pass
 
+    # Extract original Android 14 fonts (Roboto, Noto Serif/Hebrew/Arabic, DroidSansMono)
+    # into art/fonts so DirectWrite renders apps with true Android typography & metrics
+    # instead of substituting Windows Segoe UI (Rule 5: extracted locally, never uploaded).
+    fonts_dir = os.path.join(out, "art", "fonts")
+    font_prefixes = ("Roboto", "DroidSansMono", "NotoSerif", "NotoSansHebrew", "NotoSansArabic")
+    try:
+        font_count = 0
+        font_bytes = 0
+        for n, ino in system.listdir(system.lookup("/system/fonts")):
+            if (n.endswith(".ttf") or n.endswith(".otf")) and n.startswith(font_prefixes):
+                try:
+                    rino = system.lookup("/system/fonts/" + n)
+                    d = system.data(rino)
+                except (FileNotFoundError, IOError, ValueError):
+                    continue
+                if len(d) >= 12:
+                    os.makedirs(fonts_dir, exist_ok=True)
+                    with open(os.path.join(fonts_dir, n), "wb") as ff:
+                        ff.write(d)
+                    font_count += 1
+                    font_bytes += len(d)
+        if font_count:
+            print("== fonts %d Android 14 fonts (%d KB) extracted from /system/fonts" %
+                  (font_count, font_bytes // 1024))
+    except (FileNotFoundError, IOError, ValueError):
+        pass
+
     # Also extract Android 14 /system/framework SDK JARs into art/javalib as bootclasspath
     # fallback AFTER afw-framework.jar (so pure-Java android.* SDK classes work automatically).
     sys_jars = (

@@ -239,6 +239,32 @@ public class GradientDrawable extends Drawable {
     private void drawGradientFill(Canvas canvas, RectF rf) {
         float w = rf.width(), h = rf.height();
         if (w <= 0f || h <= 0f) return;
+        if (canvas.isHardwareAccelerated() && mGradientColors != null && mGradientColors.length >= 2) {
+            int n = Math.min(mGradientColors.length, 16);
+            int[] cols = new int[n];
+            for (int i = 0; i < n; i++) cols[i] = applyAlpha(mGradientColors[i]);
+            float rx = (mShape == OVAL) ? -1f : (mCornerRadii != null ? mCornerRadii[0] : mRadius);
+            float ry = (mShape == OVAL) ? -1f : (mCornerRadii != null ? mCornerRadii[1] : mRadius);
+            if (mGradientType == RADIAL_GRADIENT) {
+                float cx = rf.left + w * mCenterX;
+                float cy = rf.top + h * mCenterY;
+                float maxR = mGradientRadius > 1.5f ? mGradientRadius : (Math.max(w, h) * Math.max(0.25f, mGradientRadius));
+                canvas.drawGradientRoundRect(com.afw.AfwDisplayList.GRAD_RADIAL, cols, mGradientOffsets,
+                    rf.left, rf.top, rf.right, rf.bottom, rx, ry, cx, cy, maxR, maxR);
+                return;
+            }
+            float gx0 = rf.left, gy0 = rf.top, gx1 = rf.left, gy1 = rf.bottom;
+            if (mOrientation == Orientation.BOTTOM_TOP) { gx0 = rf.left; gy0 = rf.bottom; gx1 = rf.left; gy1 = rf.top; }
+            else if (mOrientation == Orientation.LEFT_RIGHT) { gx0 = rf.left; gy0 = rf.top; gx1 = rf.right; gy1 = rf.top; }
+            else if (mOrientation == Orientation.RIGHT_LEFT) { gx0 = rf.right; gy0 = rf.top; gx1 = rf.left; gy1 = rf.top; }
+            else if (mOrientation == Orientation.TL_BR) { gx0 = rf.left; gy0 = rf.top; gx1 = rf.right; gy1 = rf.bottom; }
+            else if (mOrientation == Orientation.BR_TL) { gx0 = rf.right; gy0 = rf.bottom; gx1 = rf.left; gy1 = rf.top; }
+            else if (mOrientation == Orientation.TR_BL) { gx0 = rf.right; gy0 = rf.top; gx1 = rf.left; gy1 = rf.bottom; }
+            else if (mOrientation == Orientation.BL_TR) { gx0 = rf.left; gy0 = rf.bottom; gx1 = rf.right; gy1 = rf.top; }
+            canvas.drawGradientRoundRect(com.afw.AfwDisplayList.GRAD_LINEAR, cols, mGradientOffsets,
+                rf.left, rf.top, rf.right, rf.bottom, rx, ry, gx0, gy0, gx1, gy1);
+            return;
+        }
         mPaint.setStyle(Paint.Style.FILL);
         if (mGradientType == RADIAL_GRADIENT) {
             float cx = rf.left + w * mCenterX;

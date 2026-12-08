@@ -25,6 +25,7 @@
 #include "vma.h"
 #include "win_host.h"
 #include "net.h"
+#include "gfx_backend.h"
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -921,6 +922,7 @@ int main(int argc, char **argv) {
             else if (strcmp(argv[a], "--attest-dump") == 0) afw_attest_dump = 1;
             else if (strcmp(argv[a], "--art-gs") == 0) { afw_load_enable_art_gs = 1; }
             else if (strcmp(argv[a], "--headless") == 0) afw_host_set_headless(1);
+            else if (strncmp(argv[a], "--gfx=", 6) == 0) afw_gfx_set_mode(argv[a] + 6);
             else if (strncmp(argv[a], "--width=", 8) == 0) win_w = atoi(argv[a] + 8);
             else if (strncmp(argv[a], "--height=", 9) == 0) win_h = atoi(argv[a] + 9);
             else if (strncmp(argv[a], "--screenshot=", 13) == 0) afw_host_set_screenshot(argv[a] + 13);
@@ -1095,10 +1097,13 @@ int main(int argc, char **argv) {
             afw_os_mount_add("/__afw_fw__", fw_dir);
             afw_os_mount_add("/__afw_apk__", apk_dir);
             {
-                char cacerts_dir[1024];
+                char cacerts_dir[1024], fonts_dir[1024];
                 snprintf(cacerts_dir, sizeof cacerts_dir, "%s/etc/security/cacerts", art_dir);
                 afw_os_mount_add("/apex/com.android.conscrypt/cacerts", cacerts_dir);
                 afw_os_mount_add("/system/etc/security/cacerts", cacerts_dir);
+                snprintf(fonts_dir, sizeof fonts_dir, "%s/fonts", art_dir);
+                afw_os_mount_add("/system/fonts", fonts_dir);
+                afw_gfx_set_font_dir(fonts_dir);
             }
             snprintf(virt_fw, sizeof virt_fw, "/__afw_fw__/%s", fw_base[0] ? fw_base : "afw-framework.jar");
             if (apk_non_ascii) {

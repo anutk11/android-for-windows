@@ -828,11 +828,11 @@ public class View implements Drawable.Callback {
     public void setBackgroundResource(int resid) {
         if (mContext != null) mBackground = mContext.getDrawable(resid);
     }
-    public void setBackground(Drawable d) {
+    public void setBackground(Drawable d) { setBackgroundDrawable(d); }
+    public void setBackgroundDrawable(Drawable d) {
         mBackground = d;
         if (d != null && d.isStateful()) d.setState(getDrawableState());
     }
-    public void setBackgroundDrawable(Drawable d) { setBackground(d); }
     public Drawable getBackground() { return mBackground; }
     public void setBackgroundTintList(ColorStateList tint) {
         mBackgroundTintList = tint;
