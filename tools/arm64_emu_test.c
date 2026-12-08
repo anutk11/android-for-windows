@@ -617,6 +617,38 @@ static void test_exclusive_reservations(void) {
     afw_arm64_set_jit(1);
 }
 
+
+/* The same guest PC may hold new code. Warm both a single translated
+ * block and its chained successor, then overwrite an instruction at
+ * exactly the same address. Do not call the explicit cache flush API. */
+static void test_jit_source_identity(void) {
+    static uint32_t code[2] = {0xD2800160u,0xD65F03C0u};
+    static uint32_t chain[4] = {0x14000002u,0xD65F03C0u,0xD2800160u,0xD65F03C0u};
+    static uint32_t mid[3] = {0xD2800160u,0x91000400u,0xD65F03C0u};
+    uint64_t r, b0, b1;
+    afw_arm64_set_jit(1);
+    r = 0;
+    check("warm mutable JIT block",afw_arm64_exec((uint64_t)(uintptr_t)code,NULL,NULL,NULL,NULL,&r,NULL)==0 && r==11);
+    code[0] = 0xD28002C0u; /* mov x0,#22 */
+    r = 0;
+    check("JIT recompiles changed first instruction",afw_arm64_exec((uint64_t)(uintptr_t)code,NULL,NULL,NULL,NULL,&r,NULL)==0 && r==22);
+    r = 0;
+    afw_arm64_get_stats(&b0,NULL,NULL,NULL,NULL);
+    check("unchanged translated source remains reusable",afw_arm64_exec((uint64_t)(uintptr_t)code,NULL,NULL,NULL,NULL,&r,NULL)==0 && r==22);
+    afw_arm64_get_stats(&b1,NULL,NULL,NULL,NULL);
+    check("unchanged block does not recompile",b0==b1);
+    r = 0;
+    check("warm translated branch and successor",afw_arm64_exec((uint64_t)(uintptr_t)chain,NULL,NULL,NULL,NULL,&r,NULL)==0 && r==11);
+    chain[2] = 0xD28002C0u;
+    r = 0;
+    check("JIT chain validates changed successor",afw_arm64_exec((uint64_t)(uintptr_t)chain,NULL,NULL,NULL,NULL,&r,NULL)==0 && r==22);
+    r = 0;
+    check("warm multi-instruction JIT block",afw_arm64_exec((uint64_t)(uintptr_t)mid,NULL,NULL,NULL,NULL,&r,NULL)==0 && r==12);
+    mid[1] = 0x91000C00u; /* add x0,x0,#3 */
+    r = 0;
+    check("JIT validates later instruction, not only first word",afw_arm64_exec((uint64_t)(uintptr_t)mid,NULL,NULL,NULL,NULL,&r,NULL)==0 && r==14);
+}
+
 int main(void) {
     test_elf_validation();
     test_elf_symbols();
@@ -625,6 +657,7 @@ int main(void) {
     test_checked_imports();
     test_fused_rounding();
     test_exclusive_reservations();
+    test_jit_source_identity();
     /* Test 1: ARM64 tight loop sum(1..n) = n*(n+1)/2 for n=10 (JIT + Interp) and n=100000 (JIT)
      *   mov x1, #0          ; 0xD2800001
      * loop:

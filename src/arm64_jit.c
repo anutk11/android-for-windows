@@ -37,6 +37,8 @@
 typedef struct {
     uint64_t guest_pc;
     afw_arm64_jit_block_fn fn;
+    const uint8_t *source; /* immutable copy inside the bounded RX slab */
+    uint32_t source_len;
 } jit_slot;
 
 static uint8_t  *g_slab = NULL;
@@ -1227,11 +1229,23 @@ void afw_arm64_jit_get_stats(afw_arm64_jit_stats *out) {
     afw_libs_rdunlock();
 }
 
+/* Caller holds the slab lock. A guest address is not a code identity:
+ * memory can be reused, or code can change between calls. Compare exact
+ * translated source bytes, never only a hash. This assumes externally
+ * synchronized writes; concurrent mutation during execution is unsupported. */
+static int jit_slot_matches(const jit_slot *slot, uint64_t pc) {
+    return slot->guest_pc == pc && slot->fn && slot->source &&
+           slot->source_len != 0 &&
+           memcmp(slot->source, (const void *)(uintptr_t)pc, slot->source_len) == 0;
+}
+
 static int compile_block_locked(uint64_t guest_pc, uint32_t bucket) {
-    uint32_t start_off = 0, block_len = 0;
+    uint32_t start_off = 0, block_len = 0, source_len = 0;
     int emit_ok = 0;
 
-    if (g_cache[bucket].guest_pc == guest_pc && g_cache[bucket].fn) return 1;
+    if (jit_slot_matches(&g_cache[bucket], guest_pc)) return 1;
+    /* Do not retain a stale entry if recompilation fails. */
+    memset(&g_cache[bucket], 0, sizeof g_cache[bucket]);
     if (ensure_slab_unlocked() != 0) return 0;
     if (g_slab_used + JIT_MAX_BLOCK_BYTES > JIT_SLAB_SIZE) {
         memset(g_cache, 0, sizeof g_cache);
@@ -1244,18 +1258,20 @@ static int compile_block_locked(uint64_t guest_pc, uint32_t bucket) {
     {
         x64_buf buf;
         uint32_t insn_host_off[JIT_MAX_BLOCK_INSN];
+        uint32_t source_words[JIT_MAX_BLOCK_INSN];
         uint32_t total_cap;
+        const uint32_t reserve = 128u + (uint32_t)sizeof source_words;
         int k, translated = 0, terminated = 0;
 
         start_off = (g_slab_used + 15u) & ~15u;
         total_cap = (start_off < JIT_SLAB_SIZE) ? (JIT_SLAB_SIZE - start_off) : 0u;
         if (total_cap > JIT_MAX_BLOCK_BYTES) total_cap = JIT_MAX_BLOCK_BYTES;
 
-        /* Reserve 128 bytes for the block-exit epilogue so rollback can always close cleanly. */
+        /* Reserve epilogue and source-copy space in the same 2 MiB slab. */
         buf.base = g_slab + start_off;
         buf.pos  = 0;
-        buf.cap  = (total_cap > 128u) ? (total_cap - 128u) : 0u;
-        buf.oom  = (total_cap <= 128u) ? 1 : 0;
+        buf.cap  = (total_cap > reserve) ? (total_cap - reserve) : 0u;
+        buf.oom  = (total_cap <= reserve) ? 1 : 0;
 
         /* Prologue: save callee-saved regs, set rbp = cpu, load X0..X3 & SP into rbx/r12..r15 */
         e8(&buf, 0x55);                           /* push rbp */
@@ -1289,7 +1305,7 @@ static int compile_block_locked(uint64_t guest_pc, uint32_t bucket) {
                 buf.oom = 0;
                 break;
             }
-            translated++;
+            source_words[translated++] = insn;
             if (rc == TR_TERM) {
                 terminated = 1;
                 break;
@@ -1297,12 +1313,14 @@ static int compile_block_locked(uint64_t guest_pc, uint32_t bucket) {
         }
 
         if (translated > 0) {
-            buf.cap = total_cap; /* unlock reserved epilogue headroom */
+            source_len = (uint32_t)translated * (uint32_t)sizeof(uint32_t);
+            buf.cap = total_cap - source_len; /* leave source copy outside emitted code */
             if (!terminated) {
                 e_exit_const(&buf, guest_pc + (uint64_t)translated * 4ULL);
             }
             if (!buf.oom) {
                 block_len = buf.pos;
+                memcpy(buf.base + block_len, source_words, source_len);
                 emit_ok = 1;
             }
         }
@@ -1319,11 +1337,13 @@ static int compile_block_locked(uint64_t guest_pc, uint32_t bucket) {
     if (!emit_ok) return 0;
 
     afw_flush_icache(g_slab + start_off, block_len);
-    g_slab_used = start_off + block_len;
+    g_slab_used = start_off + block_len + source_len;
     g_stats.cache_used_bytes = g_slab_used;
     g_stats.blocks_compiled++;
     g_cache[bucket].guest_pc = guest_pc;
     g_cache[bucket].fn = (afw_arm64_jit_block_fn)(uintptr_t)(g_slab + start_off);
+    g_cache[bucket].source = g_slab + start_off + block_len;
+    g_cache[bucket].source_len = source_len;
     return 1;
 }
 
@@ -1335,7 +1355,7 @@ static uint32_t exec_chain_rdlocked(afw_arm64_cpu *cpu) {
         uint32_t bkt;
         if (pc == 0 || pc >= ARM64_SENTINEL_MIN || (pc & 3ULL) != 0) break;
         bkt = pc_hash(pc);
-        if (g_cache[bkt].guest_pc != pc || !g_cache[bkt].fn) break;
+        if (!jit_slot_matches(&g_cache[bkt], pc)) break;
         total += g_cache[bkt].fn(cpu);
     }
     return total;
@@ -1356,7 +1376,7 @@ uint32_t afw_arm64_jit_exec_block(afw_arm64_cpu *cpu) {
     /* Fast path: execute a chain of cached blocks under a single W^X read lock */
     afw_libs_rdlock();
     if (afw_os_atomic_load_i32(&g_jit_enabled) &&
-        g_cache[bucket].guest_pc == guest_pc && g_cache[bucket].fn) {
+        jit_slot_matches(&g_cache[bucket], guest_pc)) {
         executed = exec_chain_rdlocked(cpu);
         afw_libs_rdunlock();
         return executed;
@@ -1373,7 +1393,7 @@ uint32_t afw_arm64_jit_exec_block(afw_arm64_cpu *cpu) {
 
     afw_libs_rdlock();
     if (afw_os_atomic_load_i32(&g_jit_enabled) &&
-        g_cache[bucket].guest_pc == guest_pc && g_cache[bucket].fn) {
+        jit_slot_matches(&g_cache[bucket], guest_pc)) {
         executed = exec_chain_rdlocked(cpu);
     }
     afw_libs_rdunlock();
