@@ -274,23 +274,66 @@ public class PackageManager {
     public static final String FEATURE_SCREEN_LANDSCAPE = "android.hardware.screen.landscape";
     public static final String FEATURE_WEBVIEW = "android.software.webview";
 
+    private static final String[] AFW_SYSTEM_FEATURES = new String[] {
+        FEATURE_CAMERA,
+        FEATURE_CAMERA_ANY,
+        FEATURE_CAMERA_AUTOFOCUS,
+        FEATURE_LOCATION,
+        FEATURE_LOCATION_GPS,
+        FEATURE_LOCATION_NETWORK,
+        FEATURE_MICROPHONE,
+        FEATURE_TOUCHSCREEN,
+        "android.hardware.touchscreen.multitouch",
+        "android.hardware.touchscreen.multitouch.distinct",
+        "android.hardware.faketouch",
+        FEATURE_SCREEN_PORTRAIT,
+        FEATURE_SCREEN_LANDSCAPE,
+        "android.hardware.wifi",
+        "android.hardware.bluetooth",
+        "android.hardware.audio.output",
+        "android.hardware.ram.normal",
+        "android.hardware.sensor.accelerometer",
+        "android.hardware.sensor.compass",
+        "android.hardware.sensor.gyroscope",
+        FEATURE_WEBVIEW,
+        "android.software.app_widgets",
+        "android.software.home_screen",
+        "android.software.input_methods",
+        "android.software.print",
+        "android.software.verified_boot"
+    };
+
     public boolean hasSystemFeature(String name) {
         if (name == null) return false;
-        return FEATURE_CAMERA.equals(name)
-            || FEATURE_CAMERA_ANY.equals(name)
-            || FEATURE_CAMERA_AUTOFOCUS.equals(name)
-            || FEATURE_LOCATION.equals(name)
-            || FEATURE_LOCATION_GPS.equals(name)
-            || FEATURE_LOCATION_NETWORK.equals(name)
-            || FEATURE_MICROPHONE.equals(name)
-            || FEATURE_TOUCHSCREEN.equals(name)
-            || FEATURE_SCREEN_PORTRAIT.equals(name)
-            || FEATURE_SCREEN_LANDSCAPE.equals(name)
-            || FEATURE_WEBVIEW.equals(name);
+        for (int i = 0; i < AFW_SYSTEM_FEATURES.length; i++) {
+            if (AFW_SYSTEM_FEATURES[i].equals(name)) return true;
+        }
+        return false;
     }
 
     public boolean hasSystemFeature(String name, int version) {
         return hasSystemFeature(name);
+    }
+
+    public FeatureInfo[] getSystemAvailableFeatures() {
+        FeatureInfo[] out = new FeatureInfo[AFW_SYSTEM_FEATURES.length + 1];
+        for (int i = 0; i < AFW_SYSTEM_FEATURES.length; i++) {
+            FeatureInfo fi = new FeatureInfo();
+            fi.name = AFW_SYSTEM_FEATURES[i];
+            out[i] = fi;
+        }
+        FeatureInfo gl = new FeatureInfo();
+        gl.reqGlEsVersion = 0x00030000;
+        out[AFW_SYSTEM_FEATURES.length] = gl;
+        return out;
+    }
+
+    public String[] getSystemSharedLibraryNames() {
+        return new String[] {
+            "android.test.runner",
+            "org.apache.http.legacy",
+            "android.ext.shared"
+        };
     }
 
     @Deprecated

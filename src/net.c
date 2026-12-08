@@ -1195,7 +1195,7 @@ SYSV int32_t afw_net_resolve_host(const char *host, int32_t lnx_family, int32_t 
     if (lnx_family == LNX_AF_INET) hints.ai_family = AF_INET;
     else if (lnx_family == LNX_AF_INET6) hints.ai_family = AF_INET6;
     else hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_socktype = 0;
     if (lnx_flags & 0x0004) hints.ai_flags |= AI_NUMERICHOST;
 
     if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) {

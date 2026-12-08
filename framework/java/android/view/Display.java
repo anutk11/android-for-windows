@@ -35,6 +35,15 @@ public class Display {
 
     public void getRealSize(Point outSize) { getSize(outSize); }
 
+    public void getCurrentSizeRange(Point outSmallestSize, Point outLargestSize) {
+        int w = AfwHost.getWidth();
+        int h = AfwHost.getHeight();
+        int mn = Math.min(w, h);
+        int mx = Math.max(w, h);
+        if (outSmallestSize != null) outSmallestSize.set(mn, mn);
+        if (outLargestSize != null) outLargestSize.set(mx, mx);
+    }
+
     public int getWidth() { return AfwHost.getWidth(); }
     public int getHeight() { return AfwHost.getHeight(); }
 }

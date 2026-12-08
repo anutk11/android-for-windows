@@ -191,7 +191,7 @@ def main():
                     rc2, ok2 = run_probe_cmd("aurora_step2_login", cmd2, bmp, os.path.join(shots, "aurora_step2_login.png"))
                     cmd3 = base_cmd + [
                         "--inject-click=210,550",
-                        "--auto-exit=7000",
+                        "--auto-exit=12000",
                     ]
                     rc3, ok3 = run_probe_cmd("aurora_step3_anon", cmd3, bmp, png)
                     rc = rc0 or rc1 or rc2 or rc3
@@ -200,7 +200,10 @@ def main():
                     cmd = base_cmd + ["--inject-click=210,565", "--auto-exit=4500"]
                     rc, bmp_ok = run_probe_cmd(name, cmd, bmp, png)
                 elif name == "foss_browser":
-                    cmd = base_cmd + ["--auto-exit=5000"]
+                    cmd = base_cmd + ["--auto-exit=8000"]
+                    rc, bmp_ok = run_probe_cmd(name, cmd, bmp, png)
+                elif name == "newpipe":
+                    cmd = base_cmd + ["--auto-exit=6000"]
                     rc, bmp_ok = run_probe_cmd(name, cmd, bmp, png)
                 else:
                     cmd = base_cmd + ["--auto-exit=2000"]

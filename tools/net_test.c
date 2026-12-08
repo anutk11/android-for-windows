@@ -136,6 +136,24 @@ int main(void) {
     /* 5. AF_UNIX returns -EAFNOSUPPORT (enables Bionic /etc/resolv.conf fallback) */
     check("AF_UNIX rejected with -EAFNOSUPPORT", sc(41, 1, 1, 0, 0, 0, 0) == -97);
 
+    /* 6. Host OS DNS resolution (afw_net_resolve_host) */
+    {
+        uint8_t addrs[8 * 16];
+        int32_t lens[8];
+        int32_t n4 = afw_net_resolve_host("127.0.0.1", 2, 0x0004, addrs, lens, 8);
+        check("resolve numeric IPv4 127.0.0.1",
+              n4 == 1 && lens[0] == 4 &&
+              addrs[0] == 127 && addrs[1] == 0 && addrs[2] == 0 && addrs[3] == 1);
+        int32_t n6 = afw_net_resolve_host("::1", 10, 0x0004, addrs, lens, 8);
+        check("resolve numeric IPv6 ::1",
+              n6 == 1 && lens[0] == 16 && addrs[15] == 1);
+        int32_t nrej = afw_net_resolve_host("localhost", 0, 0x0004, addrs, lens, 8);
+        check("AI_NUMERICHOST rejects non-numeric hostname", nrej == 0);
+        int32_t nlh = afw_net_resolve_host("localhost", 0, 0, addrs, lens, 8);
+        check("resolve localhost returns >= 1 address",
+              nlh >= 1 && (lens[0] == 4 || lens[0] == 16));
+    }
+
     printf("net_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

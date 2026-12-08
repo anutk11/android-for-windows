@@ -857,17 +857,22 @@ static jobjectArray JNICALL jni_android_getaddrinfo(
     int32_t count = g_net_resolve_host
         ? g_net_resolve_host(host, ai_family, ai_flags, addrs, lens, 16)
         : 0;
-    env->ReleaseStringUTFChars(jnode, host);
-
     if (count <= 0) {
-        throw_gai_exception(env, 7 /* EAI_NODATA */);
+        if (!(ai_flags & 0x0004)) {
+            std::fprintf(stderr, "[afw] DNS resolve failed: host='%s' family=%d flags=0x%x\n",
+                         host, ai_family, ai_flags);
+        }
+        env->ReleaseStringUTFChars(jnode, host);
+        throw_gai_exception(env, (ai_flags & 0x0004) ? 8 /* EAI_NONAME */ : 7 /* EAI_NODATA */);
         return nullptr;
     }
+    env->ReleaseStringUTFChars(jnode, host);
 
-    jobjectArray arr = env->NewObjectArray(count, ia_cls, nullptr);
-    if (!arr) return nullptr;
+    std::vector<jobject> resolved;
+    resolved.reserve(static_cast<size_t>(count));
     for (int32_t i = 0; i < count; i++) {
         int32_t blen = lens[i];
+        if (blen != 4 && blen != 16) continue;
         jbyteArray ba = env->NewByteArray(blen);
         if (!ba) break;
         env->SetByteArrayRegion(ba, 0, blen, reinterpret_cast<const jbyte *>(addrs + i * 16));
@@ -877,8 +882,16 @@ static jobjectArray JNICALL jni_android_getaddrinfo(
             env->ExceptionClear();
             continue;
         }
-        env->SetObjectArrayElement(arr, i, ia);
-        if (ia) env->DeleteLocalRef(ia);
+        if (ia) resolved.push_back(ia);
+    }
+    if (resolved.empty()) {
+        throw_gai_exception(env, 7 /* EAI_NODATA */);
+        return nullptr;
+    }
+    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(resolved.size()), ia_cls, nullptr);
+    for (size_t i = 0; i < resolved.size(); i++) {
+        if (arr) env->SetObjectArrayElement(arr, static_cast<jsize>(i), resolved[i]);
+        env->DeleteLocalRef(resolved[i]);
     }
     return arr;
 }
@@ -1194,8 +1207,21 @@ int main(int argc, char **argv) {
     }
 
     /* Route Java DNS (libcore.io.Linux.android_getaddrinfo) through host OS getaddrinfo
-     * (Winsock2 on Windows) since Android's /dev/socket/dnsproxyd daemon does not exist on Windows. */
+     * (Winsock2 on Windows) since Android's /dev/socket/dnsproxyd daemon does not exist on Windows.
+     * Force Libcore.<clinit> first so libjavacore.so registers its natives before our override. */
     if (g_net_resolve_host) {
+        jclass libcore_cls = env->FindClass("libcore/io/Libcore");
+        if (libcore_cls) {
+            jfieldID os_fid = env->GetStaticFieldID(libcore_cls, "os", "Llibcore/io/Os;");
+            if (os_fid) {
+                jobject os_obj = env->GetStaticObjectField(libcore_cls, os_fid);
+                if (os_obj) env->DeleteLocalRef(os_obj);
+            }
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        } else if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+
         jclass linux_cls = env->FindClass("libcore/io/Linux");
         if (linux_cls) {
             static const JNINativeMethod m_gai = {
@@ -1206,10 +1232,15 @@ int main(int argc, char **argv) {
             if (env->RegisterNatives(linux_cls, &m_gai, 1) != 0) {
                 std::fprintf(stderr, "[afw] WARN: RegisterNatives(libcore/io/Linux.android_getaddrinfo) failed\n");
                 if (env->ExceptionCheck()) env->ExceptionClear();
+            } else {
+                std::printf("[afw] DNS hook: libcore.io.Linux.android_getaddrinfo -> host OS\n");
             }
         } else if (env->ExceptionCheck()) {
+            std::fprintf(stderr, "[afw] WARN: FindClass(libcore/io/Linux) failed\n");
             env->ExceptionClear();
         }
+    } else {
+        std::fprintf(stderr, "[afw] WARN: __afw_net_resolve_host shim not available\n");
     }
 
     jclass launcher_cls = env->FindClass("com/afw/AfwLauncher");

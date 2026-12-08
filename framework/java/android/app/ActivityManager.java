@@ -84,4 +84,14 @@ public class ActivityManager {
     }
 
     public boolean isBackgroundRestricted() { return false; }
+
+    public android.content.pm.ConfigurationInfo getDeviceConfigurationInfo() {
+        android.content.pm.ConfigurationInfo ci = new android.content.pm.ConfigurationInfo();
+        ci.reqGlEsVersion = 0x00030000;
+        ci.reqTouchScreen = android.content.res.Configuration.TOUCHSCREEN_FINGER;
+        ci.reqKeyboardType = android.content.res.Configuration.KEYBOARD_QWERTY;
+        ci.reqNavigation = android.content.res.Configuration.NAVIGATION_NONAV;
+        ci.reqInputFeatures = 0;
+        return ci;
+    }
 }

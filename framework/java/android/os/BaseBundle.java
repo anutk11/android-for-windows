@@ -23,6 +23,9 @@ public class BaseBundle {
             mFlags = b.mFlags;
         }
     }
+    public BaseBundle(BaseBundle b, boolean deep) {
+        this(b);
+    }
 
     public int size() { return mMap.size(); }
     public boolean isEmpty() { return mMap.isEmpty(); }

@@ -40,7 +40,7 @@ public class Build {
 
     public static boolean isDebuggable() { return IS_DEBUGGABLE; }
     public static String getSerial() { return SERIAL; }
-    public static String getRadioVersion() { return null; }
+    public static String getRadioVersion() { return "AFW-1.0"; }
 
     public static class VERSION {
         public static final String RELEASE = "14";

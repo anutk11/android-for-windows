@@ -301,8 +301,11 @@ public class Activity extends ContextThemeWrapper
     public final void dispatchCreate(Bundle b) {
         invokeCallbacks(0, b);
         onCreate(b);
+        if (mDestroyed) return;
         invokeCallbacks(1, b);
+        if (mDestroyed) return;
         invokeCallbacks(2, b);
+        if (mDestroyed) return;
         onPostCreate(b);
     }
     public final void dispatchStart() {
