@@ -45,7 +45,98 @@ static void run_both_modes(const char *label, const uint32_t *code,
                      : (fabs(d_interp - expect_d0) < 1e-9 && fabs(d_jit - expect_d0) < 1e-9)));
 }
 
+
+/* Generate ELF fixtures rather than depending on Android image binaries.
+ * All multi-byte fields are written explicitly little-endian. */
+static void elf_put(uint8_t *p, uint64_t value, size_t n) {
+    for (size_t i = 0; i < n; i++) p[i] = (uint8_t)(value >> (8u * i));
+}
+static void elf_fixture(uint8_t b[512]) {
+    memset(b, 0, 512);
+    memcpy(b, "\x7f""ELF", 4);
+    b[4] = 2; b[5] = 1; b[6] = 1;
+    elf_put(b + 16, 3, 2);    /* ET_DYN */
+    elf_put(b + 18, 183, 2);  /* EM_AARCH64 */
+    elf_put(b + 20, 1, 4);
+    elf_put(b + 32, 64, 8);   /* program header offset */
+    elf_put(b + 52, 64, 2);
+    elf_put(b + 54, 56, 2);
+    elf_put(b + 56, 2, 2);
+    elf_put(b + 64, 1, 4);   /* PT_LOAD, maps whole file at VA 0 */
+    elf_put(b + 68, 6, 4);
+    elf_put(b + 96, 512, 8);
+    elf_put(b + 104, 512, 8);
+    elf_put(b + 112, 1, 8);
+    elf_put(b + 120, 2, 4);  /* PT_DYNAMIC at 0x100 */
+    elf_put(b + 128, 0x100, 8);
+    elf_put(b + 136, 0x100, 8);
+    elf_put(b + 152, 64, 8);
+    elf_put(b + 160, 64, 8);
+    elf_put(b + 168, 8, 8);
+    elf_put(b + 0x100, 7, 8);   /* DT_RELA */
+    elf_put(b + 0x108, 0x180, 8);
+    elf_put(b + 0x110, 8, 8);   /* DT_RELASZ */
+    elf_put(b + 0x118, 24, 8);
+    elf_put(b + 0x120, 9, 8);   /* DT_RELAENT */
+    elf_put(b + 0x128, 24, 8);
+    /* 0x130: DT_NULL */
+    elf_put(b + 0x180, 0x1c0, 8);
+    elf_put(b + 0x188, 1027, 8); /* R_AARCH64_RELATIVE */
+    elf_put(b + 0x190, 0x1d0, 8);
+}
+static void check_elf(const char *label, const uint8_t b[512], int valid) {
+    const char *path = "afw-arm64-elf-fixture-test.tmp";
+    FILE *f = fopen(path, "wb");
+    int ok, handle;
+    if (!f) { check(label, 0); return; }
+    ok = fwrite(b, 1, 512, f) == 512;
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) { remove(path); check(label, 0); return; }
+    handle = afw_arm64_load(path);
+    remove(path);
+    ok = valid ? handle > 0 : handle < 0;
+    if (handle > 0 && afw_arm64_unload(handle) != 0) ok = 0;
+    check(label, ok);
+}
+static void test_elf_validation(void) {
+    uint8_t b[512];
+    elf_fixture(b);
+    check_elf("valid ELF64 RELATIVE relocation accepted", b, 1);
+    elf_fixture(b); b[5] = 2;
+    check_elf("reject big-endian ELF", b, 0);
+    elf_fixture(b); elf_put(b + 16, 2, 2);
+    check_elf("reject ET_EXEC in shared-object loader", b, 0);
+    elf_fixture(b); elf_put(b + 96, 513, 8);
+    check_elf("reject PT_LOAD filesz > memsz", b, 0);
+    elf_fixture(b); elf_put(b + 72, 1, 8);
+    check_elf("reject PT_LOAD beyond end of file", b, 0);
+    elf_fixture(b); elf_put(b + 112, 3, 8);
+    check_elf("reject non-power-of-two PT_LOAD alignment", b, 0);
+    elf_fixture(b); elf_put(b + 136, 0x140, 8);
+    check_elf("reject PT_DYNAMIC not matching file-backed load mapping", b, 0);
+    elf_fixture(b); elf_put(b + 0x130, 1, 8);
+    check_elf("reject dynamic table without DT_NULL", b, 0);
+    elf_fixture(b); elf_put(b + 0x118, 25, 8);
+    check_elf("reject partial RELA record", b, 0);
+    elf_fixture(b); elf_put(b + 0x128, 16, 8);
+    check_elf("reject incorrect DT_RELAENT", b, 0);
+    elf_fixture(b); elf_put(b + 0x108, 4090, 8);
+    check_elf("reject RELA table outside allocated image", b, 0);
+    elf_fixture(b); elf_put(b + 0x180, 4092, 8);
+    check_elf("reject relocation write outside allocated image", b, 0);
+    elf_fixture(b); elf_put(b + 0x188, 9999, 8);
+    check_elf("reject unsupported relocation type", b, 0);
+    elf_fixture(b); elf_put(b + 0x100, 36, 8); /* DT_RELR */
+    elf_put(b + 0x110, 35, 8); elf_put(b + 0x118, 8, 8);
+    elf_put(b + 0x120, 37, 8); elf_put(b + 0x128, 8, 8);
+    elf_put(b + 0x180, 3, 8); /* bitmap without a preceding direct address */
+    check_elf("reject RELR bitmap without base address", b, 0);
+    elf_fixture(b);
+    check_elf("valid ELF still accepted after malformed inputs", b, 1);
+}
+
 int main(void) {
+    test_elf_validation();
     /* Test 1: ARM64 tight loop sum(1..n) = n*(n+1)/2 for n=10 (JIT + Interp) and n=100000 (JIT)
      *   mov x1, #0          ; 0xD2800001
      * loop:

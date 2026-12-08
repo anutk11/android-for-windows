@@ -23,11 +23,13 @@
 #define DT_RELASZ            8
 #define DT_RELAENT           9
 #define DT_STRSZ             10
+#define DT_PLTREL            20
 #define DT_JMPREL            23
 #define DT_INIT_ARRAY        25
 #define DT_INIT_ARRAYSZ      27
 #define DT_RELRSZ            35
 #define DT_RELR              36
+#define DT_RELRENT           37
 
 #define R_AARCH64_ABS64      257
 #define R_AARCH64_GLOB_DAT   1025
@@ -191,7 +193,7 @@ static uint64_t register_import_locked(const char *name) {
 }
 
 /* Caller must hold afw_libs_wrlock */
-static void apply_rela_table_locked(arm64_lib *lib, const elf64_rela *rela, size_t count) {
+static int apply_rela_table_locked(arm64_lib *lib, const elf64_rela *rela, size_t count) {
     size_t i;
     for (i = 0; i < count; i++) {
         elf64_rela r;
@@ -201,7 +203,8 @@ static void apply_rela_table_locked(arm64_lib *lib, const elf64_rela *rela, size
         rtype = (uint32_t)(r.r_info & 0xFFFFFFFFULL);
         symi  = (uint32_t)(r.r_info >> 32);
         off   = r.r_offset;
-        if (!in_range_u64(lib->min_vaddr, lib->memsz, off, 8)) continue;
+        if (rtype == 0) continue; /* R_AARCH64_NONE has no destination. */
+        if (!in_range_u64(lib->min_vaddr, lib->memsz, off, 8)) return -1;
         dst_a = (uint64_t)(uintptr_t)(lib->mem + (off - lib->min_vaddr));
 
         if (rtype == R_AARCH64_RELATIVE) {
@@ -215,11 +218,13 @@ static void apply_rela_table_locked(arm64_lib *lib, const elf64_rela *rela, size
                     val = lib->bias + s.st_value + (uint64_t)r.r_addend;
                 } else {
                     val = register_import_locked(lib_sym_name(lib, s.st_name));
+                    if (!val) return -1;
                 }
                 memcpy((void *)(uintptr_t)dst_a, &val, 8);
-            }
-        }
+            } else return -1;
+        } else return -1; /* Unsupported relocations cannot be reported as loaded. */
     }
+    return 0;
 }
 
 SYSV int32_t afw_arm64_load(const char *path) {
@@ -227,9 +232,9 @@ SYSV int32_t afw_arm64_load(const char *path) {
     long fsz;
     uint8_t *filebuf = NULL;
     elf64_ehdr eh;
-    uint64_t min_va = UINT64_MAX, max_va = 0, dyn_va = 0, dyn_sz = 0;
+    uint64_t min_va = UINT64_MAX, max_va = 0, dyn_va = 0, dyn_sz = 0, dyn_off = 0;
     uint64_t init_arr_va = 0, init_arr_sz = 0;
-    int slot = -1, i;
+    int slot = -1, i, imports_before;
     arm64_lib tmp;
     uint8_t *lib_mem = NULL;
     size_t lib_memsz = 0;
@@ -247,9 +252,9 @@ SYSV int32_t afw_arm64_load(const char *path) {
         f = (FILE *)afw_os_fopen_utf8(open_path, "rb");
     }
     if (!f) return -3;
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return -4; }
     fsz = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return -4; }
     if (fsz < (long)sizeof eh || fsz > 128 * 1024 * 1024) { fclose(f); return -4; }
     filebuf = (uint8_t *)malloc((size_t)fsz);
     if (!filebuf || fread(filebuf, 1, (size_t)fsz, f) != (size_t)fsz) {
@@ -258,12 +263,15 @@ SYSV int32_t afw_arm64_load(const char *path) {
     fclose(f);
 
     memcpy(&eh, filebuf, sizeof eh);
-    if (memcmp(eh.e_ident, "\x7f""ELF", 4) != 0 || eh.e_ident[4] != 2 || eh.e_machine != EM_AARCH64) {
+    /* Only little-endian ELF64 shared objects, not executables or relocatable files. */
+    if (memcmp(eh.e_ident, "\x7f""ELF", 4) != 0 || eh.e_ident[4] != 2 ||
+        eh.e_ident[5] != 1 || eh.e_ident[6] != 1 || eh.e_type != 3 ||
+        eh.e_version != 1 || eh.e_ehsize != sizeof(elf64_ehdr) || eh.e_machine != EM_AARCH64) {
         free(filebuf);
         return -6;
     }
-    if (eh.e_phentsize < sizeof(elf64_phdr) ||
-        eh.e_phoff > (uint64_t)fsz ||
+    if (eh.e_phentsize != sizeof(elf64_phdr) || eh.e_phnum == 0 ||
+        eh.e_phoff < sizeof(elf64_ehdr) || eh.e_phoff > (uint64_t)fsz ||
         (uint64_t)eh.e_phnum * eh.e_phentsize > (uint64_t)fsz - eh.e_phoff) {
         free(filebuf);
         return -7;
@@ -272,21 +280,49 @@ SYSV int32_t afw_arm64_load(const char *path) {
     for (i = 0; i < eh.e_phnum; i++) {
         elf64_phdr ph;
         memcpy(&ph, filebuf + eh.e_phoff + (size_t)i * eh.e_phentsize, sizeof ph);
-        if (ph.p_type == PT_LOAD && ph.p_memsz > 0) {
-            if (ph.p_memsz > UINT64_MAX - ph.p_vaddr) {
+        if (ph.p_type == PT_LOAD || ph.p_type == PT_DYNAMIC) {
+            /* Validate before allocating or copying: a malformed segment must not
+             * become a silently zero-filled library. Check subtraction first. */
+            if (ph.p_filesz > ph.p_memsz ||
+                (ph.p_filesz && (ph.p_offset > (uint64_t)fsz ||
+                 ph.p_filesz > (uint64_t)fsz - ph.p_offset)) ||
+                (ph.p_align > 1 && ((ph.p_align & (ph.p_align - 1)) != 0 ||
+                 (ph.p_vaddr & (ph.p_align - 1)) != (ph.p_offset & (ph.p_align - 1)))) ||
+                ph.p_memsz > UINT64_MAX - ph.p_vaddr) {
                 free(filebuf);
                 return -8;
             }
+        }
+        if (ph.p_type == PT_LOAD && ph.p_memsz > 0) {
             if (ph.p_vaddr < min_va) min_va = ph.p_vaddr;
             if (ph.p_vaddr + ph.p_memsz > max_va) max_va = ph.p_vaddr + ph.p_memsz;
         } else if (ph.p_type == PT_DYNAMIC) {
+            if (dyn_sz != 0 || ph.p_filesz == 0 || ph.p_filesz % sizeof(elf64_dyn) != 0) {
+                free(filebuf); return -8;
+            }
             dyn_va = ph.p_vaddr;
-            dyn_sz = ph.p_memsz;
+            dyn_sz = ph.p_filesz;
+            dyn_off = ph.p_offset;
         }
     }
     if (min_va == UINT64_MAX || max_va <= min_va || max_va - min_va > 256ULL * 1024ULL * 1024ULL) {
         free(filebuf);
         return -8;
+    }
+
+    if (dyn_sz) {
+        int covered = 0;
+        for (i = 0; i < eh.e_phnum; i++) {
+            elf64_phdr ph;
+            memcpy(&ph, filebuf + eh.e_phoff + (size_t)i * eh.e_phentsize, sizeof ph);
+            if (ph.p_type == PT_LOAD && dyn_va >= ph.p_vaddr && dyn_off >= ph.p_offset &&
+                dyn_va - ph.p_vaddr == dyn_off - ph.p_offset &&
+                dyn_va - ph.p_vaddr <= ph.p_filesz &&
+                dyn_sz <= ph.p_filesz - (dyn_va - ph.p_vaddr)) {
+                covered = 1; break;
+            }
+        }
+        if (!covered) { free(filebuf); return -8; }
     }
 
     memset(&tmp, 0, sizeof tmp);
@@ -322,30 +358,46 @@ SYSV int32_t afw_arm64_load(const char *path) {
         return -2;
     }
 
-    /* Parse PT_DYNAMIC */
-    if (dyn_sz > 0 && in_range_u64(tmp.min_vaddr, tmp.memsz, dyn_va, dyn_sz)) {
+    imports_before = g_nimports;
+    /* Parse PT_DYNAMIC. Its file-backed range was validated above. */
+    if (dyn_sz > 0) {
         const uint8_t *dyn_base = tmp.mem + (dyn_va - tmp.min_vaddr);
         uint64_t sym_va = 0, str_va = 0, str_sz = 0, rela_va = 0, relasz = 0, jmprel_va = 0, pltrelsz = 0;
         uint64_t relr_va = 0, relrsz = 0;
+        uint64_t relaent = sizeof(elf64_rela), relrent = 8, pltrel = DT_RELA;
+        int terminated = 0;
         for (size_t k = 0; k * sizeof(elf64_dyn) + sizeof(elf64_dyn) <= (size_t)dyn_sz; k++) {
             elf64_dyn dk;
             memcpy(&dk, dyn_base + k * sizeof(elf64_dyn), sizeof dk);
-            if (dk.d_tag == DT_NULL) break;
+            if (dk.d_tag == DT_NULL) { terminated = 1; break; }
             switch (dk.d_tag) {
             case DT_SYMTAB:      sym_va = dk.d_val; break;
             case DT_STRTAB:      str_va = dk.d_val; break;
             case DT_STRSZ:       str_sz = dk.d_val; break;
             case DT_RELA:        rela_va = dk.d_val; break;
             case DT_RELASZ:      relasz = dk.d_val; break;
+            case DT_RELAENT:     relaent = dk.d_val; break;
+            case DT_PLTREL:      pltrel = dk.d_val; break;
             case DT_JMPREL:      jmprel_va = dk.d_val; break;
             case DT_PLTRELSZ:    pltrelsz = dk.d_val; break;
             case DT_RELR:        relr_va = dk.d_val; break;
             case DT_RELRSZ:      relrsz = dk.d_val; break;
+            case DT_RELRENT:     relrent = dk.d_val; break;
             case DT_INIT_ARRAY:  init_arr_va = dk.d_val; break;
             case DT_INIT_ARRAYSZ:init_arr_sz = dk.d_val; break;
             default: break;
             }
         }
+        if (!terminated ||
+            (relasz && (relaent != sizeof(elf64_rela) || relasz % sizeof(elf64_rela) != 0 ||
+                        !in_range_u64(tmp.min_vaddr, tmp.memsz, rela_va, relasz))) ||
+            (pltrelsz && (pltrel != DT_RELA || pltrelsz % sizeof(elf64_rela) != 0 ||
+                          !in_range_u64(tmp.min_vaddr, tmp.memsz, jmprel_va, pltrelsz))) ||
+            (relrsz && (relrent != 8 || relrsz % 8 != 0 ||
+                        !in_range_u64(tmp.min_vaddr, tmp.memsz, relr_va, relrsz))) ||
+            (init_arr_sz && (init_arr_sz % 8 != 0 ||
+                             !in_range_u64(tmp.min_vaddr, tmp.memsz, init_arr_va, init_arr_sz))))
+            goto invalid_dynamic;
         if (in_range_u64(tmp.min_vaddr, tmp.memsz, sym_va, 1) &&
             in_range_u64(tmp.min_vaddr, tmp.memsz, str_va, 1)) {
             size_t max_str = tmp.memsz - (size_t)(str_va - tmp.min_vaddr);
@@ -361,12 +413,16 @@ SYSV int32_t afw_arm64_load(const char *path) {
             const uint8_t *rp = tmp.mem + (relr_va - tmp.min_vaddr);
             size_t cnt = (size_t)(relrsz / 8u);
             uint64_t where = 0;
+            int have_base = 0;
             for (size_t k = 0; k < cnt; k++) {
                 uint64_t e = 0;
                 memcpy(&e, rp + k * 8u, 8);
                 if ((e & 1ULL) == 0) {
                     where = e;
-                    if (in_range_u64(tmp.min_vaddr, tmp.memsz, where, 8)) {
+                    if ((where & 7ULL) || where > UINT64_MAX - 8 ||
+                        !in_range_u64(tmp.min_vaddr, tmp.memsz, where, 8)) goto invalid_dynamic;
+                    have_base = 1;
+                    {
                         uint8_t *wp = tmp.mem + (where - tmp.min_vaddr);
                         uint64_t v = 0;
                         memcpy(&v, wp, 8);
@@ -375,10 +431,12 @@ SYSV int32_t afw_arm64_load(const char *path) {
                     }
                     where += 8;
                 } else {
+                    if (!have_base || where > UINT64_MAX - 63ULL * 8ULL) goto invalid_dynamic;
                     for (int b = 1; b < 64; b++) {
                         if (e & (1ULL << b)) {
                             uint64_t a = where + (uint64_t)(b - 1) * 8ULL;
-                            if (in_range_u64(tmp.min_vaddr, tmp.memsz, a, 8)) {
+                            if (!in_range_u64(tmp.min_vaddr, tmp.memsz, a, 8)) goto invalid_dynamic;
+                            {
                                 uint8_t *wp = tmp.mem + (a - tmp.min_vaddr);
                                 uint64_t v = 0;
                                 memcpy(&v, wp, 8);
@@ -392,12 +450,12 @@ SYSV int32_t afw_arm64_load(const char *path) {
             }
         }
         if (relasz >= sizeof(elf64_rela) && in_range_u64(tmp.min_vaddr, tmp.memsz, rela_va, relasz)) {
-            apply_rela_table_locked(&tmp, (const elf64_rela *)(tmp.mem + (rela_va - tmp.min_vaddr)),
-                                    (size_t)(relasz / sizeof(elf64_rela)));
+            if (apply_rela_table_locked(&tmp, (const elf64_rela *)(tmp.mem + (rela_va - tmp.min_vaddr)),
+                                        (size_t)(relasz / sizeof(elf64_rela))) != 0) goto invalid_dynamic;
         }
         if (pltrelsz >= sizeof(elf64_rela) && in_range_u64(tmp.min_vaddr, tmp.memsz, jmprel_va, pltrelsz)) {
-            apply_rela_table_locked(&tmp, (const elf64_rela *)(tmp.mem + (jmprel_va - tmp.min_vaddr)),
-                                    (size_t)(pltrelsz / sizeof(elf64_rela)));
+            if (apply_rela_table_locked(&tmp, (const elf64_rela *)(tmp.mem + (jmprel_va - tmp.min_vaddr)),
+                                        (size_t)(pltrelsz / sizeof(elf64_rela))) != 0) goto invalid_dynamic;
         }
     }
 
@@ -425,6 +483,14 @@ SYSV int32_t afw_arm64_load(const char *path) {
     }
 
     return slot + 1;
+
+invalid_dynamic:
+    /* No slot was published. Undo import entries allocated by this attempt. */
+    g_nimports = imports_before;
+    afw_libs_wrunlock();
+    free(tmp.mem);
+    fprintf(stderr, "[arm64] malformed or unsupported ELF dynamic metadata\n");
+    return -10;
 }
 
 SYSV int32_t afw_arm64_unload(int32_t handle) {
