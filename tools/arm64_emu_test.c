@@ -509,12 +509,83 @@ static void test_checked_imports(void) {
     }
 }
 
+
+/* Exact cancellation oracle: (1+2^-k)*(1-2^-k)-1 == -2^(-2k).
+ * Two rounded operations return zero instead. Expected values are fixed
+ * mathematical results, not the interpreter or the same C fma routine. */
+static void test_fused_rounding(void) {
+    static const uint32_t scalar[][2] = {
+        {0x1F410800u, 0xD65F03C0u}, /* FMADD d0,d0,d1,d2 */
+        {0x1F418800u, 0xD65F03C0u}, /* FMSUB */
+        {0x1F610800u, 0xD65F03C0u}, /* FNMADD */
+        {0x1F618800u, 0xD65F03C0u}, /* FNMSUB */
+    };
+    static const uint32_t vector[][7] = {
+        {0x3DC00000u,0x3DC00021u,0x3DC00042u,0x4E22CC20u,0x3D800060u,0xD2800000u,0xD65F03C0u},
+        {0x3DC00000u,0x3DC00021u,0x3DC00042u,0x4EA2CC20u,0x3D800060u,0xD2800000u,0xD65F03C0u},
+        {0x3DC00000u,0x3DC00021u,0x3DC00042u,0x4E62CC20u,0x3D800060u,0xD2800000u,0xD65F03C0u},
+        {0x3DC00000u,0x3DC00021u,0x3DC00042u,0x4EE2CC20u,0x3D800060u,0xD2800000u,0xD65F03C0u},
+    };
+    for (int mode = 0; mode <= 1; ++mode) {
+        afw_arm64_set_jit(mode);
+        for (int op = 0; op < 4; ++op) {
+            double d[8] = {1.0 + ldexp(1.0,-27), 1.0 - ldexp(1.0,-27),
+                           (op & 1) ? 1.0 : -1.0};
+            double out = 0;
+            double expect = ((op == 1 || op == 2) ? 1.0 : -1.0) * ldexp(1.0,-54);
+            int rc = afw_arm64_exec((uint64_t)(uintptr_t)scalar[op], NULL, d,
+                                    NULL, NULL, NULL, &out);
+            check("scalar fused rounding: exact cancellation", rc == 0 && out == expect);
+        }
+        for (int op = 0; op < 4; ++op) {
+            int sub = op & 1, is_d = op >= 2;
+            double ad[2], bd[2], cd[2], od[2] = {0};
+            float af[4], bf[4], cf[4], of[4] = {0};
+            uint64_t args[8] = {0}, r = 1;
+            int ok;
+            if (is_d) {
+                for (int i = 0; i < 2; ++i) {
+                    ad[i] = 1.0 + ldexp(1.0,-27);
+                    bd[i] = 1.0 - ldexp(1.0,-27);
+                    cd[i] = sub ? 1.0 : -1.0;
+                }
+                args[0] = (uint64_t)(uintptr_t)cd;
+                args[1] = (uint64_t)(uintptr_t)ad;
+                args[2] = (uint64_t)(uintptr_t)bd;
+                args[3] = (uint64_t)(uintptr_t)od;
+            } else {
+                for (int i = 0; i < 4; ++i) {
+                    af[i] = 1.0f + ldexpf(1.0f,-13);
+                    bf[i] = 1.0f - ldexpf(1.0f,-13);
+                    cf[i] = sub ? 1.0f : -1.0f;
+                }
+                args[0] = (uint64_t)(uintptr_t)cf;
+                args[1] = (uint64_t)(uintptr_t)af;
+                args[2] = (uint64_t)(uintptr_t)bf;
+                args[3] = (uint64_t)(uintptr_t)of;
+            }
+            ok = afw_arm64_exec((uint64_t)(uintptr_t)vector[op], args, NULL,
+                                NULL, NULL, &r, NULL) == 0 && r == 0;
+            if (is_d) {
+                for (int i = 0; i < 2; ++i)
+                    ok = ok && od[i] == (sub ? 1.0 : -1.0) * ldexp(1.0,-54);
+            } else {
+                for (int i = 0; i < 4; ++i)
+                    ok = ok && of[i] == (sub ? 1.0f : -1.0f) * ldexpf(1.0f,-26);
+            }
+            check("vector fused rounding: exact cancellation in every lane", ok);
+        }
+    }
+    afw_arm64_set_jit(1);
+}
+
 int main(void) {
     test_elf_validation();
     test_elf_symbols();
     test_elf_aps2();
     test_elf_dependencies();
     test_checked_imports();
+    test_fused_rounding();
     /* Test 1: ARM64 tight loop sum(1..n) = n*(n+1)/2 for n=10 (JIT + Interp) and n=100000 (JIT)
      *   mov x1, #0          ; 0xD2800001
      * loop:
@@ -916,7 +987,7 @@ int main(void) {
         check("ARM64 Logical Imm + Extended ADD ran 100% natively in JIT (0 interp fallbacks)", i1 == i0 && r == expected);
     }
 
-    /* Test 26: 128-bit NEON FMLA.4S (acc += a * b) via native SSE2 with 0 interp fallbacks */
+    /* Test 26: 128-bit NEON FMLA.4S via native fused helper with 0 interp fallbacks */
     {
         static const uint32_t code[] = {
             0x3DC00000u, /* ldr  q0, [x0] (acc) */

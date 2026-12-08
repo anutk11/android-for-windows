@@ -13,6 +13,7 @@
  */
 #include "arm64_jit.h"
 
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -352,6 +353,32 @@ static void e_store_xmm(x64_buf *b, int vreg, int xmm, int is_double) {
 /* ========================================================================= */
 /* AArch64 Basic-Block Translator                                            */
 /* ========================================================================= */
+
+
+/* SSE2 multiply followed by add/subtract is NOT a fused operation. Use a
+ * native C helper (which works on SSE2-only hosts too) instead of emitting
+ * a numerically different instruction or requiring AVX/FMA3 support.
+ * No integer guest state is read: X0..X3 and SP may be cached in the block. */
+static SYSV void jit_fused_vector(afw_arm64_cpu *cpu, uint32_t insn) {
+    unsigned size = (insn >> 22) & 3u, rm = (insn >> 16) & 31u;
+    unsigned rn = (insn >> 5) & 31u, rd = insn & 31u;
+    int sub = (int)(size >> 1);
+    uint8_t out[16];
+    if (size & 1u) {
+        for (unsigned i = 0; i < 2; ++i) {
+            double a = cpu->v[rn].d[i], b = cpu->v[rm].d[i];
+            double value = fma(sub ? -a : a, b, cpu->v[rd].d[i]);
+            memcpy(out + i * 8u, &value, 8);
+        }
+    } else {
+        for (unsigned i = 0; i < 4; ++i) {
+            float a = cpu->v[rn].s[i], b = cpu->v[rm].s[i];
+            float value = fmaf(sub ? -a : a, b, cpu->v[rd].s[i]);
+            memcpy(out + i * 4u, &value, 4);
+        }
+    }
+    memcpy(cpu->v[rd].b, out, sizeof out);
+}
 
 /* Return codes for single-instruction translation */
 #define TR_OK       1   /* translated, continue block */
@@ -1042,19 +1069,22 @@ static int translate_insn(x64_buf *b, uint64_t pc, uint32_t insn,
             matched = 1;
             pfx = is_d ? 0x66 : 0x00;
             op2 = (opc == 26) ? (is_sub ? 0x5C : 0x58) : (opc == 27) ? 0x59 : 0x5E;
-        } else if (opc == 25 && !U && (size == 0 || size == 1 || size == 2 || size == 3)) {
-            /* 128-bit NEON FMLA (size>>1==0) / FMLS (size>>1==1) .4S (size&1==0) / .2D (size&1==1) */
-            int is_d = (size & 1), is_sub = (size >> 1) & 1;
+        } else if (opc == 25 && !U) {
+            /* FMLA/FMLS: single-rounded native helper. Preserve the block's
+             * caller-saved step counter and loop budget (r10/r11). The six
+             * prologue pushes leave RSP%16=8; two more pushes and sub 8
+             * restore the SysV 16-byte alignment before CALL. */
             EMIT_INC_STEP();
-            /* xmm0 = V[rn], xmm1 = V[rm], xmm2 = V[rd] */
-            e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x6F); e8(b, 0x85); e32(b, (uint32_t)OFF_VREG(rn));
-            e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x6F); e8(b, 0x8D); e32(b, (uint32_t)OFF_VREG(rm));
-            e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x6F); e8(b, 0x95); e32(b, (uint32_t)OFF_VREG(rd));
-            if (is_d) e8(b, 0x66);
-            e8(b, 0x0F); e8(b, 0x59); e8(b, 0xC1); /* mulps/mulpd xmm0, xmm1 */
-            if (is_d) e8(b, 0x66);
-            e8(b, 0x0F); e8(b, is_sub ? 0x5C : 0x58); e8(b, 0xD0); /* sub/add xmm2, xmm0 */
-            e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x7F); e8(b, 0x95); e32(b, (uint32_t)OFF_VREG(rd));
+            e8(b, 0x41); e8(b, 0x52); /* push r10 */
+            e8(b, 0x41); e8(b, 0x53); /* push r11 */
+            e8(b, 0x48); e8(b, 0x83); e8(b, 0xEC); e8(b, 8);
+            e8(b, 0x48); e8(b, 0x89); e8(b, 0xEF); /* mov rdi, rbp */
+            e8(b, 0xBE); e32(b, insn); /* mov esi, insn */
+            e_mov_r64_imm64(b, 0, (uint64_t)(uintptr_t)&jit_fused_vector);
+            e8(b, 0xFF); e8(b, 0xD0); /* call rax */
+            e8(b, 0x48); e8(b, 0x83); e8(b, 0xC4); e8(b, 8);
+            e8(b, 0x41); e8(b, 0x5B); /* pop r11 */
+            e8(b, 0x41); e8(b, 0x5A); /* pop r10 */
             return TR_OK;
         }
         if (matched) {

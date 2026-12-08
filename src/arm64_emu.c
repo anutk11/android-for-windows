@@ -1726,13 +1726,12 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
             int ra = (int)((insn >> 10) & 31u), rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
             if (ftype == 1) {
                 double a = cpu.v[ra].d[0], n = cpu.v[rn].d[0], m = cpu.v[rm].d[0];
-                double r = o0 ? (a - n * m) : (a + n * m);
-                if (o1) r = -r;
+                /* Negate operands before the single rounded operation. */
+                double r = fma((o0 ^ o1) ? -n : n, m, o1 ? -a : a);
                 set_v_d(&cpu, rd, r);
             } else if (ftype == 0) {
                 float a = cpu.v[ra].s[0], n = cpu.v[rn].s[0], m = cpu.v[rm].s[0];
-                float r = o0 ? (a - n * m) : (a + n * m);
-                if (o1) r = -r;
+                float r = fmaf((o0 ^ o1) ? -n : n, m, o1 ? -a : a);
                 set_v_s(&cpu, rd, r);
             } else {
                 goto unsupported_insn;
@@ -2050,7 +2049,7 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
                         if (opc == 26) r = is_sub ? (a - b) : (a + b);
                         else if (opc == 27) r = a * b;
                         else if (opc == 31) r = a / b;
-                        else r = is_sub ? (acc - a * b) : (acc + a * b);
+                        else r = fma(is_sub ? -a : a, b, acc);
                         memcpy(out + l * 8, &r, 8);
                     }
                 } else if (!is_d) {
@@ -2061,7 +2060,7 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
                         if (opc == 26) r = is_sub ? (a - b) : (a + b);
                         else if (opc == 27) r = a * b;
                         else if (opc == 31) r = a / b;
-                        else r = is_sub ? (acc - a * b) : (acc + a * b);
+                        else r = fmaf(is_sub ? -a : a, b, acc);
                         memcpy(out + l * 4, &r, 4);
                     }
                 }
