@@ -306,10 +306,94 @@ static void test_elf_aps2(void) {
     check_aps2_values("valid APS2 after malformed streams", mixed, sizeof mixed, 0x80, 0x78);
 }
 
+
+/* Consumer imports "real" from a separately loaded provider and exports
+ * "fake", an eight-byte slot containing the relocated external pointer. */
+static void elf_dependency_fixture(uint8_t b[512], int64_t addend) {
+    elf_symbol_fixture(b, 0);
+    memmove(b + 0xb0, b + 0x100, 96);
+    elf_put(b + 128, 0xb0, 8);
+    elf_put(b + 136, 0xb0, 8);
+    elf_put(b + 152, 144, 8);
+    elf_put(b + 160, 144, 8);
+    elf_put(b + 0x100, 7, 8); elf_put(b + 0x108, 0x150, 8);
+    elf_put(b + 0x110, 8, 8); elf_put(b + 0x118, 24, 8);
+    elf_put(b + 0x120, 9, 8); elf_put(b + 0x128, 24, 8);
+    memset(b + 0x130, 0, 16); /* DT_NULL */
+    elf_put(b + 0x150, 0x1c8, 8);
+    elf_put(b + 0x158, (UINT64_C(1) << 32) | 257u, 8); /* sym=1, ABS64 */
+    elf_put(b + 0x160, (uint64_t)addend, 8);
+    elf_put(b + 0x19e, 0, 2); elf_put(b + 0x1a0, 0, 8); /* real undefined */
+    elf_put(b + 0x1b8, 0x1c8, 8); /* fake defined */
+    elf_put(b + 0x1e4, 3, 4); /* three actual symbols */
+    elf_put(b + 0x1f0, 2, 4); /* valid chain index */
+}
+static int load_dependency_fixture(const uint8_t b[512]) {
+    const char *path = "afw-arm64-dependency-fixture-test.tmp";
+    FILE *f = fopen(path, "wb");
+    int ok, handle;
+    if (!f) return -1;
+    ok = fwrite(b, 1, 512, f) == 512;
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) { remove(path); return -1; }
+    handle = afw_arm64_load(path);
+    remove(path);
+    return handle;
+}
+static void test_elf_dependencies(void) {
+    uint8_t b[512];
+    int provider, consumer, negative;
+    uint64_t addr = 0, slot = 0, value = 0;
+    elf_dependency_fixture(b, 8);
+    check_elf("reject nonzero addend for unresolved synthetic import", b, 0);
+    elf_symbol_fixture(b, 0);
+    provider = load_dependency_fixture(b);
+    check("cross-library provider loads", provider > 0);
+    if (provider <= 0) return;
+    addr = afw_arm64_sym(provider, "real");
+    elf_dependency_fixture(b, 8);
+    consumer = load_dependency_fixture(b);
+    check("cross-library ABS64 consumer loads", consumer > 0);
+    if (consumer > 0) {
+        slot = afw_arm64_sym(consumer, "fake");
+        if (slot) memcpy(&value, (const void *)(uintptr_t)slot, 8);
+        check("cross-library ABS64 relocation preserves positive addend",
+              addr && slot && value == addr + 8);
+    }
+    elf_dependency_fixture(b, -8);
+    negative = load_dependency_fixture(b);
+    check("cross-library negative addend consumer loads", negative > 0);
+    if (negative > 0) {
+        slot = afw_arm64_sym(negative, "fake");
+        value = 0;
+        if (slot) memcpy(&value, (const void *)(uintptr_t)slot, 8);
+        check("cross-library ABS64 relocation preserves negative addend",
+              addr && slot && value == addr - 8);
+    }
+    /* Multiple consumers must independently pin the same provider. */
+    if (consumer > 0 && negative > 0) {
+        int rc = afw_arm64_unload(provider);
+        check("provider unload refused with two live consumers", rc == -2);
+        if (rc == 0) provider = -1;
+        check("first consumer unload succeeds", afw_arm64_unload(consumer) == 0);
+        consumer = -1;
+        if (provider > 0) {
+            rc = afw_arm64_unload(provider);
+            check("provider still pinned by second consumer", rc == -2);
+            if (rc == 0) provider = -1;
+        }
+    }
+    if (consumer > 0) check("consumer unload succeeds", afw_arm64_unload(consumer) == 0);
+    if (negative > 0) check("last consumer unload succeeds", afw_arm64_unload(negative) == 0);
+    if (provider > 0) check("provider unload succeeds after all consumers",
+                            afw_arm64_unload(provider) == 0);
+}
+
 int main(void) {
     test_elf_validation();
     test_elf_symbols();
     test_elf_aps2();
+    test_elf_dependencies();
     /* Test 1: ARM64 tight loop sum(1..n) = n*(n+1)/2 for n=10 (JIT + Interp) and n=100000 (JIT)
      *   mov x1, #0          ; 0xD2800001
      * loop:

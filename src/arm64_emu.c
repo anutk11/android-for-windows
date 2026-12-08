@@ -94,7 +94,10 @@ typedef struct {
     const char      *strtab;
     size_t           strsz;
     size_t           nsyms;
+    uint32_t         dependencies; /* bit per directly referenced library slot */
 } arm64_lib;
+
+_Static_assert(MAX_ARM64_LIBS <= 32, "dependency mask must cover all library slots");
 
 static arm64_lib g_libs[MAX_ARM64_LIBS];
 static char      g_imports[MAX_ARM64_IMPORTS][96];
@@ -229,7 +232,7 @@ static const char *lib_sym_name(const arm64_lib *lib, uint32_t st_name) {
 }
 
 /* Caller must hold afw_libs_rdlock or afw_libs_wrlock */
-static uint64_t find_global_arm64_sym_locked(const char *name) {
+static uint64_t find_global_arm64_sym_locked(const char *name, int *provider) {
     int i;
     if (!name || !name[0]) return 0;
     for (i = 0; i < MAX_ARM64_LIBS; i++) {
@@ -241,20 +244,31 @@ static uint64_t find_global_arm64_sym_locked(const char *name) {
             memcpy(&s, &g_libs[i].symtab[j], sizeof s);
             if (s.st_shndx == 0 || s.st_value == 0) continue;
             nm = lib_sym_name(&g_libs[i], s.st_name);
-            if (nm && strcmp(nm, name) == 0)
+            if (nm && strcmp(nm, name) == 0) {
+                *provider = i;
                 return g_libs[i].bias + s.st_value;
+            }
         }
     }
     return 0;
 }
 
 /* Caller must hold afw_libs_wrlock */
-static uint64_t register_import_locked(const char *name) {
-    int i;
+static uint64_t register_import_locked(arm64_lib *consumer, const char *name,
+                                       int64_t addend) {
+    int i, provider = -1;
     uint64_t cross;
     if (!name || !name[0]) return 0;
-    cross = find_global_arm64_sym_locked(name);
-    if (cross) return cross;
+    cross = find_global_arm64_sym_locked(name, &provider);
+    if (cross) {
+        /* Real ELF S + A; keep the provider alive as long as this consumer
+         * contains direct references. Both operations are under the write lock. */
+        consumer->dependencies |= UINT32_C(1) << (unsigned)provider;
+        return cross + (uint64_t)addend;
+    }
+    /* A synthetic host-call sentinel cannot represent an offset into data
+     * or code. Do not silently discard a nonzero addend or truncate names. */
+    if (addend != 0 || strlen(name) >= sizeof g_imports[0]) return 0;
     for (i = 0; i < g_nimports; i++) {
         if (strcmp(g_imports[i], name) == 0)
             return ARM64_IMPORT_BASE + (uint64_t)i * 4ULL;
@@ -289,7 +303,7 @@ static int apply_rela_table_locked(arm64_lib *lib, const elf64_rela *rela, size_
                 if (s.st_shndx != 0) {
                     val = lib->bias + s.st_value + (uint64_t)r.r_addend;
                 } else {
-                    val = register_import_locked(lib_sym_name(lib, s.st_name));
+                    val = register_import_locked(lib, lib_sym_name(lib, s.st_name), r.r_addend);
                     if (!val) return -1;
                 }
                 memcpy((void *)(uintptr_t)dst_a, &val, 8);
@@ -704,6 +718,14 @@ SYSV int32_t afw_arm64_unload(int32_t handle) {
     if (afw_os_atomic_load_i32(&g_exec_active) > 0) {
         afw_libs_wrunlock();
         return -2; /* EBUSY: guest execution active */
+    }
+    /* Other loaded libraries may contain relocated pointers into this one. */
+    for (int i = 0; i < MAX_ARM64_LIBS; ++i) {
+        if (g_libs[i].used &&
+            (g_libs[i].dependencies & (UINT32_C(1) << (unsigned)(handle - 1)))) {
+            afw_libs_wrunlock();
+            return -2; /* EBUSY: live dependent library */
+        }
     }
     mem_to_free = g_libs[handle - 1].mem;
     memset(&g_libs[handle - 1], 0, sizeof g_libs[handle - 1]);
