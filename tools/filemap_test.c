@@ -480,12 +480,56 @@ int main(void) {
         check("PROT_EXEC on filemap -> -EACCES (-13)",
               MMAP_F(0, PG, LNX_PROT_READ | LNX_PROT_EXEC, LNX_MAP_PRIVATE, (int)fd, 0) == -LNX_EACCES &&
               MMAP_F(0, PG, LNX_PROT_EXEC, LNX_MAP_SHARED, (int)fd, 0) == -LNX_EACCES);
-        check("PROT_WRITE on filemap -> -ENOSYS (-38)",
-              MMAP_F(0, PG, LNX_PROT_READ | LNX_PROT_WRITE, LNX_MAP_PRIVATE, (int)fd, 0) == -LNX_ENOSYS &&
-              MMAP_F(0, PG, LNX_PROT_WRITE, LNX_MAP_SHARED, (int)fd, 0) == -LNX_ENOSYS);
+        check("O_RDONLY fd with MAP_SHARED|PROT_WRITE -> -EACCES (-13)",
+              MMAP_F(0, PG, LNX_PROT_READ | LNX_PROT_WRITE, LNX_MAP_SHARED, (int)fd, 0) == -LNX_EACCES &&
+              MMAP_F(0, PG, LNX_PROT_WRITE, LNX_MAP_SHARED, (int)fd, 0) == -LNX_EACCES);
+
+        /* Writable MAP_PRIVATE (COW) on O_RDONLY fd succeeds without mutating file */
+        b = MMAP_F(0, PG, LNX_PROT_READ | LNX_PROT_WRITE, LNX_MAP_PRIVATE, (int)fd, 0);
+        check("MAP_PRIVATE|PROT_WRITE COW works on O_RDONLY fd", b > 0);
+        if (b > 0) {
+            unsigned char *p = (unsigned char *)(uintptr_t)b;
+            unsigned char orig = p[0];
+            p[0] = (unsigned char)(orig ^ 0x55);
+            check("MAP_PRIVATE write visible in mapping", p[0] == (unsigned char)(orig ^ 0x55));
+            MUNMAP(b, PG);
+        }
+
+        /* Writable MAP_SHARED on O_RDWR fd + ftruncate (SQLite WAL -shm semantics) */
+        {
+            const char *f_rw = "out/filemap_test_shm_rw.bin";
+            int64_t fdrw;
+            unsigned char buf[16];
+            afw_lnx_stat st;
+            afw_fd_unlinkat(LNX_AT_FDCWD, f_rw, 0);
+            fdrw = afw_fd_openat(LNX_AT_FDCWD, f_rw, AFW_O_RDWR | AFW_O_CREAT | AFW_O_TRUNC, 0600);
+            check("ftruncate grows empty O_RDWR file to 32KB",
+                  fdrw >= 3 && afw_fd_ftruncate(fdrw, 8 * PG) == 0 &&
+                  afw_fd_fstat(fdrw, &st) == 0 && st.st_size == 8 * PG);
+            if (fdrw >= 3) {
+                int64_t rwm = MMAP_F(0, 8 * PG, LNX_PROT_READ | LNX_PROT_WRITE, LNX_MAP_SHARED, (int)fdrw, 0);
+                check("MAP_SHARED|PROT_WRITE on O_RDWR file succeeds", rwm > 0);
+                if (rwm > 0) {
+                    unsigned char *p = (unsigned char *)(uintptr_t)rwm;
+                    memcpy(p, "AFW-WAL-SHM!", 12);
+                    check("mprotect writable filemap RO -> RW succeeds",
+                          MPROTECT(rwm, PG, LNX_PROT_READ) == 0 &&
+                          MPROTECT(rwm, PG, LNX_PROT_READ | LNX_PROT_WRITE) == 0);
+                    MUNMAP(rwm, 8 * PG);
+                }
+                memset(buf, 0, sizeof buf);
+                check("MAP_SHARED writes persisted to backing file",
+                      afw_fd_pread(fdrw, buf, 12, 0) == 12 && memcmp(buf, "AFW-WAL-SHM!", 12) == 0);
+                check("ftruncate shrinks file cleanly",
+                      afw_fd_ftruncate(fdrw, 4) == 0 &&
+                      afw_fd_fstat(fdrw, &st) == 0 && st.st_size == 4);
+                afw_fd_close(fdrw);
+                afw_fd_unlinkat(LNX_AT_FDCWD, f_rw, 0);
+            }
+        }
 
         b = MMAP_F(0, PG, LNX_PROT_READ, LNX_MAP_SHARED, (int)fd, 0);
-        check("mprotect upgrading filemap to PROT_EXEC -> -EACCES, PROT_WRITE -> -ENOSYS",
+        check("mprotect upgrading RO filemap to PROT_EXEC -> -EACCES, PROT_WRITE -> -ENOSYS",
               b > 0 &&
               MPROTECT(b, PG, LNX_PROT_READ | LNX_PROT_EXEC) == -LNX_EACCES &&
               MPROTECT(b, PG, LNX_PROT_READ | LNX_PROT_WRITE) == -LNX_ENOSYS);

@@ -1065,6 +1065,8 @@ static int64_t dispatch_ex(int64_t nr, int64_t *a, const afw_clone_regs *regs, u
     case 72:  return afw_fd_fcntl(a[0], a[1], a[2]);
     case 73:  return afw_fd_flock(a[0], a[1]);
     case 74:  case 75: return 0; /* fsync, fdatasync */
+    case 76:  return a[0] ? afw_os_truncate((const char *)(uintptr_t)a[0], a[1]) : -LNX_EFAULT;
+    case 77:  return afw_fd_ftruncate(a[0], a[1]);
     case 79:  return sys_getcwd((char *)(uintptr_t)a[0], (uint64_t)a[1]);
     case 82:  return (a[0] && a[1]) ? afw_os_rename((const char *)(uintptr_t)a[0], (const char *)(uintptr_t)a[1]) : -LNX_EFAULT;
     case 83:  return a[0] ? afw_os_mkdir((const char *)(uintptr_t)a[0], (uint32_t)a[1]) : -LNX_EFAULT;
@@ -1072,6 +1074,7 @@ static int64_t dispatch_ex(int64_t nr, int64_t *a, const afw_clone_regs *regs, u
     case 89:  return sys_readlinkat(-100, (const char *)(uintptr_t)a[0],
                                     (char *)(uintptr_t)a[1], a[2]);
     case 90:  case 91: return 0; /* chmod, fchmod */
+    case 92:  case 93: case 94: return 0; /* chown, fchown, lchown */
     case 95:  return (int64_t)afw_os_atomic_xchg_i32(&g_umask, (int32_t)(a[0] & 0777));
     case 96:  return sys_gettimeofday((int64_t *)(uintptr_t)a[0], (void *)(uintptr_t)a[1]);
     case 97:  return sys_prlimit64(0, a[0], NULL, (void *)(uintptr_t)a[1]);

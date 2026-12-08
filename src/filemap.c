@@ -85,56 +85,60 @@ int64_t afw_filemap_mmap(uint64_t addr, uint64_t len, int prot, int flags,
         return -LNX_EINVAL;
     if (prot & LNX_PROT_EXEC)
         return -LNX_EACCES;   /* single deterministic error (Rule 6) */
-    if (prot & LNX_PROT_WRITE)
-        return -LNX_ENOSYS;   /* read-only scope for G2 */
 
     /* 2. Validate fd, inspect file size, and create OS view under afw_fd_lock()
      *    so concurrent close(fd) cannot race with CreateFileMappingW / mmap.
      *    Lock ordering: afw_fd_lock() is NEVER nested with VMA g_lock. */
-    afw_fd_lock();
-    rc = afw_fd_inspect_for_mmap_locked(fd, (intptr_t *)&os_f, &file_size);
-    if (rc != 0) {
-        afw_fd_unlock();
-        return rc;
-    }
+    {
+        int want_write = (prot & LNX_PROT_WRITE) != 0;
+        int is_shared = (share_type == LNX_MAP_SHARED);
+        afw_fd_lock();
+        rc = afw_fd_inspect_for_mmap_locked_ex(fd, want_write, is_shared,
+                                               (intptr_t *)&os_f, &file_size);
+        if (rc != 0) {
+            afw_fd_unlock();
+            return rc;
+        }
 
-    if (file_size == 0) {
-        afw_fd_unlock();
-        return afw_vma_alloc_empty_filemap(logical_len, prot);
-    }
+        if (file_size == 0) {
+            afw_fd_unlock();
+            return afw_vma_alloc_empty_filemap(logical_len, prot);
+        }
 
-    file_size_u = (uint64_t)file_size;
-    if (file_size_u > UINT64_MAX - (PG - 1)) {
-        afw_fd_unlock();
-        return -LNX_EINVAL;
-    }
-    file_pages_end = (file_size_u + PG - 1) & ~(PG - 1);
+        file_size_u = (uint64_t)file_size;
+        if (file_size_u > UINT64_MAX - (PG - 1)) {
+            afw_fd_unlock();
+            return -LNX_EINVAL;
+        }
+        file_pages_end = (file_size_u + PG - 1) & ~(PG - 1);
 
-    /* Whole pages strictly past roundup(file_size, 4096) are rejected cleanly. */
-    if (uoff >= file_size_u || uoff + logical_len > file_pages_end) {
-        afw_fd_unlock();
-        return -LNX_ENOSYS;
-    }
+        /* Whole pages strictly past roundup(file_size, 4096) are rejected cleanly. */
+        if (uoff >= file_size_u || uoff + logical_len > file_pages_end) {
+            afw_fd_unlock();
+            return -LNX_ENOSYS;
+        }
 
-    aligned_off = uoff & ~(GRAN - 1);
-    delta = uoff - aligned_off;
-    if (delta > UINT64_MAX - logical_len) {
-        afw_fd_unlock();
-        return -LNX_EINVAL;
-    }
-    view_span = delta + logical_len;
-    if (view_span > (uint64_t)SIZE_MAX) {
-        afw_fd_unlock();
-        return -LNX_ENOMEM;
-    }
-    avail = file_size_u - aligned_off;
-    view_map_bytes = view_span < avail ? view_span : avail;
+        aligned_off = uoff & ~(GRAN - 1);
+        delta = uoff - aligned_off;
+        if (delta > UINT64_MAX - logical_len) {
+            afw_fd_unlock();
+            return -LNX_EINVAL;
+        }
+        view_span = delta + logical_len;
+        if (view_span > (uint64_t)SIZE_MAX) {
+            afw_fd_unlock();
+            return -LNX_ENOMEM;
+        }
+        avail = file_size_u - aligned_off;
+        view_map_bytes = view_span < avail ? view_span : avail;
 
-    rc = afw_os_filemap_ro(os_f, aligned_off, (size_t)view_map_bytes,
-                           share_type == LNX_MAP_SHARED, &view_base);
-    afw_fd_unlock();
-    if (rc != 0)
-        return rc;
+        rc = want_write
+            ? afw_os_filemap_rw(os_f, aligned_off, (size_t)view_map_bytes, is_shared, &view_base)
+            : afw_os_filemap_ro(os_f, aligned_off, (size_t)view_map_bytes, is_shared, &view_base);
+        afw_fd_unlock();
+        if (rc != 0)
+            return rc;
+    }
 
     /* 3. Lock down any leading 64KB-alignment delta prefix to PAGE_NOACCESS / PROT_NONE
      *    so memory below the returned address is never accessible. */

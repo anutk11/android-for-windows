@@ -506,6 +506,43 @@ int afw_os_fstat(afw_os_file f, afw_os_stat_info *out) {
     return 0;
 }
 
+int afw_os_ftruncate(afw_os_file f, int64_t length) {
+    LARGE_INTEGER cur, zero, target;
+    if (f == AFW_OS_FILE_INVALID) return -9;
+    if (length < 0) return -22;
+    zero.QuadPart = 0;
+    if (!SetFilePointerEx((HANDLE)f, zero, &cur, FILE_CURRENT))
+        return win_err_to_lnx(GetLastError());
+    target.QuadPart = length;
+    if (!SetFilePointerEx((HANDLE)f, target, NULL, FILE_BEGIN))
+        return win_err_to_lnx(GetLastError());
+    if (!SetEndOfFile((HANDLE)f)) {
+        DWORD err = GetLastError();
+        (void)SetFilePointerEx((HANDLE)f, cur, NULL, FILE_BEGIN);
+        return win_err_to_lnx(err);
+    }
+    (void)SetFilePointerEx((HANDLE)f, cur, NULL, FILE_BEGIN);
+    return 0;
+}
+
+int afw_os_truncate(const char *path, int64_t length) {
+    wchar_t wbuf[512], *wheap = NULL;
+    const wchar_t *w;
+    HANDLE h;
+    int rc;
+    if (!path) return -14;
+    if (length < 0) return -22;
+    w = utf8_to_wide(path, wbuf, sizeof wbuf / sizeof wbuf[0], &wheap);
+    if (!w) return -22;
+    h = CreateFileW(w, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(wheap);
+    if (h == INVALID_HANDLE_VALUE) return win_err_to_lnx(GetLastError());
+    rc = afw_os_ftruncate((afw_os_file)h, length);
+    CloseHandle(h);
+    return rc;
+}
+
 int afw_os_stat(const char *path, int nofollow, afw_os_stat_info *out) {
     wchar_t wbuf[512], *wheap = NULL;
     const wchar_t *w;
@@ -901,6 +938,32 @@ int afw_os_filemap_ro(afw_os_file f, uint64_t aligned_off, size_t view_len,
     return 0;
 }
 
+int afw_os_filemap_rw(afw_os_file f, uint64_t aligned_off, size_t view_len,
+                      int shared, void **view_base_out) {
+    HANDLE hm;
+    void *view;
+    DWORD fl_prot, access;
+    if (f == AFW_OS_FILE_INVALID || !view_len || !view_base_out) return -22;
+    /* MAP_SHARED uses PAGE_READWRITE + FILE_MAP_WRITE (requires O_RDWR handle);
+     * MAP_PRIVATE uses PAGE_READONLY + FILE_MAP_COPY (true COW, works on O_RDONLY too). */
+    fl_prot = shared ? PAGE_READWRITE : PAGE_READONLY;
+    access  = shared ? (FILE_MAP_READ | FILE_MAP_WRITE) : FILE_MAP_COPY;
+    hm = CreateFileMappingW((HANDLE)f, NULL, fl_prot, 0, 0, NULL);
+    if (!hm) return win_err_to_lnx(GetLastError());
+    view = MapViewOfFile(hm, access,
+                         (DWORD)(aligned_off >> 32),
+                         (DWORD)(aligned_off & 0xffffffffu),
+                         (SIZE_T)view_len);
+    if (!view) {
+        DWORD err = GetLastError();
+        CloseHandle(hm);
+        return win_err_to_lnx(err);
+    }
+    CloseHandle(hm);
+    *view_base_out = view;
+    return 0;
+}
+
 int afw_os_filemap_unmap(void *view_base, size_t view_len) {
     (void)view_len;
     if (!view_base) return -22;
@@ -910,9 +973,11 @@ int afw_os_filemap_unmap(void *view_base, size_t view_len) {
 int afw_os_filemap_protect(void *addr, size_t len, int prot) {
     DWORD wp, old = 0;
     if (!addr || !len) return -22;
-    if (prot & (AFW_PROT_W | AFW_PROT_X)) return -13; /* EACCES: read-only filemap */
-    wp = (prot & AFW_PROT_R) ? PAGE_READONLY : PAGE_NOACCESS;
-    return VirtualProtect(addr, (SIZE_T)len, wp, &old) ? 0 : win_err_to_lnx(GetLastError());
+    if (prot & AFW_PROT_X) return -13; /* EACCES: never executable (Rule 6) */
+    wp = (prot & AFW_PROT_W) ? PAGE_READWRITE : ((prot & AFW_PROT_R) ? PAGE_READONLY : PAGE_NOACCESS);
+    if (VirtualProtect(addr, (SIZE_T)len, wp, &old)) return 0;
+    if ((prot & AFW_PROT_W) && VirtualProtect(addr, (SIZE_T)len, PAGE_WRITECOPY, &old)) return 0;
+    return win_err_to_lnx(GetLastError());
 }
 
 int afw_os_ww_reserve(uint64_t addr, uint64_t size, uint64_t *out, int *ww_out) {
@@ -1694,6 +1759,24 @@ int afw_os_fstat(afw_os_file f, afw_os_stat_info *out) {
     return 0;
 }
 
+int afw_os_ftruncate(afw_os_file f, int64_t length) {
+    if (f == AFW_OS_FILE_INVALID) return -EBADF;
+    if (length < 0) return -EINVAL;
+    return ftruncate((int)f, (off_t)length) == 0 ? 0 : -errno;
+}
+
+int afw_os_truncate(const char *path, int64_t length) {
+    char mbuf[1024], *mheap = NULL;
+    int rc, err;
+    if (!path) return -EFAULT;
+    if (length < 0) return -EINVAL;
+    path = afw_os_resolve_mount(path, mbuf, sizeof mbuf, &mheap);
+    rc = truncate(path, (off_t)length);
+    err = rc != 0 ? errno : 0;
+    free(mheap);
+    return rc == 0 ? 0 : -err;
+}
+
 int afw_os_stat(const char *path, int nofollow, afw_os_stat_info *out) {
     struct stat st;
     char mbuf[1024], *mheap = NULL;
@@ -1851,6 +1934,18 @@ int afw_os_filemap_ro(afw_os_file f, uint64_t aligned_off, size_t view_len,
     return 0;
 }
 
+int afw_os_filemap_rw(afw_os_file f, uint64_t aligned_off, size_t view_len,
+                      int shared, void **view_base_out) {
+    void *p;
+    int flags;
+    if (f == AFW_OS_FILE_INVALID || !view_len || !view_base_out) return -EINVAL;
+    flags = shared ? MAP_SHARED : MAP_PRIVATE;
+    p = mmap(NULL, view_len, PROT_READ | PROT_WRITE, flags, (int)f, (off_t)aligned_off);
+    if (p == MAP_FAILED) return -errno;
+    *view_base_out = p;
+    return 0;
+}
+
 int afw_os_filemap_unmap(void *view_base, size_t view_len) {
     if (!view_base || !view_len) return -EINVAL;
     return munmap(view_base, view_len) == 0 ? 0 : -errno;
@@ -1859,8 +1954,8 @@ int afw_os_filemap_unmap(void *view_base, size_t view_len) {
 int afw_os_filemap_protect(void *addr, size_t len, int prot) {
     int lp;
     if (!addr || !len) return -EINVAL;
-    if (prot & (AFW_PROT_W | AFW_PROT_X)) return -EACCES;
-    lp = (prot & AFW_PROT_R) ? PROT_READ : PROT_NONE;
+    if (prot & AFW_PROT_X) return -EACCES;
+    lp = ((prot & AFW_PROT_R) ? PROT_READ : 0) | ((prot & AFW_PROT_W) ? PROT_WRITE : 0);
     return mprotect(addr, len, lp) == 0 ? 0 : -errno;
 }
 

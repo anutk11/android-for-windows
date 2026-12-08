@@ -87,6 +87,8 @@ int64_t afw_os_read(afw_os_file f, void *buf, size_t len);
 int64_t afw_os_write(afw_os_file f, const void *buf, size_t len, int append);
 int64_t afw_os_lseek(afw_os_file f, int64_t off, int whence);
 int     afw_os_fstat(afw_os_file f, afw_os_stat_info *out);
+int     afw_os_ftruncate(afw_os_file f, int64_t length);
+int     afw_os_truncate(const char *path, int64_t length);
 int     afw_os_stat(const char *path, int nofollow, afw_os_stat_info *out);
 int     afw_os_unlink(const char *path, int rmdir_flag);
 int     afw_os_rename(const char *oldpath, const char *newpath);
@@ -111,12 +113,14 @@ int afw_os_thread_join(afw_os_thread t);
 void afw_fd_lock(void);
 void afw_fd_unlock(void);
 
-/* Read-only OS file-mapping primitives (all Win32 calls stay in platform.c, Rule 8).
+/* OS file-mapping primitives (all Win32 calls stay in platform.c, Rule 8).
  * aligned_off must be 64KB-aligned on Windows (4KB-aligned on Linux); view_len
  * is non-zero and bounded to file_size - aligned_off by the caller.
- * afw_os_filemap_protect accepts prot == 0 (PAGE_NOACCESS / PROT_NONE) or
- * AFW_PROT_R (PAGE_READONLY / PROT_READ). Returns 0 or negative Linux errno. */
+ * afw_os_filemap_protect accepts prot == 0, AFW_PROT_R, or AFW_PROT_R|AFW_PROT_W
+ * (never AFW_PROT_X, Rule 6). Returns 0 or negative Linux errno. */
 int afw_os_filemap_ro(afw_os_file f, uint64_t aligned_off, size_t view_len,
+                      int shared, void **view_base_out);
+int afw_os_filemap_rw(afw_os_file f, uint64_t aligned_off, size_t view_len,
                       int shared, void **view_base_out);
 int afw_os_filemap_unmap(void *view_base, size_t view_len);
 int afw_os_filemap_protect(void *addr, size_t len, int prot);

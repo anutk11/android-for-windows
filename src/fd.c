@@ -762,14 +762,17 @@ int64_t afw_fd_faccessat(int64_t dirfd, const char *path, int64_t mode, int64_t 
     return rc == 0 ? 0 : rc;
 }
 
-int afw_fd_inspect_for_mmap_locked(int fd, intptr_t *os_out, int64_t *size_out) {
+int afw_fd_inspect_for_mmap_locked_ex(int fd, int want_write, int shared,
+                                      intptr_t *os_out, int64_t *size_out) {
     afw_os_stat_info st;
-    int rc;
+    int rc, acc;
     fds_ensure_init();
     if (!valid_fd_locked(fd)) return -LNX_EBADF;
     if (g_fds[fd].kind != FD_FILE) return -19; /* ENODEV: stdio is not mappable */
     if (g_fds[fd].flags & AFW_O_DIRECTORY) return -19; /* ENODEV: directory */
-    if ((g_fds[fd].flags & AFW_O_ACCMODE) == AFW_O_WRONLY) return -13; /* EACCES: write-only */
+    acc = g_fds[fd].flags & AFW_O_ACCMODE;
+    if (acc == AFW_O_WRONLY) return -13; /* EACCES: write-only */
+    if (want_write && shared && acc != AFW_O_RDWR) return -13; /* EACCES: MAP_SHARED|PROT_WRITE needs O_RDWR */
     rc = afw_os_fstat(g_fds[fd].os, &st);
     if (rc != 0) return rc;
     if ((st.mode & 0170000u) != 0100000u) return -19; /* ENODEV: not S_IFREG */
@@ -777,6 +780,31 @@ int afw_fd_inspect_for_mmap_locked(int fd, intptr_t *os_out, int64_t *size_out) 
     if (os_out) *os_out = (intptr_t)g_fds[fd].os;
     if (size_out) *size_out = st.size;
     return 0;
+}
+
+int afw_fd_inspect_for_mmap_locked(int fd, intptr_t *os_out, int64_t *size_out) {
+    return afw_fd_inspect_for_mmap_locked_ex(fd, 0, 0, os_out, size_out);
+}
+
+int64_t afw_fd_ftruncate(int64_t fd, int64_t length) {
+    afw_os_file os_f;
+    int acc;
+    if (length < 0) return -LNX_EINVAL;
+    afw_fd_lock();
+    fds_ensure_init();
+    if (!valid_fd_locked(fd)) { afw_fd_unlock(); return -LNX_EBADF; }
+    if (g_fds[fd].kind != FD_FILE || (g_fds[fd].flags & AFW_O_DIRECTORY)) {
+        afw_fd_unlock();
+        return -LNX_EINVAL;
+    }
+    acc = g_fds[fd].flags & AFW_O_ACCMODE;
+    if (acc != AFW_O_WRONLY && acc != AFW_O_RDWR) {
+        afw_fd_unlock();
+        return -LNX_EINVAL;
+    }
+    os_f = g_fds[fd].os;
+    afw_fd_unlock();
+    return afw_os_ftruncate(os_f, length);
 }
 
 int64_t afw_fd_getdents64(int64_t fd, void *dirp, uint64_t count) {

@@ -59,6 +59,7 @@ typedef struct {
     unsigned char linux_touched; /* 1 = a Linux VMA call touched this region */
     unsigned char kind;          /* VMA_ANON / VMA_FILEMAP / VMA_FILEMAP_EMPTY */
     unsigned char write_watch;   /* 1 = MEM_WRITE_WATCH active (owned VMA_ANON on Windows) */
+    unsigned char max_write;     /* 1 = VMA_FILEMAP was mapped writable (PROT_WRITE permitted) */
 } winalloc;
 
 #define WW_CHUNK_PAGES 4096u
@@ -443,7 +444,8 @@ static int os_filemap_unmap(uint64_t base, uint64_t size) {
 }
 
 static int os_filemap_protect(uint64_t a, uint64_t n, int prot) {
-    int p = (prot & LNX_PROT_READ) ? AFW_PROT_R : 0;
+    int p = ((prot & LNX_PROT_READ) ? AFW_PROT_R : 0) |
+            ((prot & LNX_PROT_WRITE) ? AFW_PROT_W : 0);
     if (os_tick() != 0) return -1;
     return afw_os_filemap_protect((void *)(uintptr_t)a, (size_t)n, p) == 0 ? 0 : -1;
 }
@@ -841,7 +843,7 @@ static int do_protect(winalloc *w, uint64_t a, uint64_t n, int prot) {
 
     if (w->kind != VMA_ANON) {
         if (prot & LNX_PROT_EXEC) return -LNX_EACCES;
-        if (prot & LNX_PROT_WRITE) return -LNX_ENOSYS;
+        if ((prot & LNX_PROT_WRITE) && !w->max_write) return -LNX_ENOSYS;
         if (split_range(w, a, a + n, &i0, &i1) != 0) return -LNX_ENOMEM;
         if (w->kind == VMA_FILEMAP) {
             for (i = i0; i < i1;) {
@@ -1133,6 +1135,7 @@ int64_t afw_vma_register_filemap(uint64_t view_base, uint64_t view_span,
     }
     w->kind = VMA_FILEMAP;
     w->owned = 1;
+    w->max_write = (prot & LNX_PROT_WRITE) ? 1 : 0;
     w->mapped_bytes = logical_len;
     if (delta == 0) {
         w->next = 1;

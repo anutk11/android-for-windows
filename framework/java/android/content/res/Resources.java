@@ -255,16 +255,20 @@ public class Resources {
                     || (name != null && (name.contains("Background") || name.contains("Surface"))));
                 if (isInverseText) {
                     outValue.data = 0xFFFFFFFF;
+                    outValue.resourceId = (resid == 0x01010039 || resid == 0x0101003a) ? 0x01060001 : 0;
                 } else if (isBg) {
                     outValue.data = 0xFFFAFAFA;
+                    outValue.resourceId = (resid == 0x01010031 || resid == 0x01010054) ? 0x0106000f : 0;
                 } else if (isSecondaryText && isText) {
                     outValue.data = 0xFF616161;
+                    outValue.resourceId = (resid == 0x01010038) ? 0x01060007 : 0;
                 } else if (isText) {
                     outValue.data = 0xFF212121;
+                    outValue.resourceId = (resid == 0x01010036) ? 0x01060003 : 0;
                 } else {
                     outValue.data = 0xFF1A73E8;
+                    outValue.resourceId = 0;
                 }
-                outValue.resourceId = 0;
                 outValue.string = null;
                 return true;
             }
@@ -1177,8 +1181,24 @@ public class Resources {
             return new android.graphics.drawable.RippleDrawable(
                 ColorStateList.valueOf(rippleColor), content, mask);
         }
+        if ("adaptive-icon".equals(tag)) {
+            android.graphics.drawable.LayerDrawable ld =
+                new android.graphics.drawable.LayerDrawable(new Drawable[0]);
+            Drawable bg = null, fg = null;
+            for (com.afw.AfwAxml.Node ch : node.children) {
+                if ("background".equals(ch.tag) && bg == null) {
+                    bg = resolveItemDrawable(ch, theme, depth + 1);
+                } else if ("foreground".equals(ch.tag) && fg == null) {
+                    fg = resolveItemDrawable(ch, theme, depth + 1);
+                }
+            }
+            if (bg != null) ld.addLayer(bg);
+            if (fg != null) ld.addLayer(fg);
+            if (ld.getNumberOfLayers() > 0) return ld;
+            return null;
+        }
         if ("inset".equals(tag) || "clip".equals(tag) || "scale".equals(tag)
-                || "rotate".equals(tag) || "adaptive-icon".equals(tag)) {
+                || "rotate".equals(tag)) {
             Drawable d = resolveItemDrawable(node, theme, depth + 1);
             if (d != null) return d;
         }

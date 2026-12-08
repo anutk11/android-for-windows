@@ -314,10 +314,16 @@ public class View implements Drawable.Callback {
     public boolean isTextAlignmentResolved() { return true; }
     public int getTextAlignment() { return 0; }
     protected int[] onCreateDrawableState(int extraSpace) {
-        int[] base = mEnabled ? ENABLED_STATE_SET : EMPTY_STATE_SET;
-        if (extraSpace == 0) return base;
-        int[] out = new int[base.length + extraSpace];
-        System.arraycopy(base, 0, out, 0, base.length);
+        int[] tmp = new int[6 + Math.max(0, extraSpace)];
+        int n = 0;
+        if (mEnabled) tmp[n++] = 0x0101009e;      // state_enabled
+        if (mAttachedToWindow) tmp[n++] = 0x0101009d; // state_window_focused
+        if (mFocused) tmp[n++] = 0x0101009c;      // state_focused
+        if (mSelected) tmp[n++] = 0x010100a1;     // state_selected
+        if (mPressed) tmp[n++] = 0x010100a7;      // state_pressed
+        if (mActivated) tmp[n++] = 0x010102fe;    // state_activated
+        int[] out = new int[n + Math.max(0, extraSpace)];
+        System.arraycopy(tmp, 0, out, 0, n);
         return out;
     }
 
@@ -341,7 +347,12 @@ public class View implements Drawable.Callback {
         }
     }
     public boolean isEnabled() { return mEnabled; }
-    public void setEnabled(boolean e) { mEnabled = e; }
+    public void setEnabled(boolean e) {
+        if (mEnabled != e) {
+            mEnabled = e;
+            refreshDrawableState();
+        }
+    }
     public boolean isClickable() { return mClickable; }
     public void setClickable(boolean c) { mClickable = c; }
     public boolean isLongClickable() { return mLongClickable; }
@@ -399,7 +410,12 @@ public class View implements Drawable.Callback {
     }
     public void setRenderEffect(android.graphics.RenderEffect renderEffect) {}
     public boolean isPressed() { return mPressed; }
-    public void setPressed(boolean p) { mPressed = p; }
+    public void setPressed(boolean p) {
+        if (mPressed != p) {
+            mPressed = p;
+            refreshDrawableState();
+        }
+    }
     private boolean mHovered = false;
     public boolean isHovered() { return mHovered; }
     public void setHovered(boolean hovered) {
@@ -471,13 +487,28 @@ public class View implements Drawable.Callback {
     public void onProvideAutofillStructure(ViewStructure structure, int flags) {}
     public void onProvideAutofillVirtualStructure(ViewStructure structure, int flags) {}
     public boolean isSelected() { return mSelected; }
-    public void setSelected(boolean s) { mSelected = s; }
+    public void setSelected(boolean s) {
+        if (mSelected != s) {
+            mSelected = s;
+            refreshDrawableState();
+        }
+    }
     public boolean isActivated() { return mActivated; }
-    public void setActivated(boolean a) { mActivated = a; }
+    public void setActivated(boolean a) {
+        if (mActivated != a) {
+            mActivated = a;
+            refreshDrawableState();
+        }
+    }
     public boolean isFocused() { return mFocused; }
     public boolean hasFocus() { return mFocused; }
     public View findFocus() { return mFocused ? this : null; }
-    public void setFocused(boolean f) { mFocused = f; }
+    public void setFocused(boolean f) {
+        if (mFocused != f) {
+            mFocused = f;
+            refreshDrawableState();
+        }
+    }
     public boolean requestFocus() { mFocused = true; return true; }
     public boolean requestFocus(int direction) { mFocused = true; return true; }
     public boolean requestFocus(int direction, Rect previouslyFocusedRect) { mFocused = true; return true; }
@@ -797,14 +828,24 @@ public class View implements Drawable.Callback {
     public void setBackgroundResource(int resid) {
         if (mContext != null) mBackground = mContext.getDrawable(resid);
     }
-    public void setBackground(Drawable d) { mBackground = d; }
-    public void setBackgroundDrawable(Drawable d) { mBackground = d; }
+    public void setBackground(Drawable d) {
+        mBackground = d;
+        if (d != null && d.isStateful()) d.setState(getDrawableState());
+    }
+    public void setBackgroundDrawable(Drawable d) { setBackground(d); }
     public Drawable getBackground() { return mBackground; }
-    public void setBackgroundTintList(ColorStateList tint) { mBackgroundTintList = tint; }
+    public void setBackgroundTintList(ColorStateList tint) {
+        mBackgroundTintList = tint;
+        if (mBackground != null && tint != null) mBackground.setTintList(tint);
+    }
     public ColorStateList getBackgroundTintList() { return mBackgroundTintList; }
     public void setBackgroundTintMode(PorterDuff.Mode tintMode) { mBackgroundTintMode = tintMode; }
     public PorterDuff.Mode getBackgroundTintMode() { return mBackgroundTintMode; }
-    protected void drawableStateChanged() {}
+    protected void drawableStateChanged() {
+        int[] state = getDrawableState();
+        if (mBackground != null && mBackground.isStateful()) mBackground.setState(state);
+        if (mForeground != null && mForeground.isStateful()) mForeground.setState(state);
+    }
     public void refreshDrawableState() { drawableStateChanged(); }
     public int[] getDrawableState() { return onCreateDrawableState(0); }
     public void jumpDrawablesToCurrentState() {

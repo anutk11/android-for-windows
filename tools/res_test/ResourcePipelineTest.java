@@ -362,12 +362,21 @@ public final class ResourcePipelineTest {
             check("getValue android.R.color.white returns TYPE_INT_COLOR_ARGB8",
                 tv.type == TypedValue.TYPE_INT_COLOR_ARGB8 && tv.data == 0xFFFFFFFF);
 
-            // Theme.resolveAttribute fallback must set resourceId == 0 (never R.attr.*)
+            // Theme.resolveAttribute fallback for custom attr sets resourceId=0;
+            // standard android.R.attr.textColorSecondary maps to 0x01060007 so NavigationView skips XML inflation
             Resources.Theme theme = res.newTheme();
             TypedValue tv2 = new TypedValue();
             boolean resolved = theme.resolveAttribute(0x7f040001, tv2, true);
-            check("Theme.resolveAttribute fallback sets resourceId=0",
+            check("Theme.resolveAttribute custom fallback sets resourceId=0",
                 resolved && tv2.type == TypedValue.TYPE_INT_COLOR_ARGB8 && tv2.resourceId == 0);
+            TypedValue tvSec = new TypedValue();
+            boolean resolvedSec = theme.resolveAttribute(0x01010038, tvSec, true);
+            check("Theme.resolveAttribute textColorSecondary maps to 0x01060007",
+                resolvedSec && tvSec.type == TypedValue.TYPE_INT_COLOR_ARGB8 && tvSec.resourceId == 0x01060007);
+            TypedValue tvSecVal = new TypedValue();
+            res.getValue(tvSec.resourceId, tvSecVal, true);
+            check("getValue(0x01060007) returns color int",
+                tvSecVal.type == TypedValue.TYPE_INT_COLOR_ARGB8);
 
             // AfwXmlResourceParser.getAttributeResourceValue must NOT return raw color data
             AfwAxml.Node parsedRoot = AfwAxml.parseXml(selXml);
@@ -463,6 +472,16 @@ public final class ResourcePipelineTest {
         mp.setAudioSessionId(42);
         check("MediaPlayer setOnErrorListener & audioSessionId work",
             mp.getAudioSessionId() == 42 && MediaPlayer.MEDIA_ERROR_UNKNOWN == 1);
+
+        android.view.Display disp = new android.view.Display();
+        check("Display.isValid returns true", disp.isValid());
+
+        android.media.session.MediaSession ms = new android.media.session.MediaSession(null, "test-tag");
+        ms.setActive(true);
+        check("MediaSession & MediaController work without system_server",
+            ms.isActive() && ms.getSessionToken() != null && ms.getController() != null
+            && "test-tag".equals(ms.getController().getTag()));
+        ms.release();
     }
 
     public static void main(String[] args) throws Exception {

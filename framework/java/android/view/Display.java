@@ -12,6 +12,7 @@ public class Display {
 
     public int getDisplayId() { return DEFAULT_DISPLAY; }
     public int getState() { return STATE_ON; }
+    public boolean isValid() { return true; }
     public int getRotation() { return Surface.ROTATION_0; }
     public int getFlags() { return 0; }
     public float getRefreshRate() { return 60.0f; }

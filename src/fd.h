@@ -51,9 +51,12 @@ int64_t afw_fd_pread(int64_t fd, void *buf, uint64_t len, int64_t off);
 int64_t afw_fd_pwrite(int64_t fd, const void *buf, uint64_t len, int64_t off);
 int64_t afw_fd_faccessat(int64_t dirfd, const char *path, int64_t mode, int64_t flags);
 int64_t afw_fd_getdents64(int64_t fd, void *dirp, uint64_t count);
+int64_t afw_fd_ftruncate(int64_t fd, int64_t length);
 
-/* Validate an open fd for read-only file mapping (caller must hold afw_fd_lock()).
+/* Validate an open fd for file mapping (caller must hold afw_fd_lock()).
  * Returns 0 with *os_out and *size_out set, or -EBADF / -EACCES / -ENODEV. */
 int afw_fd_inspect_for_mmap_locked(int fd, intptr_t *os_out, int64_t *size_out);
+int afw_fd_inspect_for_mmap_locked_ex(int fd, int want_write, int shared,
+                                      intptr_t *os_out, int64_t *size_out);
 
 #endif
