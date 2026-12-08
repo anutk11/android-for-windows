@@ -19,23 +19,56 @@ public class ConnectivityManager {
     }
 
     private final NetworkInfo mActive = new NetworkInfo();
+    private final Network mActiveNetwork = new Network(100);
+    private final NetworkCapabilities mActiveCaps = new NetworkCapabilities();
 
     public NetworkInfo getActiveNetworkInfo() { return mActive; }
     public NetworkInfo getNetworkInfo(int networkType) { return mActive; }
     public NetworkInfo[] getAllNetworkInfo() { return new NetworkInfo[] { mActive }; }
     public boolean isActiveNetworkMetered() { return false; }
 
-    public Network getActiveNetwork() { return null; }
-    public Network[] getAllNetworks() { return new Network[0]; }
-    public NetworkCapabilities getNetworkCapabilities(Network network) { return null; }
+    public Network getActiveNetwork() { return mActiveNetwork; }
+    public Network[] getAllNetworks() { return new Network[] { mActiveNetwork }; }
+    public NetworkCapabilities getNetworkCapabilities(Network network) { return mActiveCaps; }
     public LinkProperties getLinkProperties(Network network) { return null; }
 
-    public void registerDefaultNetworkCallback(NetworkCallback networkCallback) {}
-    public void registerDefaultNetworkCallback(NetworkCallback networkCallback, Handler handler) {}
-    public void registerNetworkCallback(NetworkRequest request, NetworkCallback networkCallback) {}
-    public void registerNetworkCallback(NetworkRequest request, NetworkCallback networkCallback, Handler handler) {}
-    public void requestNetwork(NetworkRequest request, NetworkCallback networkCallback) {}
-    public void requestNetwork(NetworkRequest request, NetworkCallback networkCallback, Handler handler) {}
-    public void requestNetwork(NetworkRequest request, NetworkCallback networkCallback, int timeoutMs) {}
+    private void notifyOnline(final NetworkCallback cb, Handler handler) {
+        if (cb == null) return;
+        Runnable r = new Runnable() {
+            @Override public void run() {
+                try {
+                    cb.onAvailable(mActiveNetwork);
+                    cb.onCapabilitiesChanged(mActiveNetwork, mActiveCaps);
+                } catch (Throwable ignored) {}
+            }
+        };
+        if (handler != null) {
+            handler.post(r);
+        } else {
+            r.run();
+        }
+    }
+
+    public void registerDefaultNetworkCallback(NetworkCallback networkCallback) {
+        notifyOnline(networkCallback, null);
+    }
+    public void registerDefaultNetworkCallback(NetworkCallback networkCallback, Handler handler) {
+        notifyOnline(networkCallback, handler);
+    }
+    public void registerNetworkCallback(NetworkRequest request, NetworkCallback networkCallback) {
+        notifyOnline(networkCallback, null);
+    }
+    public void registerNetworkCallback(NetworkRequest request, NetworkCallback networkCallback, Handler handler) {
+        notifyOnline(networkCallback, handler);
+    }
+    public void requestNetwork(NetworkRequest request, NetworkCallback networkCallback) {
+        notifyOnline(networkCallback, null);
+    }
+    public void requestNetwork(NetworkRequest request, NetworkCallback networkCallback, Handler handler) {
+        notifyOnline(networkCallback, handler);
+    }
+    public void requestNetwork(NetworkRequest request, NetworkCallback networkCallback, int timeoutMs) {
+        notifyOnline(networkCallback, null);
+    }
     public void unregisterNetworkCallback(NetworkCallback networkCallback) {}
 }
