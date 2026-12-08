@@ -151,7 +151,8 @@ SYSV void *afw_l_dlsym(void *handle, const char *sym, const void *caller) {
                    strncmp(sym, "__afw_gles_", 11) == 0 ||
                    strncmp(sym, "__afw_arm64_", 12) == 0 ||
                    strncmp(sym, "__afw_net_", 10) == 0 ||
-                   strncmp(sym, "__afw_sqlite_", 13) == 0))
+                   strncmp(sym, "__afw_sqlite_", 13) == 0 ||
+                   strncmp(sym, "__afw_gfx_", 10) == 0))
             p = afw_shim_lookup(sym);
     } else if (!afw_is_loaded(handle)) {
         afw_dlopen_unlock();

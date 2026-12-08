@@ -473,6 +473,15 @@ static void rebuild_font_collection_if_dirty() {
         g_has_roboto_condensed = font_collection_has_family(g_font_collection, L"Roboto Condensed");
         g_has_noto_serif = font_collection_has_family(g_font_collection, L"Noto Serif");
         g_has_droid_mono = font_collection_has_family(g_font_collection, L"Droid Sans Mono");
+        static bool s_logged_fonts = false;
+        if (!s_logged_fonts && g_disk_font_count > 0) {
+            size_t apk_cnt = 0;
+            for (MemFontNode *mf = g_mem_fonts_head; mf; mf = mf->next) apk_cnt++;
+            fprintf(stdout, "[afw] DirectWrite fonts: disk=%zu apk=%zu roboto=%d noto_serif=%d droid_mono=%d\n",
+                    g_disk_font_count, apk_cnt, g_has_roboto ? 1 : 0,
+                    g_has_noto_serif ? 1 : 0, g_has_droid_mono ? 1 : 0);
+            s_logged_fonts = true;
+        }
     }
 }
 
@@ -1146,16 +1155,23 @@ static int d2d_set_font_dir(const char *dir_utf8) {
         unlock_gfx();
         return 0;
     }
-    while (wdir.len > 0 && (wdir.ptr[wdir.len - 1] == L'\\' || wdir.ptr[wdir.len - 1] == L'/')) {
-        wdir.ptr[--wdir.len] = L'\0';
+    for (size_t i = 0; i < wdir.len; i++) {
+        if (wdir.ptr[i] == L'/') wdir.ptr[i] = L'\\';
     }
-    size_t pat_cap = wdir.len + 4;
+    wchar_t abs_dir[1024];
+    DWORD abs_len = GetFullPathNameW(wdir.ptr, (DWORD)(sizeof(abs_dir) / sizeof(abs_dir[0])), abs_dir, nullptr);
+    const wchar_t *base_ptr = (abs_len > 0 && abs_len < 1020) ? abs_dir : wdir.ptr;
+    size_t base_len = (abs_len > 0 && abs_len < 1020) ? (size_t)abs_len : wdir.len;
+    while (base_len > 0 && (base_ptr[base_len - 1] == L'\\' || base_ptr[base_len - 1] == L'/')) {
+        base_len--;
+    }
+    size_t pat_cap = base_len + 4;
     wchar_t *pat = (wchar_t *)malloc(pat_cap * sizeof(wchar_t));
     if (pat) {
-        memcpy(pat, wdir.ptr, wdir.len * sizeof(wchar_t));
-        pat[wdir.len] = L'\\';
-        pat[wdir.len + 1] = L'*';
-        pat[wdir.len + 2] = L'\0';
+        memcpy(pat, base_ptr, base_len * sizeof(wchar_t));
+        pat[base_len] = L'\\';
+        pat[base_len + 1] = L'*';
+        pat[base_len + 2] = L'\0';
         WIN32_FIND_DATAW fd;
         memset(&fd, 0, sizeof(fd));
         HANDLE h = FindFirstFileW(pat, &fd);
@@ -1173,12 +1189,12 @@ static int d2d_set_font_dir(const char *dir_utf8) {
                     }
                     ext[4] = L'\0';
                     if (wcscmp(ext, L".ttf") == 0 || wcscmp(ext, L".otf") == 0) {
-                        size_t flen = wdir.len + 1 + nlen + 1;
+                        size_t flen = base_len + 1 + nlen + 1;
                         wchar_t *full = (wchar_t *)malloc(flen * sizeof(wchar_t));
                         if (full) {
-                            memcpy(full, wdir.ptr, wdir.len * sizeof(wchar_t));
-                            full[wdir.len] = L'\\';
-                            memcpy(full + wdir.len + 1, fd.cFileName, (nlen + 1) * sizeof(wchar_t));
+                            memcpy(full, base_ptr, base_len * sizeof(wchar_t));
+                            full[base_len] = L'\\';
+                            memcpy(full + base_len + 1, fd.cFileName, (nlen + 1) * sizeof(wchar_t));
                             push_disk_font(full);
                             free(full);
                         }
