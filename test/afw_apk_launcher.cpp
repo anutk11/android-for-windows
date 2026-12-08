@@ -773,6 +773,17 @@ static jstring JNICALL jni_arm64_call_string0(JNIEnv *env, jclass cls, jint hand
     return (rc == 0 && out != 0) ? reinterpret_cast<jstring>(static_cast<uintptr_t>(out)) : nullptr;
 }
 
+static void afw_noop_finalizer(void *) {}
+
+static jlong JNICALL jni_colorspace_rgb_native_create(
+        JNIEnv *, jclass, jfloat, jfloat, jfloat, jfloat, jfloat, jfloat, jfloat, jfloatArray) {
+    return static_cast<jlong>(1);
+}
+
+static jlong JNICALL jni_colorspace_rgb_finalizer(JNIEnv *, jclass) {
+    return static_cast<jlong>(reinterpret_cast<uintptr_t>(afw_noop_finalizer));
+}
+
 /* Convert backslashes and escape Windows drive letters ("C:/..." -> "/__afw_drv__/C/...")
  * so ART's colon-separated -Xbootclasspath / -Djava.class.path never splits a drive letter. */
 static std::string to_art_path(std::string p) {
@@ -1047,6 +1058,40 @@ int main(int argc, char **argv) {
         }
     } else {
         env->ExceptionClear();
+    }
+
+    /* Register AOSP android.graphics.ColorSpace$Rgb natives (normally in libhwui.so).
+     * Load with Class.forName(..., false, null) so ColorSpace.<clinit> does not run
+     * before RegisterNatives binds nativeCreate. */
+    {
+        jclass cls_cls = env->FindClass("java/lang/Class");
+        jmethodID for_name = cls_cls
+            ? env->GetStaticMethodID(cls_cls, "forName",
+                    "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;")
+            : nullptr;
+        if (for_name) {
+            jstring cname = env->NewStringUTF("android.graphics.ColorSpace$Rgb");
+            jclass rgb_cls = static_cast<jclass>(
+                env->CallStaticObjectMethod(cls_cls, for_name, cname, JNI_FALSE, nullptr));
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            if (rgb_cls) {
+                static const JNINativeMethod m_create = {
+                    const_cast<char *>("nativeCreate"),
+                    const_cast<char *>("(FFFFFFF[F)J"),
+                    reinterpret_cast<void *>(jni_colorspace_rgb_native_create)
+                };
+                static const JNINativeMethod m_fin = {
+                    const_cast<char *>("nativeGetNativeFinalizer"),
+                    const_cast<char *>("()J"),
+                    reinterpret_cast<void *>(jni_colorspace_rgb_finalizer)
+                };
+                if (env->RegisterNatives(rgb_cls, &m_create, 1) != 0 && env->ExceptionCheck())
+                    env->ExceptionClear();
+                if (env->RegisterNatives(rgb_cls, &m_fin, 1) != 0 && env->ExceptionCheck())
+                    env->ExceptionClear();
+            }
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
     }
 
     jclass launcher_cls = env->FindClass("com/afw/AfwLauncher");
