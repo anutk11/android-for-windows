@@ -36,7 +36,7 @@ public class Button extends TextView {
     private void initButton() {
         mClickable = true;
         mGravity = Gravity.CENTER;
-        mPaint.setColor(Color.WHITE);
+        setTextColor(Color.WHITE);
         mPaint.setTypeface(Typeface.DEFAULT_BOLD);
         setPadding(18, 12, 18, 12);
         setMinimumHeight(44);
@@ -53,7 +53,15 @@ public class Button extends TextView {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        if (mBackground == null) {
+        boolean hasOpaqueBg = false;
+        if (mBackground != null) {
+            if (mBackground instanceof android.graphics.drawable.ColorDrawable) {
+                hasOpaqueBg = ((((android.graphics.drawable.ColorDrawable) mBackground).getColor() >>> 24) > 0);
+            } else {
+                hasOpaqueBg = true;
+            }
+        }
+        if (!hasOpaqueBg) {
             mBgPaint.setStyle(Paint.Style.FILL);
             mBgPaint.setColor(mPressed ? mPressedColor : mBtnColor);
             canvas.drawRoundRect(0, 0, getWidth(), getHeight(), 10f, 10f, mBgPaint);

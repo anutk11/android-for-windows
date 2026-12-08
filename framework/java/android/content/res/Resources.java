@@ -524,8 +524,115 @@ public class Resources {
             case 0x0106006b: return 0xFF1B1B1F; // system_on_background_light
             case 0x01060095: return 0xFF1B1B1F; // system_background_dark
             case 0x01060096: return 0xFFE3E2E6; // system_on_background_dark
-            default: return Integer.MIN_VALUE;
+            default: {
+                Integer dyn = getAndroid14SystemColors().get(id);
+                return dyn != null ? dyn : Integer.MIN_VALUE;
+            }
         }
+    }
+
+    private static volatile Map<Integer, Integer> sAndroid14SystemColors;
+
+    private static Map<Integer, Integer> getAndroid14SystemColors() {
+        Map<Integer, Integer> m = sAndroid14SystemColors;
+        if (m != null) return m;
+        Map<Integer, Integer> map = new HashMap<>();
+        try {
+            Map<String, Integer> byName = new HashMap<>();
+            // Material 3 Light (Google Blue)
+            byName.put("system_primary_light", 0xFF1A56C4);
+            byName.put("system_on_primary_light", 0xFFFFFFFF);
+            byName.put("system_primary_container_light", 0xFFD8E2FF);
+            byName.put("system_on_primary_container_light", 0xFF001A43);
+            byName.put("system_secondary_light", 0xFF575E71);
+            byName.put("system_on_secondary_light", 0xFFFFFFFF);
+            byName.put("system_secondary_container_light", 0xFFDBE2F9);
+            byName.put("system_on_secondary_container_light", 0xFF141B2C);
+            byName.put("system_tertiary_light", 0xFF725474);
+            byName.put("system_on_tertiary_light", 0xFFFFFFFF);
+            byName.put("system_tertiary_container_light", 0xFFFBD7FC);
+            byName.put("system_on_tertiary_container_light", 0xFF2A122D);
+            byName.put("system_error_light", 0xFFBA1A1A);
+            byName.put("system_on_error_light", 0xFFFFFFFF);
+            byName.put("system_error_container_light", 0xFFFFDAD6);
+            byName.put("system_on_error_container_light", 0xFF410002);
+            byName.put("system_background_light", 0xFFFAF9FF);
+            byName.put("system_on_background_light", 0xFF1B1B1F);
+            byName.put("system_surface_light", 0xFFFAF9FF);
+            byName.put("system_on_surface_light", 0xFF1B1B1F);
+            byName.put("system_surface_variant_light", 0xFFE1E2EC);
+            byName.put("system_on_surface_variant_light", 0xFF44474F);
+            byName.put("system_surface_bright_light", 0xFFFAF9FF);
+            byName.put("system_surface_dim_light", 0xFFDAD9E0);
+            byName.put("system_surface_container_lowest_light", 0xFFFFFFFF);
+            byName.put("system_surface_container_low_light", 0xFFF4F3FA);
+            byName.put("system_surface_container_light", 0xFFEEEDF4);
+            byName.put("system_surface_container_high_light", 0xFFE8E7EF);
+            byName.put("system_surface_container_highest_light", 0xFFE2E2E9);
+            byName.put("system_outline_light", 0xFF74777F);
+            byName.put("system_outline_variant_light", 0xFFC4C6D0);
+            byName.put("system_surface_inverse_light", 0xFF2F3036);
+            byName.put("system_on_surface_inverse_light", 0xFFF1F0F7);
+            byName.put("system_primary_inverse_light", 0xFFADC6FF);
+            // Fixed roles
+            byName.put("system_primary_fixed", 0xFFD8E2FF);
+            byName.put("system_primary_fixed_dim", 0xFFADC6FF);
+            byName.put("system_on_primary_fixed", 0xFF001A43);
+            byName.put("system_on_primary_fixed_variant", 0xFF00419E);
+            byName.put("system_secondary_fixed", 0xFFDBE2F9);
+            byName.put("system_secondary_fixed_dim", 0xFFBFC6DC);
+            byName.put("system_on_secondary_fixed", 0xFF141B2C);
+            byName.put("system_on_secondary_fixed_variant", 0xFF3F4759);
+            byName.put("system_tertiary_fixed", 0xFFFBD7FC);
+            byName.put("system_tertiary_fixed_dim", 0xFFDFBBDF);
+            byName.put("system_on_tertiary_fixed", 0xFF2A122D);
+            byName.put("system_on_tertiary_fixed_variant", 0xFF593D5B);
+            // Material 3 Dark (Google Blue)
+            byName.put("system_primary_dark", 0xFFADC6FF);
+            byName.put("system_on_primary_dark", 0xFF002D72);
+            byName.put("system_primary_container_dark", 0xFF00419E);
+            byName.put("system_on_primary_container_dark", 0xFFD8E2FF);
+            byName.put("system_secondary_dark", 0xFFBFC6DC);
+            byName.put("system_on_secondary_dark", 0xFF293041);
+            byName.put("system_secondary_container_dark", 0xFF3F4759);
+            byName.put("system_on_secondary_container_dark", 0xFFDBE2F9);
+            byName.put("system_tertiary_dark", 0xFFDFBBDF);
+            byName.put("system_on_tertiary_dark", 0xFF412743);
+            byName.put("system_tertiary_container_dark", 0xFF593D5B);
+            byName.put("system_on_tertiary_container_dark", 0xFFFBD7FC);
+            byName.put("system_error_dark", 0xFFFFB4AB);
+            byName.put("system_on_error_dark", 0xFF690005);
+            byName.put("system_error_container_dark", 0xFF93000A);
+            byName.put("system_on_error_container_dark", 0xFFFFDAD6);
+            byName.put("system_background_dark", 0xFF121318);
+            byName.put("system_on_background_dark", 0xFFE2E2E9);
+            byName.put("system_surface_dark", 0xFF121318);
+            byName.put("system_on_surface_dark", 0xFFE2E2E9);
+            byName.put("system_surface_variant_dark", 0xFF44474F);
+            byName.put("system_on_surface_variant_dark", 0xFFC4C6D0);
+            byName.put("system_surface_bright_dark", 0xFF38393F);
+            byName.put("system_surface_dim_dark", 0xFF121318);
+            byName.put("system_surface_container_lowest_dark", 0xFF0D0E13);
+            byName.put("system_surface_container_low_dark", 0xFF1A1B20);
+            byName.put("system_surface_container_dark", 0xFF1E1F25);
+            byName.put("system_surface_container_high_dark", 0xFF282A2F);
+            byName.put("system_surface_container_highest_dark", 0xFF33353A);
+            byName.put("system_outline_dark", 0xFF8E9099);
+            byName.put("system_outline_variant_dark", 0xFF44474F);
+            byName.put("system_surface_inverse_dark", 0xFFE2E2E9);
+            byName.put("system_on_surface_inverse_dark", 0xFF2F3036);
+            byName.put("system_primary_inverse_dark", 0xFF1A56C4);
+
+            Class<?> rColor = Class.forName("android.R$color");
+            for (java.lang.reflect.Field f : rColor.getFields()) {
+                Integer col = byName.get(f.getName());
+                if (col != null) {
+                    map.put(f.getInt(null), col);
+                }
+            }
+        } catch (Throwable ignored) {}
+        sAndroid14SystemColors = map;
+        return map;
     }
 
     public int getColor(int id) {
