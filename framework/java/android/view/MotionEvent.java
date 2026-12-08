@@ -1,6 +1,6 @@
 package android.view;
 
-public final class MotionEvent {
+public final class MotionEvent extends InputEvent {
     public static final int ACTION_MASK = 0xFF;
     public static final int ACTION_DOWN   = 0;
     public static final int ACTION_UP     = 1;
@@ -85,26 +85,30 @@ public final class MotionEvent {
     private int mAction;
     private float mX;
     private float mY;
+    private float mRawX;
+    private float mRawY;
     private final int mMetaState;
-    private int mSource = 0x1002; // InputDevice.SOURCE_TOUCHSCREEN
+    private int mSource = InputDevice.SOURCE_TOUCHSCREEN;
 
-    private MotionEvent(long downTime, long eventTime, int action, float x, float y, int metaState) {
+    private MotionEvent(long downTime, long eventTime, int action, float x, float y, float rawX, float rawY, int metaState) {
         mDownTime = downTime; mEventTime = eventTime; mAction = action;
-        mX = x; mY = y; mMetaState = metaState;
+        mX = x; mY = y; mRawX = rawX; mRawY = rawY; mMetaState = metaState;
     }
 
     public static MotionEvent obtain(long downTime, long eventTime, int action, float x, float y, int metaState) {
-        return new MotionEvent(downTime, eventTime, action, x, y, metaState);
+        return new MotionEvent(downTime, eventTime, action, x, y, x, y, metaState);
     }
 
     public static MotionEvent obtain(long downTime, long eventTime, int action, float x, float y,
                                      float pressure, float size, int metaState, float xPrecision, float yPrecision,
                                      int deviceId, int edgeFlags) {
-        return new MotionEvent(downTime, eventTime, action, x, y, metaState);
+        return new MotionEvent(downTime, eventTime, action, x, y, x, y, metaState);
     }
 
     public static MotionEvent obtain(MotionEvent o) {
-        return new MotionEvent(o.mDownTime, o.mEventTime, o.mAction, o.mX, o.mY, o.mMetaState);
+        MotionEvent m = new MotionEvent(o.mDownTime, o.mEventTime, o.mAction, o.mX, o.mY, o.mRawX, o.mRawY, o.mMetaState);
+        m.mSource = o.mSource;
+        return m;
     }
 
     public static MotionEvent obtainNoHistory(MotionEvent o) { return obtain(o); }
@@ -121,17 +125,17 @@ public final class MotionEvent {
     public int getActionButton() { return 0; }
     public boolean isButtonPressed(int button) { return false; }
     public int getFlags() { return 0; }
-    public int getDeviceId() { return 0; }
+    @Override public int getDeviceId() { return 0; }
     public int getClassification() { return CLASSIFICATION_NONE; }
-    public boolean isFromSource(int source) { return (mSource & source) == source; }
+    @Override public boolean isFromSource(int source) { return (mSource & source) == source; }
     public float getX() { return mX; }
     public float getY() { return mY; }
     public float getX(int pointerIndex) { return mX; }
     public float getY(int pointerIndex) { return mY; }
-    public float getRawX() { return mX; }
-    public float getRawY() { return mY; }
-    public float getRawX(int pointerIndex) { return mX; }
-    public float getRawY(int pointerIndex) { return mY; }
+    public float getRawX() { return mRawX; }
+    public float getRawY() { return mRawY; }
+    public float getRawX(int pointerIndex) { return mRawX; }
+    public float getRawY(int pointerIndex) { return mRawY; }
     public float getPressure() { return 1.0f; }
     public float getPressure(int pointerIndex) { return 1.0f; }
     public float getSize() { return 1.0f; }
@@ -177,14 +181,15 @@ public final class MotionEvent {
         return 0f;
     }
     public float getAxisValue(int axis, int pointerIndex) { return getAxisValue(axis); }
-    public int getSource() { return mSource; }
+    @Override public int getSource() { return mSource; }
     public void setSource(int source) { mSource = source; }
     public int getEdgeFlags() { return 0; }
     public long getDownTime() { return mDownTime; }
-    public long getEventTime() { return mEventTime; }
+    @Override public long getEventTime() { return mEventTime; }
     public int getMetaState() { return mMetaState; }
     public void offsetLocation(float dx, float dy) { mX += dx; mY += dy; }
     public void setLocation(float x, float y) { mX = x; mY = y; }
     public void transform(android.graphics.Matrix matrix) {}
     public void recycle() {}
+    @Override public void writeToParcel(android.os.Parcel out, int flags) {}
 }

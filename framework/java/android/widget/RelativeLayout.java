@@ -59,6 +59,19 @@ public class RelativeLayout extends ViewGroup {
                 if (attrs.getAttributeBooleanValue(null, "layout_centerVertical", false)) {
                     mRules[CENTER_VERTICAL] = TRUE;
                 }
+                int id;
+                if ((id = attrs.getAttributeResourceValue(null, "layout_below", 0)) != 0) mRules[BELOW] = id;
+                if ((id = attrs.getAttributeResourceValue(null, "layout_above", 0)) != 0) mRules[ABOVE] = id;
+                if ((id = attrs.getAttributeResourceValue(null, "layout_toRightOf", 0)) != 0) mRules[RIGHT_OF] = id;
+                if ((id = attrs.getAttributeResourceValue(null, "layout_toEndOf", 0)) != 0) mRules[END_OF] = id;
+                if ((id = attrs.getAttributeResourceValue(null, "layout_toLeftOf", 0)) != 0) mRules[LEFT_OF] = id;
+                if ((id = attrs.getAttributeResourceValue(null, "layout_toStartOf", 0)) != 0) mRules[START_OF] = id;
+                if ((id = attrs.getAttributeResourceValue(null, "layout_alignLeft", 0)) != 0) mRules[ALIGN_LEFT] = id;
+                if ((id = attrs.getAttributeResourceValue(null, "layout_alignStart", 0)) != 0) mRules[ALIGN_START] = id;
+                if ((id = attrs.getAttributeResourceValue(null, "layout_alignTop", 0)) != 0) mRules[ALIGN_TOP] = id;
+                if ((id = attrs.getAttributeResourceValue(null, "layout_alignRight", 0)) != 0) mRules[ALIGN_RIGHT] = id;
+                if ((id = attrs.getAttributeResourceValue(null, "layout_alignEnd", 0)) != 0) mRules[ALIGN_END] = id;
+                if ((id = attrs.getAttributeResourceValue(null, "layout_alignBottom", 0)) != 0) mRules[ALIGN_BOTTOM] = id;
             }
         }
         public LayoutParams(int w, int h) { super(w, h); }
@@ -123,23 +136,109 @@ public class RelativeLayout extends ViewGroup {
             resolveSize(Math.max(mMinHeight, maxH + mPadTop + mPadBottom), heightSpec));
     }
 
+    private View findSiblingById(int id) {
+        if (id == 0 || id == View.NO_ID) return null;
+        for (int i = 0; i < mChildren.size(); i++) {
+            View v = mChildren.get(i);
+            if (v.getId() == id) return v;
+        }
+        return null;
+    }
+
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         int pw = r - l, ph = b - t;
-        for (int i = 0; i < getChildCount(); i++) {
-            View c = getChildAt(i);
-            if (c.getVisibility() == GONE) continue;
-            int cw = c.getMeasuredWidth(), ch = c.getMeasuredHeight();
-            int cl = getPaddingLeft(), ct = getPaddingTop();
-            if (c.getLayoutParams() instanceof LayoutParams) {
-                int[] rules = ((LayoutParams) c.getLayoutParams()).getRules();
-                if (rules[CENTER_IN_PARENT] != 0) { cl = (pw - cw) / 2; ct = (ph - ch) / 2; }
-                if (rules[CENTER_HORIZONTAL] != 0) cl = (pw - cw) / 2;
-                if (rules[CENTER_VERTICAL] != 0) ct = (ph - ch) / 2;
-                if (rules[ALIGN_PARENT_RIGHT] != 0 || rules[ALIGN_PARENT_END] != 0) cl = pw - getPaddingRight() - cw;
-                if (rules[ALIGN_PARENT_BOTTOM] != 0) ct = ph - getPaddingBottom() - ch;
+        int n = getChildCount();
+        int[] cls = new int[n], cts = new int[n], crs = new int[n], cbs = new int[n];
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < n; i++) {
+                View c = getChildAt(i);
+                if (c.getVisibility() == GONE) continue;
+                int cw = c.getMeasuredWidth(), ch = c.getMeasuredHeight();
+                int lm = 0, tm = 0, rm = 0, bm = 0;
+                ViewGroup.LayoutParams vlp = c.getLayoutParams();
+                if (vlp instanceof MarginLayoutParams) {
+                    MarginLayoutParams mlp = (MarginLayoutParams) vlp;
+                    lm = mlp.leftMargin; tm = mlp.topMargin; rm = mlp.rightMargin; bm = mlp.bottomMargin;
+                }
+                int cl = getPaddingLeft() + lm;
+                int ct = getPaddingTop() + tm;
+                boolean hasRight = false, hasBottom = false;
+                int cr = cl + cw, cb = ct + ch;
+                if (vlp instanceof LayoutParams) {
+                    int[] rules = ((LayoutParams) vlp).getRules();
+                    if (rules[ALIGN_PARENT_LEFT] != 0 || rules[ALIGN_PARENT_START] != 0) {
+                        cl = getPaddingLeft() + lm;
+                    }
+                    if (rules[ALIGN_PARENT_TOP] != 0) {
+                        ct = getPaddingTop() + tm;
+                    }
+                    if (rules[ALIGN_PARENT_RIGHT] != 0 || rules[ALIGN_PARENT_END] != 0) {
+                        cr = pw - getPaddingRight() - rm;
+                        hasRight = true;
+                        if (rules[ALIGN_PARENT_LEFT] == 0 && rules[ALIGN_PARENT_START] == 0) cl = cr - cw;
+                    }
+                    if (rules[ALIGN_PARENT_BOTTOM] != 0) {
+                        cb = ph - getPaddingBottom() - bm;
+                        hasBottom = true;
+                        if (rules[ALIGN_PARENT_TOP] == 0) ct = cb - ch;
+                    }
+                    View anchor;
+                    int rightOfId = rules[RIGHT_OF] != 0 ? rules[RIGHT_OF] : rules[END_OF];
+                    if (rightOfId != 0 && (anchor = findSiblingById(rightOfId)) != null) {
+                        cl = anchor.getRight() + lm;
+                    }
+                    int leftOfId = rules[LEFT_OF] != 0 ? rules[LEFT_OF] : rules[START_OF];
+                    if (leftOfId != 0 && (anchor = findSiblingById(leftOfId)) != null) {
+                        cr = anchor.getLeft() - rm;
+                        hasRight = true;
+                        if (rightOfId == 0 && rules[ALIGN_PARENT_LEFT] == 0 && rules[ALIGN_PARENT_START] == 0) cl = cr - cw;
+                    }
+                    if (rules[BELOW] != 0 && (anchor = findSiblingById(rules[BELOW])) != null) {
+                        ct = anchor.getBottom() + tm;
+                    }
+                    if (rules[ABOVE] != 0 && (anchor = findSiblingById(rules[ABOVE])) != null) {
+                        cb = anchor.getTop() - bm;
+                        hasBottom = true;
+                        if (rules[BELOW] == 0 && rules[ALIGN_PARENT_TOP] == 0) ct = cb - ch;
+                    }
+                    int alignLeftId = rules[ALIGN_LEFT] != 0 ? rules[ALIGN_LEFT] : rules[ALIGN_START];
+                    if (alignLeftId != 0 && (anchor = findSiblingById(alignLeftId)) != null) {
+                        cl = anchor.getLeft() + lm;
+                    }
+                    int alignRightId = rules[ALIGN_RIGHT] != 0 ? rules[ALIGN_RIGHT] : rules[ALIGN_END];
+                    if (alignRightId != 0 && (anchor = findSiblingById(alignRightId)) != null) {
+                        cr = anchor.getRight() - rm;
+                        hasRight = true;
+                        if (alignLeftId == 0) cl = cr - cw;
+                    }
+                    if (rules[ALIGN_TOP] != 0 && (anchor = findSiblingById(rules[ALIGN_TOP])) != null) {
+                        ct = anchor.getTop() + tm;
+                    }
+                    if (rules[ALIGN_BOTTOM] != 0 && (anchor = findSiblingById(rules[ALIGN_BOTTOM])) != null) {
+                        cb = anchor.getBottom() - bm;
+                        hasBottom = true;
+                        if (rules[ALIGN_TOP] == 0) ct = cb - ch;
+                    }
+                    if (rules[CENTER_IN_PARENT] != 0) {
+                        cl = (pw - cw) / 2;
+                        ct = (ph - ch) / 2;
+                        hasRight = false; hasBottom = false;
+                    }
+                    if (rules[CENTER_HORIZONTAL] != 0) {
+                        cl = (pw - cw) / 2;
+                        hasRight = false;
+                    }
+                    if (rules[CENTER_VERTICAL] != 0) {
+                        ct = (ph - ch) / 2;
+                        hasBottom = false;
+                    }
+                }
+                if (!hasRight) cr = cl + cw;
+                if (!hasBottom) cb = ct + ch;
+                cls[i] = cl; cts[i] = ct; crs[i] = cr; cbs[i] = cb;
+                c.layout(cl, ct, cr, cb);
             }
-            c.layout(cl, ct, cl + cw, ct + ch);
         }
     }
 }

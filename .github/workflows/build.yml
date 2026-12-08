@@ -879,6 +879,15 @@ jobs:
           python -I tools\probe_real_apks.py
           if exist out\real_apks rmdir /s /q out\real_apks
           exit /b 0
+      - name: "Upload Probe Rendered PNG Screenshots (no APKs)"
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-screenshots
+          path: out/probe_shots/*.png
+          retention-days: 1
+          if-no-files-found: ignore
       - name: "G2-1 Probe (Items 2-5): Windows stack / NT_TIB / VEH / ExitThread probe (informational)"
         continue-on-error: true
         timeout-minutes: 2

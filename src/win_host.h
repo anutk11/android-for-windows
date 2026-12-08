@@ -34,6 +34,7 @@ void afw_host_set_headless(int on);
 void afw_host_set_size(int width, int height);
 void afw_host_set_screenshot(const char *bmp_path);
 void afw_host_add_inject_click(int x, int y);
+void afw_host_add_inject_swipe(int x1, int y1, int x2, int y2);
 void afw_host_set_auto_exit_ms(int ms);
 
 /* SYSV-ABI host bridge functions exposed to Android native code via bionic_shim.c. */

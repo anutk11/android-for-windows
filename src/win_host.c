@@ -57,9 +57,12 @@ static int   g_cfg_h = 760;
 static char  g_screenshot_path[512];
 static int   g_inject_x[MAX_INJECT_CLICKS];
 static int   g_inject_y[MAX_INJECT_CLICKS];
+static int   g_inject_x2[MAX_INJECT_CLICKS];
+static int   g_inject_y2[MAX_INJECT_CLICKS];
+static int   g_inject_is_swipe[MAX_INJECT_CLICKS];
 static int   g_ninject = 0;
 static int   g_inject_idx = 0;
-static int   g_inject_stage = 0; /* 0=idle, 1=sent down waiting to send up */
+static int   g_inject_stage = 0; /* 0=idle, 1..N=down/moves, last=up */
 static int   g_auto_exit_ms = 0;
 static int   g_auto_exit_sent = 0;
 
@@ -113,6 +116,19 @@ void afw_host_add_inject_click(int x, int y) {
     if (g_ninject < MAX_INJECT_CLICKS) {
         g_inject_x[g_ninject] = x;
         g_inject_y[g_ninject] = y;
+        g_inject_x2[g_ninject] = x;
+        g_inject_y2[g_ninject] = y;
+        g_inject_is_swipe[g_ninject] = 0;
+        g_ninject++;
+    }
+}
+void afw_host_add_inject_swipe(int x1, int y1, int x2, int y2) {
+    if (g_ninject < MAX_INJECT_CLICKS) {
+        g_inject_x[g_ninject] = x1;
+        g_inject_y[g_ninject] = y1;
+        g_inject_x2[g_ninject] = x2;
+        g_inject_y2[g_ninject] = y2;
+        g_inject_is_swipe[g_ninject] = 1;
         g_ninject++;
     }
 }
@@ -228,6 +244,18 @@ static void blit_to_hdc(HDC hdc, HWND hwnd) {
                   0, 0, g_fb_w, g_fb_h, g_fb, &bi, DIB_RGB_COLORS, SRCCOPY);
 }
 
+static void client_to_fb(HWND hwnd, int *x, int *y) {
+    RECT rc;
+    if (!hwnd || !x || !y || g_fb_w <= 0 || g_fb_h <= 0) return;
+    if (!GetClientRect(hwnd, &rc)) return;
+    int cw = rc.right - rc.left;
+    int ch = rc.bottom - rc.top;
+    if (cw > 0 && ch > 0 && (cw != g_fb_w || ch != g_fb_h)) {
+        *x = (*x * g_fb_w) / cw;
+        *y = (*y * g_fb_h) / ch;
+    }
+}
+
 static LRESULT CALLBACK afw_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_PAINT: {
@@ -244,7 +272,9 @@ static LRESULT CALLBACK afw_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (IS_POINTER_PRIMARY_WPARAM(wp)) {
             POINT pt = { (int)(short)LOWORD(lp), (int)(short)HIWORD(lp) };
             ScreenToClient(hwnd, &pt);
-            ev_push(AFW_EV_TOUCH_DOWN, pt.x, pt.y, (int32_t)(LOWORD(wp)));
+            int fx = pt.x, fy = pt.y;
+            client_to_fb(hwnd, &fx, &fy);
+            ev_push(AFW_EV_TOUCH_DOWN, fx, fy, (int32_t)(LOWORD(wp)));
         }
         return 0;
     }
@@ -252,7 +282,9 @@ static LRESULT CALLBACK afw_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (IS_POINTER_PRIMARY_WPARAM(wp) && IS_POINTER_INCONTACT_WPARAM(wp)) {
             POINT pt = { (int)(short)LOWORD(lp), (int)(short)HIWORD(lp) };
             ScreenToClient(hwnd, &pt);
-            ev_push(AFW_EV_TOUCH_MOVE, pt.x, pt.y, (int32_t)(LOWORD(wp)));
+            int fx = pt.x, fy = pt.y;
+            client_to_fb(hwnd, &fx, &fy);
+            ev_push(AFW_EV_TOUCH_MOVE, fx, fy, (int32_t)(LOWORD(wp)));
         }
         return 0;
     }
@@ -260,7 +292,9 @@ static LRESULT CALLBACK afw_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (IS_POINTER_PRIMARY_WPARAM(wp)) {
             POINT pt = { (int)(short)LOWORD(lp), (int)(short)HIWORD(lp) };
             ScreenToClient(hwnd, &pt);
-            ev_push(AFW_EV_TOUCH_UP, pt.x, pt.y, (int32_t)(LOWORD(wp)));
+            int fx = pt.x, fy = pt.y;
+            client_to_fb(hwnd, &fx, &fy);
+            ev_push(AFW_EV_TOUCH_UP, fx, fy, (int32_t)(LOWORD(wp)));
         }
         return 0;
     }
@@ -276,6 +310,7 @@ static LRESULT CALLBACK afw_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN: {
         int x = (int)(short)LOWORD(lp);
         int y = (int)(short)HIWORD(lp);
+        client_to_fb(hwnd, &x, &y);
         g_mouse_down = 1;
         SetCapture(hwnd);
         ev_push(AFW_EV_TOUCH_DOWN, x, y, 0);
@@ -285,6 +320,7 @@ static LRESULT CALLBACK afw_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_mouse_down) {
             int x = (int)(short)LOWORD(lp);
             int y = (int)(short)HIWORD(lp);
+            client_to_fb(hwnd, &x, &y);
             ev_push(AFW_EV_TOUCH_MOVE, x, y, 0);
         }
         return 0;
@@ -292,6 +328,7 @@ static LRESULT CALLBACK afw_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_mouse_down) {
             int x = (int)(short)LOWORD(lp);
             int y = (int)(short)HIWORD(lp);
+            client_to_fb(hwnd, &x, &y);
             g_mouse_down = 0;
             ReleaseCapture();
             ev_push(AFW_EV_TOUCH_UP, x, y, 0);
@@ -466,17 +503,41 @@ SYSV int32_t afw_host_poll_event(afw_host_event *ev_out) {
 #if defined(_WIN32)
     pump_win32_messages();
 #endif
-    /* Scripted click injection (click 0 after frame 2, subsequent clicks spaced 25 frames apart) */
-    if (g_inject_idx < g_ninject && g_ev_head == g_ev_tail &&
-        g_frames >= (2 + g_inject_idx * 25)) {
-        int x = g_inject_x[g_inject_idx], y = g_inject_y[g_inject_idx];
-        if (g_inject_stage == 0) {
-            ev_push(AFW_EV_TOUCH_DOWN, x, y, 0);
-            g_inject_stage = 1;
-        } else {
-            ev_push(AFW_EV_TOUCH_UP, x, y, 0);
-            g_inject_stage = 0;
-            g_inject_idx++;
+    /* Scripted click & swipe injection (item 0 after frame 2, subsequent items spaced 25 frames apart) */
+    {
+        static int s_inject_last_frame = -1;
+        if (g_frames <= 1) s_inject_last_frame = -1;
+        if (g_inject_idx < g_ninject && g_ev_head == g_ev_tail &&
+            g_frames != s_inject_last_frame &&
+            (g_inject_stage > 0 || g_frames >= (2 + g_inject_idx * 25))) {
+            int x1 = g_inject_x[g_inject_idx], y1 = g_inject_y[g_inject_idx];
+            int x2 = g_inject_x2[g_inject_idx], y2 = g_inject_y2[g_inject_idx];
+            s_inject_last_frame = g_frames;
+            if (!g_inject_is_swipe[g_inject_idx]) {
+                if (g_inject_stage == 0) {
+                    ev_push(AFW_EV_TOUCH_DOWN, x1, y1, 0);
+                    g_inject_stage = 1;
+                } else {
+                    ev_push(AFW_EV_TOUCH_UP, x1, y1, 0);
+                    g_inject_stage = 0;
+                    g_inject_idx++;
+                }
+            } else {
+                const int steps = 5;
+                if (g_inject_stage == 0) {
+                    ev_push(AFW_EV_TOUCH_DOWN, x1, y1, 0);
+                    g_inject_stage = 1;
+                } else if (g_inject_stage <= steps) {
+                    int mx = x1 + ((x2 - x1) * g_inject_stage) / steps;
+                    int my = y1 + ((y2 - y1) * g_inject_stage) / steps;
+                    ev_push(AFW_EV_TOUCH_MOVE, mx, my, 0);
+                    g_inject_stage++;
+                } else {
+                    ev_push(AFW_EV_TOUCH_UP, x2, y2, 0);
+                    g_inject_stage = 0;
+                    g_inject_idx++;
+                }
+            }
         }
     }
     /* Optional auto-exit timer for CI / automated tests */

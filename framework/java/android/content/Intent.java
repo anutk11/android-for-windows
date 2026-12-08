@@ -77,8 +77,18 @@ public class Intent implements Parcelable, Cloneable {
     public Intent setAction(String action) { mAction = action; return this; }
     public Uri getData() { return mData; }
     public String getDataString() { return mData != null ? mData.toString() : null; }
+    public String getScheme() { return mData != null ? mData.getScheme() : null; }
     public Intent setData(Uri data) { mData = data; mType = null; return this; }
     public String getType() { return mType; }
+    public String resolveType(Context context) {
+        return resolveType(context != null ? context.getContentResolver() : null);
+    }
+    public String resolveType(ContentResolver resolver) {
+        return mType;
+    }
+    public String resolveTypeIfNeeded(ContentResolver resolver) {
+        return mType;
+    }
     public Intent setType(String type) { mData = null; mType = type; return this; }
     public Intent setDataAndType(Uri data, String type) { mData = data; mType = type; return this; }
     public Intent setPackage(String packageName) { mPackage = packageName; return this; }

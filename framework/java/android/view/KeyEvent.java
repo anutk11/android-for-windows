@@ -1,6 +1,6 @@
 package android.view;
 
-public class KeyEvent {
+public class KeyEvent extends InputEvent {
     public static final int ACTION_DOWN = 0;
     public static final int ACTION_UP = 1;
     public static final int ACTION_MULTIPLE = 2;
@@ -46,17 +46,23 @@ public class KeyEvent {
     private int mRepeatCount;
     private int mMetaState;
     private int mFlags;
+    private long mDownTime;
+    private long mEventTime;
+    private int mSource = InputDevice.SOURCE_KEYBOARD;
 
     public KeyEvent(int action, int keyCode) {
         mAction = action;
         mKeyCode = keyCode;
+        mDownTime = mEventTime = android.os.SystemClock.uptimeMillis();
     }
 
     public KeyEvent(long downTime, long eventTime, int action, int code, int repeat) {
+        mDownTime = downTime; mEventTime = eventTime;
         mAction = action; mKeyCode = code; mRepeatCount = repeat;
     }
 
     public KeyEvent(long downTime, long eventTime, int action, int code, int repeat, int metaState) {
+        mDownTime = downTime; mEventTime = eventTime;
         mAction = action; mKeyCode = code; mRepeatCount = repeat; mMetaState = metaState;
     }
 
@@ -66,7 +72,11 @@ public class KeyEvent {
     public int getMetaState() { return mMetaState; }
     public int getModifiers() { return mMetaState; }
     public int getFlags() { return mFlags; }
-    public int getDeviceId() { return -1; }
+    @Override public int getDeviceId() { return 0; }
+    @Override public int getSource() { return mSource; }
+    public void setSource(int source) { mSource = source; }
+    public long getDownTime() { return mDownTime; }
+    @Override public long getEventTime() { return mEventTime; }
     public boolean isSystem() { return false; }
     public boolean isCanceled() { return (mFlags & FLAG_CANCELED) != 0; }
     public boolean isTracking() { return (mFlags & FLAG_TRACKING) != 0; }
@@ -86,4 +96,5 @@ public class KeyEvent {
         if (mAction == ACTION_MULTIPLE) return receiver.onKeyMultiple(mKeyCode, mRepeatCount, this);
         return false;
     }
+    @Override public void writeToParcel(android.os.Parcel out, int flags) {}
 }

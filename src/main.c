@@ -929,6 +929,12 @@ int main(int argc, char **argv) {
                     afw_host_add_inject_click(cx, cy);
                 else { fprintf(stderr, "error: --inject-click expects X,Y\n"); return 2; }
             }
+            else if (strncmp(argv[a], "--inject-swipe=", 15) == 0) {
+                int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+                if (sscanf(argv[a] + 15, "%d,%d,%d,%d", &x1, &y1, &x2, &y2) == 4)
+                    afw_host_add_inject_swipe(x1, y1, x2, y2);
+                else { fprintf(stderr, "error: --inject-swipe expects X1,Y1,X2,Y2\n"); return 2; }
+            }
             else if (strncmp(argv[a], "--auto-exit=", 12) == 0) afw_host_set_auto_exit_ms(atoi(argv[a] + 12));
             else if (strncmp(argv[a], "--runtime-dir=", 14) == 0) runtime_dir = argv[a] + 14;
             else if (strcmp(argv[a], "--apk") == 0 && a + 1 < argc) apk_path = argv[++a];
