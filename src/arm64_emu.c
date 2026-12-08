@@ -1211,10 +1211,13 @@ fortify_failure:
     return -1;
 }
 
-SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
+static int32_t arm64_exec_impl(uint64_t fn_addr,
                             const uint64_t xargs[8], const double dargs[8],
                             afw_arm64_jni_cb jni_cb, void *jni_ud,
-                            uint64_t *x0_out, double *d0_out) {
+                            uint64_t *x0_out, double *d0_out,
+                            const afw_arm64_call_args *raw_args,
+                            afw_arm64_jni_raw_cb raw_cb,
+                            afw_arm64_call_result *raw_result) {
     arm64_cpu cpu;
     uint8_t *stack = NULL;
     uint64_t jni_vtable[256];
@@ -1228,7 +1231,9 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
     size_t exclusive_bytes = 0;
     int32_t  ret_code = -11;
 
-    if (!fn_addr) return -1;
+    size_t spill = raw_args ? raw_args->stack_bytes : 0;
+    if (!fn_addr || spill > 65536u || (spill & 7u) ||
+        (spill && !raw_args->stack)) return -1;
     stack = (uint8_t *)calloc(1, ARM64_STACK_SIZE);
     if (!stack) return -2;
 
@@ -1238,14 +1243,19 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
     memset(fake_tls, 0, sizeof fake_tls);
     memcpy(fake_tls + 0x28, &canary, 8);
     cpu.tpidr = (uint64_t)(uintptr_t)fake_tls;
-    cpu.sp = ((uint64_t)(uintptr_t)(stack + ARM64_STACK_SIZE - 64)) & ~15ULL;
+    cpu.sp = ((uint64_t)(uintptr_t)(stack + ARM64_STACK_SIZE - 64 - spill)) & ~15ULL;
+    if (spill) memcpy((void *)(uintptr_t)cpu.sp, raw_args->stack, spill);
     cpu.x[30] = ARM64_RET_SENTINEL;
     cpu.pc = fn_addr;
 
     if (xargs) for (int i = 0; i < 8; i++) cpu.x[i] = xargs[i];
     if (dargs) for (int i = 0; i < 8; i++) cpu.v[i].d[0] = dargs[i];
+    if (raw_args) {
+        memcpy(cpu.x, raw_args->x, sizeof raw_args->x);
+        memcpy(cpu.v, raw_args->v, sizeof raw_args->v);
+    }
 
-    if (jni_cb) {
+    if (jni_cb || raw_cb) {
         for (int i = 0; i < 256; i++)
             jni_vtable[i] = ARM64_JNI_BASE + (uint64_t)i * 4ULL;
         jni_env_ptr = (uint64_t)(uintptr_t)jni_vtable;
@@ -1259,6 +1269,10 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
         if (cpu.pc == ARM64_RET_SENTINEL) {
             if (x0_out) *x0_out = cpu.x[0];
             if (d0_out) *d0_out = cpu.v[0].d[0];
+            if (raw_result) {
+                memcpy(raw_result->x, cpu.x, sizeof raw_result->x);
+                memcpy(raw_result->v, cpu.v, sizeof raw_result->v);
+            }
             ret_code = 0;
             goto done;
         }
@@ -1274,13 +1288,34 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
         }
         if (cpu.pc >= ARM64_JNI_BASE && cpu.pc < ARM64_JNI_END) {
             uint64_t slot = (cpu.pc - ARM64_JNI_BASE) / 4ULL;
-            if (!jni_cb || (cpu.pc & 3u) != 0 || slot >= 256) {
+            if ((!jni_cb && !raw_cb) || (cpu.pc & 3u) != 0 || slot >= 256) {
                 ret_code = -12; /* invalid JNI dispatch */
                 goto done;
             }
-            double da[8];
-            for (int k = 0; k < 8; k++) da[k] = cpu.v[k].d[0];
-            cpu.x[0] = jni_cb((int32_t)slot, cpu.x, da, jni_ud);
+            if (raw_cb) {
+                afw_arm64_call_args frame;
+                afw_arm64_call_result result = {0};
+                uint64_t lo = (uint64_t)(uintptr_t)stack;
+                uint64_t hi = lo + ARM64_STACK_SIZE;
+                if (cpu.sp < lo || cpu.sp > hi || (cpu.sp & 15u)) {
+                    ret_code = -12;
+                    goto done;
+                }
+                memcpy(frame.x, cpu.x, sizeof frame.x);
+                memcpy(frame.v, cpu.v, sizeof frame.v);
+                frame.stack = (const void *)(uintptr_t)cpu.sp;
+                frame.stack_bytes = (size_t)(hi - cpu.sp);
+                if (raw_cb((int32_t)slot, &frame, &result, jni_ud) != 0) {
+                    ret_code = -12;
+                    goto done;
+                }
+                memcpy(cpu.x, result.x, sizeof result.x);
+                memcpy(cpu.v, result.v, sizeof result.v);
+            } else {
+                double da[8];
+                for (int k = 0; k < 8; k++) da[k] = cpu.v[k].d[0];
+                cpu.x[0] = jni_cb((int32_t)slot, cpu.x, da, jni_ud);
+            }
             cpu.pc = cpu.x[30];
             steps++;
             continue;
@@ -2181,4 +2216,22 @@ done:
     free(stack);
     afw_os_atomic_add_i32(&g_exec_active, -1);
     return ret_code;
+}
+
+
+/* Preserve the original bridge ABI and its register semantics. */
+SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
+                            const uint64_t xargs[8], const double dargs[8],
+                            afw_arm64_jni_cb jni_cb, void *jni_ud,
+                            uint64_t *x0_out, double *d0_out) {
+    return arm64_exec_impl(fn_addr, xargs, dargs, jni_cb, jni_ud,
+                           x0_out, d0_out, NULL, NULL, NULL);
+}
+
+SYSV int32_t afw_arm64_exec_raw(uint64_t fn_addr,
+                                const afw_arm64_call_args *args,
+                                afw_arm64_jni_raw_cb jni_cb, void *jni_ud,
+                                afw_arm64_call_result *result) {
+    return arm64_exec_impl(fn_addr, NULL, NULL, NULL, jni_ud,
+                           NULL, NULL, args, jni_cb, result);
 }

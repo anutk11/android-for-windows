@@ -649,6 +649,94 @@ static void test_jit_source_identity(void) {
     check("JIT validates later instruction, not only first word",afw_arm64_exec((uint64_t)(uintptr_t)mid,NULL,NULL,NULL,NULL,&r,NULL)==0 && r==14);
 }
 
+
+typedef struct {
+    int calls;
+    int fail;
+    int valid;
+} raw_jni_test_state;
+
+static SYSV int32_t test_raw_jni_cb(int32_t slot, const afw_arm64_call_args *frame,
+                                 afw_arm64_call_result *result, void *ud) {
+    raw_jni_test_state *state = (raw_jni_test_state *)ud;
+    uint64_t spill = 0;
+    state->calls++;
+    if (frame->stack_bytes >= sizeof spill)
+        memcpy(&spill, frame->stack, sizeof spill);
+    state->valid = slot == 167 && frame->x[0] != 0 && frame->x[7] == 77 &&
+                   frame->v[0][0] == UINT64_C(0x7fc01234) &&
+                   frame->v[7][1] == UINT64_C(0x0123456789abcdef) &&
+                   spill == UINT64_C(0xfedcba9876543210) &&
+                   (((uintptr_t)frame->stack & 15u) == 0);
+    result->x[0] = 123;
+    result->x[1] = 456;
+    result->v[0][0] = UINT64_C(0x80000000); /* negative float zero */
+    result->v[3][1] = UINT64_C(0xaabbccddeeff0011);
+    return state->fail ? -1 : 0;
+}
+
+static void test_raw_call_abi(void) {
+    static const uint32_t ret[] = {0xD65F03C0u};
+    static const uint32_t spill_code[] = {
+        0xF94003E0u, /* ldr x0,[sp] */
+        0xF94007E1u, /* ldr x1,[sp,#8] */
+        0xD65F03C0u
+    };
+    uint64_t spill[2] = {UINT64_C(0xfedcba9876543210), UINT64_C(0x1122334455667788)};
+    afw_arm64_call_args args = {0};
+    afw_arm64_call_result out;
+    raw_jni_test_state state;
+    args.x[0] = 11;
+    args.x[1] = 22;
+    args.x[7] = 77;
+    args.v[0][0] = UINT64_C(0x7fc01234);
+    args.v[0][1] = UINT64_C(0x123456789abcdef0);
+    args.v[3][1] = UINT64_C(0x0102030405060708);
+    args.v[7][1] = UINT64_C(0x0123456789abcdef);
+    args.stack = spill;
+    args.stack_bytes = sizeof spill;
+    for (int mode = 0; mode <= 1; ++mode) {
+        afw_arm64_set_jit(mode);
+        memset(&out, 0, sizeof out);
+        check("raw ABI preserves integer and SIMD register bits",
+              afw_arm64_exec_raw((uint64_t)(uintptr_t)ret,&args,NULL,NULL,&out)==0 &&
+              out.x[0]==11 && out.x[1]==22 &&
+              out.v[0][0]==args.v[0][0] && out.v[0][1]==args.v[0][1] &&
+              out.v[3][1]==args.v[3][1]);
+        check("raw ABI stack argument order and width",
+              afw_arm64_exec_raw((uint64_t)(uintptr_t)spill_code,&args,NULL,NULL,&out)==0 &&
+              out.x[0]==spill[0] && out.x[1]==spill[1]);
+        /* JNI slot 167 through the engine's normal sentinel dispatcher.
+         * A direct entry emulates the register state at the call boundary. */
+        memset(&state,0,sizeof state);
+        check("raw JNI callback receives register and stack frame",
+              afw_arm64_exec_raw(UINT64_C(0xFFFF200000000000)+167u*4u,
+                                &args,test_raw_jni_cb,&state,&out)==0 &&
+              state.calls==1 && state.valid);
+        check("raw JNI preserves integer and FP result bits",
+              out.x[0]==123 && out.x[1]==456 &&
+              out.v[0][0]==UINT64_C(0x80000000) &&
+              out.v[3][1]==UINT64_C(0xaabbccddeeff0011));
+        state.fail=1;
+        memset(&out,0xa5,sizeof out);
+        check("raw JNI failure leaves result untouched",
+              afw_arm64_exec_raw(UINT64_C(0xFFFF200000000000)+167u*4u,
+                                &args,test_raw_jni_cb,&state,&out)<0 &&
+              out.x[0]==UINT64_C(0xa5a5a5a5a5a5a5a5) && state.calls==2);
+        args.stack_bytes=7;
+        check("raw ABI rejects mis-sized stack arguments",
+              afw_arm64_exec_raw((uint64_t)(uintptr_t)ret,&args,NULL,NULL,&out)<0);
+        args.stack_bytes=65544;
+        check("raw ABI rejects excessive stack arguments",
+              afw_arm64_exec_raw((uint64_t)(uintptr_t)ret,&args,NULL,NULL,&out)<0);
+        args.stack_bytes=8; args.stack=NULL;
+        check("raw ABI rejects missing stack input",
+              afw_arm64_exec_raw((uint64_t)(uintptr_t)ret,&args,NULL,NULL,&out)<0);
+        args.stack=spill; args.stack_bytes=sizeof spill;
+    }
+    afw_arm64_set_jit(1);
+}
+
 int main(void) {
     test_elf_validation();
     test_elf_symbols();
@@ -658,6 +746,7 @@ int main(void) {
     test_fused_rounding();
     test_exclusive_reservations();
     test_jit_source_identity();
+    test_raw_call_abi();
     /* Test 1: ARM64 tight loop sum(1..n) = n*(n+1)/2 for n=10 (JIT + Interp) and n=100000 (JIT)
      *   mov x1, #0          ; 0xD2800001
      * loop:
