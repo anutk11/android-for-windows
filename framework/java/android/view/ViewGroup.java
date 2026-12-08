@@ -145,6 +145,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public int getDescendantFocusability() { return mDescendantFocusability; }
     public void setDescendantFocusability(int focusability) { mDescendantFocusability = focusability; }
     public void requestDisallowInterceptTouchEvent(boolean disallowIntercept) {}
+    public boolean shouldDelayChildPressedState() { return false; }
     public boolean onInterceptTouchEvent(MotionEvent ev) { return false; }
     protected void setChildrenDrawingOrderEnabled(boolean enabled) { mChildrenDrawingOrderEnabled = enabled; }
     protected boolean isChildrenDrawingOrderEnabled() { return mChildrenDrawingOrderEnabled; }

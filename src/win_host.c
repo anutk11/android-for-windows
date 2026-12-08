@@ -415,6 +415,13 @@ SYSV int32_t afw_host_window_create(const char *title, int32_t width, int32_t he
             if (!g_hwnd) return -1;
             ShowWindow(g_hwnd, SW_SHOW);
             UpdateWindow(g_hwnd);
+            {
+                RECT cr;
+                if (GetClientRect(g_hwnd, &cr) && cr.right > 64 && cr.bottom > 64) {
+                    g_cfg_w = cr.right - cr.left;
+                    g_cfg_h = cr.bottom - cr.top;
+                }
+            }
         } else {
             SetWindowTextW(g_hwnd, wtitle);
         }

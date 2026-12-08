@@ -483,7 +483,11 @@ public final class AfwLauncher {
                         if (action == KeyEvent.ACTION_DOWN && ev[1] == KeyEvent.KEYCODE_BACK) {
                             cur.onBackPressed();
                         } else {
-                            cur.dispatchKeyEvent(ke);
+                            try {
+                                cur.dispatchKeyEvent(ke);
+                            } catch (IllegalStateException ise) {
+                                System.err.println("[afw] dispatchKeyEvent ignored: " + ise.getMessage());
+                            }
                         }
                     } else if (type == AfwHost.EV_CHAR) {
                         cur.dispatchCharInput((char) ev[1]);
@@ -499,10 +503,15 @@ public final class AfwLauncher {
                 // 3. Measure, layout, and draw the Activity's root View hierarchy
                 View root = cur.getWindow().getDecorView();
                 if (root != null) {
+                    boolean sizeChanged = (root.getWidth() != width || root.getHeight() != height);
                     int wSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY);
                     int hSpec = View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY);
                     root.measure(wSpec, hSpec);
                     root.layout(0, 0, width, height);
+                    if (sizeChanged) {
+                        android.view.ViewTreeObserver vto = root.getViewTreeObserver();
+                        if (vto != null) vto.dispatchOnGlobalLayout();
+                    }
                     int bg = 0xFF121218;
                     android.content.res.Resources.Theme th = cur.getTheme();
                     if (th != null) {
