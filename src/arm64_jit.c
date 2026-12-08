@@ -1165,6 +1165,10 @@ static int translate_insn(x64_buf *b, uint64_t pc, uint32_t insn,
         }
     }
 
+    /* CLREX changes interpreter-local reservation state; do not translate it
+     * as a hint. The interpreter clears it before JIT execution resumes. */
+    if ((insn & 0xFFFFF0FFu) == 0xD503305Fu) return TR_FALLBACK;
+
     /* 22. NOP / HINT / PACIASP / AUTIASP / BTI / DMB / DSB / ISB / PRFM */
     if ((insn & 0xFFFFF01Fu) == 0xD503201Fu || (insn & 0xFFFFF000u) == 0xD5033000u ||
         (insn & 0xFFC00000u) == 0xF9800000u) {

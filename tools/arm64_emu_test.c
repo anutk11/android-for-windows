@@ -579,6 +579,44 @@ static void test_fused_rounding(void) {
     afw_arm64_set_jit(1);
 }
 
+
+/* AArch64 instruction words checked with clang -target aarch64-linux-gnu
+ * and llvm-objdump. Each case runs in both interpreter and mixed JIT mode. */
+static void test_exclusive_reservations(void) {
+    static const uint32_t no_load[] = {0xC8027C01u,0xAA0203E0u,0xD65F03C0u};
+    static const uint32_t success[] = {0xC85FFC01u,0x91001421u,0xC802FC01u,0xAA0203E0u,0xD65F03C0u};
+    static const uint32_t cleared[] = {0xC85F7C01u,0x91001421u,0xD503335Fu,0xC8027C01u,0xAA0203E0u,0xD65F03C0u};
+    static const uint32_t other_addr[] = {0xC85F7C01u,0x91001421u,0xC8027C61u,0xAA0203E0u,0xD65F03C0u};
+    static const uint32_t changed[] = {0xC85F7C01u,0x91001421u,0xF9000003u,0xC8027C01u,0xAA0203E0u,0xD65F03C0u};
+    static const uint32_t repeated[] = {0xC85F7C01u,0x91001421u,0xC8027C01u,0x91001421u,0xC8047C01u,0xAA0403E0u,0xD65F03C0u};
+    static const uint32_t width[] = {0x885F7C01u,0x91001421u,0xC8027C01u,0xAA0203E0u,0xD65F03C0u};
+    static const uint32_t ldar[] = {0xC8DFFC01u,0x91001421u,0xC8027C01u,0xAA0203E0u,0xD65F03C0u};
+    static const uint32_t ordered[] = {0xC8DFFC01u,0x91001421u,0xC89FFC01u,0xAA0103E0u,0xD65F03C0u};
+    static const uint32_t fail_then_retry[] = {0xC85F7C01u,0xC8027C61u,0xC8047C01u,0xAA0403E0u,0xD65F03C0u};
+    static const uint32_t word[] = {0x885F7C01u,0x91001421u,0x88027C01u,0xAA0203E0u,0xD65F03C0u};
+    static const uint32_t *const cases[] = {no_load,success,cleared,other_addr,changed,repeated,width,ldar,ordered,fail_then_retry,word};
+    static const uint64_t expected_cell[] = {37,42,37,37,99,42,37,37,42,37,42};
+    static const uint64_t expected_status[] = {1,0,1,1,1,1,1,1,42,1,0};
+    for (int mode = 0; mode <= 1; ++mode) {
+        afw_arm64_set_jit(mode);
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+            uint64_t cell = 37, second = 71, r = 999;
+            uint64_t args[8] = {(uint64_t)(uintptr_t)&cell, 42, 0,
+                i == 4 ? 99 : (uint64_t)(uintptr_t)&second};
+            int rc = afw_arm64_exec((uint64_t)(uintptr_t)cases[i], args, NULL, NULL, NULL, &r, NULL);
+            check("exclusive reservation status and memory semantics",
+                  rc == 0 && r == expected_status[i] && cell == expected_cell[i] && second == 71);
+        }
+        {
+            uint64_t cell[2] = {37,71}, args[8] = {(uint64_t)(uintptr_t)cell + 1};
+            check("misaligned exclusive load fails without writing",
+                  afw_arm64_exec((uint64_t)(uintptr_t)success,args,NULL,NULL,NULL,NULL,NULL) < 0 &&
+                  cell[0] == 37 && cell[1] == 71);
+        }
+    }
+    afw_arm64_set_jit(1);
+}
+
 int main(void) {
     test_elf_validation();
     test_elf_symbols();
@@ -586,6 +624,7 @@ int main(void) {
     test_elf_dependencies();
     test_checked_imports();
     test_fused_rounding();
+    test_exclusive_reservations();
     /* Test 1: ARM64 tight loop sum(1..n) = n*(n+1)/2 for n=10 (JIT + Interp) and n=100000 (JIT)
      *   mov x1, #0          ; 0xD2800001
      * loop:

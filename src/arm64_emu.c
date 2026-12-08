@@ -1222,6 +1222,10 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
     uint8_t  fake_tls[256];
     uint64_t canary = 0x5A3C9E17B24D8F00ULL;
     uint64_t steps = 0, jit_steps = 0, interp_steps = 0;
+    /* Local exclusive reservation: exact address, width and observed value.
+     * CAS detects intervening value changes, but not same-value writes/ABA. */
+    uint64_t exclusive_addr = 0, exclusive_value = 0;
+    size_t exclusive_bytes = 0;
     int32_t  ret_code = -11;
 
     if (!fn_addr) return -1;
@@ -1968,35 +1972,65 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
                 goto unsupported_insn;
             }
         }
-        /* 23c. Load/Store Exclusive & Acquire/Release (o1==0 only: LDXR/STXR/LDAXR/STLXR/LDAR/STLR) */
+        /* 23c. Single-register exclusive / ordered loads and stores.
+         * Exclusive stores consume a matching local reservation and use a
+         * host CAS, rather than unconditionally reporting success. */
         else if ((insn & 0x3F200000u) == 0x08000000u) {
             int size = (int)((insn >> 30) & 3u), o2 = (int)((insn >> 23) & 1u);
             int L = (int)((insn >> 22) & 1u);
             int rs = (int)((insn >> 16) & 31u), rn = (int)((insn >> 5) & 31u), rt = (int)(insn & 31u);
             size_t bytes = (size_t)1u << size;
             uint64_t addr = get_reg_sp(&cpu, rn, 1);
-            if (L) { /* LDXR / LDAXR / LDAR */
-                uint64_t v = 0;
-                if (((uintptr_t)addr & (bytes - 1u)) == 0) {
-                    if (bytes == 1)      v = __atomic_load_n((const uint8_t *)(uintptr_t)addr, __ATOMIC_ACQUIRE);
-                    else if (bytes == 2) v = __atomic_load_n((const uint16_t *)(uintptr_t)addr, __ATOMIC_ACQUIRE);
-                    else if (bytes == 4) v = __atomic_load_n((const uint32_t *)(uintptr_t)addr, __ATOMIC_ACQUIRE);
-                    else                 v = __atomic_load_n((const uint64_t *)(uintptr_t)addr, __ATOMIC_ACQUIRE);
-                } else {
-                    memcpy(&v, (const void *)(uintptr_t)addr, bytes);
+            /* Unsupported encodings and misaligned atomics are faults, not
+             * ordinary memcpy operations. */
+            if (!addr || (addr & (bytes - 1u)) ||
+                ((insn >> 10) & 31u) != 31u ||
+                ((L || o2) && rs != 31) ||
+                (o2 && !(insn & 0x8000u)))
+                goto unsupported_insn;
+            if (L) {
+                uint64_t v;
+                if (bytes == 1)      v = __atomic_load_n((const uint8_t *)(uintptr_t)addr, __ATOMIC_ACQUIRE);
+                else if (bytes == 2) v = __atomic_load_n((const uint16_t *)(uintptr_t)addr, __ATOMIC_ACQUIRE);
+                else if (bytes == 4) v = __atomic_load_n((const uint32_t *)(uintptr_t)addr, __ATOMIC_ACQUIRE);
+                else                 v = __atomic_load_n((const uint64_t *)(uintptr_t)addr, __ATOMIC_ACQUIRE);
+                if (!o2) {
+                    exclusive_addr = addr;
+                    exclusive_bytes = bytes;
+                    exclusive_value = v;
                 }
                 set_reg_zr(&cpu, rt, v, size == 3);
-            } else { /* STXR / STLXR / STLR */
+            } else {
                 uint64_t v = get_reg_zr(&cpu, rt, size == 3);
-                if (((uintptr_t)addr & (bytes - 1u)) == 0) {
+                if (o2) {
                     if (bytes == 1)      __atomic_store_n((uint8_t *)(uintptr_t)addr, (uint8_t)v, __ATOMIC_RELEASE);
                     else if (bytes == 2) __atomic_store_n((uint16_t *)(uintptr_t)addr, (uint16_t)v, __ATOMIC_RELEASE);
                     else if (bytes == 4) __atomic_store_n((uint32_t *)(uintptr_t)addr, (uint32_t)v, __ATOMIC_RELEASE);
                     else                 __atomic_store_n((uint64_t *)(uintptr_t)addr, v, __ATOMIC_RELEASE);
                 } else {
-                    memcpy((void *)(uintptr_t)addr, &v, bytes);
+                    int success = 0;
+                    if (exclusive_bytes == bytes && exclusive_addr == addr) {
+                        if (bytes == 1) {
+                            uint8_t expected = (uint8_t)exclusive_value;
+                            success = __atomic_compare_exchange_n((uint8_t *)(uintptr_t)addr,
+                                &expected, (uint8_t)v, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+                        } else if (bytes == 2) {
+                            uint16_t expected = (uint16_t)exclusive_value;
+                            success = __atomic_compare_exchange_n((uint16_t *)(uintptr_t)addr,
+                                &expected, (uint16_t)v, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+                        } else if (bytes == 4) {
+                            uint32_t expected = (uint32_t)exclusive_value;
+                            success = __atomic_compare_exchange_n((uint32_t *)(uintptr_t)addr,
+                                &expected, (uint32_t)v, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+                        } else {
+                            uint64_t expected = exclusive_value;
+                            success = __atomic_compare_exchange_n((uint64_t *)(uintptr_t)addr,
+                                &expected, v, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+                        }
+                    }
+                    exclusive_bytes = 0; /* consumed on success OR failure */
+                    set_reg_zr(&cpu, rs, success ? 0 : 1, 0);
                 }
-                if (!o2) set_reg_zr(&cpu, rs, 0, 0); /* exclusive store succeeded (status=0) */
             }
         }
         /* 24a. 128-bit NEON SIMD 3-same (Int ADD/SUB/MUL/bitwise + FP FADD/FSUB/FMUL/FDIV/FMLA/FMLS) */
@@ -2119,6 +2153,10 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
             }
             if (!handled) goto unsupported_insn;
             memcpy(cpu.v[rd].b, out, 16);
+        }
+        /* CLREX #imm: clear local reservation, including non-default immediates. */
+        else if ((insn & 0xFFFFF0FFu) == 0xD503305Fu) {
+            exclusive_bytes = 0;
         }
         /* 25. System / Hints (NOP/YIELD/PACIASP/AUTIASP/BTI/DMB/DSB/ISB) / PRFM / MRS TPIDR_EL0 */
         else if ((insn & 0xFFFFF01Fu) == 0xD503201Fu || (insn & 0xFFFFF000u) == 0xD5033000u ||
