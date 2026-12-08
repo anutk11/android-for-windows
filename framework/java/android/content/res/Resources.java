@@ -230,24 +230,30 @@ public class Resources {
                 return true;
             }
             boolean isColorAttr = (resid == 0x01010030 || resid == 0x01010031 || resid == 0x01010036
-                || resid == 0x01010038 || resid == 0x01010039 || resid == 0x01010054
+                || resid == 0x01010038 || resid == 0x01010039 || resid == 0x0101003a || resid == 0x01010054
                 || resid == 0x01010429 || resid == 0x0101042a || resid == 0x0101042c
                 || resid == 0x01010433 || resid == 0x01010434 || resid == 0x01010435)
                 || (name != null && (name.startsWith("color") || name.startsWith("textColor")
                     || name.endsWith("Color") || name.endsWith("Background")));
             if (isColorAttr) {
                 outValue.type = TypedValue.TYPE_INT_COLOR_ARGB8;
-                boolean isBg = (resid == 0x01010031 || resid == 0x01010054
-                    || (name != null && (name.contains("Background") || name.contains("Surface"))));
-                boolean isText = (resid == 0x01010036 || resid == 0x01010038 || resid == 0x01010039
+                boolean isInverseText = (resid == 0x01010039 || resid == 0x0101003a
+                    || (name != null && (name.contains("Inverse")
+                        || name.contains("OnPrimary") || name.contains("OnSecondary")
+                        || name.contains("OnTertiary") || name.contains("OnError"))));
+                boolean isText = (resid == 0x01010036 || resid == 0x01010038
                     || (name != null && (name.startsWith("textColor") || name.contains("OnSurface")
                         || name.contains("OnBackground") || name.contains("TextColor"))));
-                boolean isSecondaryText = (resid == 0x01010038 || resid == 0x01010039
+                boolean isSecondaryText = (resid == 0x01010038
                     || (name != null && (name.contains("Secondary") || name.contains("Tertiary")
                         || name.contains("Hint") || name.contains("Variant"))));
-                if (isBg) {
+                boolean isBg = !isText && !isInverseText && (resid == 0x01010031 || resid == 0x01010054
+                    || (name != null && (name.contains("Background") || name.contains("Surface"))));
+                if (isInverseText) {
+                    outValue.data = 0xFFFFFFFF;
+                } else if (isBg) {
                     outValue.data = 0xFFFAFAFA;
-                } else if (isSecondaryText) {
+                } else if (isSecondaryText && isText) {
                     outValue.data = 0xFF616161;
                 } else if (isText) {
                     outValue.data = 0xFF212121;

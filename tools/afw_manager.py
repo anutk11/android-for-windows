@@ -482,13 +482,20 @@ def _cert_subject_hash_old(der: bytes) -> str:
 
 def ensure_windows_cacerts(root: Path) -> None:
     """Ensure Android Conscrypt CA cert store exists (export from Windows ROOT store if missing)."""
-    cacerts_dir = root / "bionic" / "art" / "etc" / "security" / "cacerts"
-    try:
-        if cacerts_dir.is_dir() and len(list(cacerts_dir.iterdir())) >= 10:
-            return
-    except OSError:
-        pass
-    if os.name != "nt":
+    targets = []
+    if (root / "runtime" / "art").is_dir() or not (root / "bionic" / "art").is_dir():
+        targets.append(root / "runtime" / "art" / "etc" / "security" / "cacerts")
+    if (root / "bionic" / "art").is_dir():
+        targets.append(root / "bionic" / "art" / "etc" / "security" / "cacerts")
+    missing = []
+    for cacerts_dir in targets:
+        try:
+            if cacerts_dir.is_dir() and len(list(cacerts_dir.iterdir())) >= 10:
+                continue
+        except OSError:
+            pass
+        missing.append(cacerts_dir)
+    if not missing or os.name != "nt":
         return
     try:
         import base64
@@ -496,7 +503,7 @@ def ensure_windows_cacerts(root: Path) -> None:
         certs = ssl.enum_certificates("ROOT")
         if not certs:
             return
-        cacerts_dir.mkdir(parents=True, exist_ok=True)
+        pem_files = []
         counts = {}
         for cert_der, encoding, trust in certs:
             if encoding != "x509_asn" or not cert_der:
@@ -509,7 +516,14 @@ def ensure_windows_cacerts(root: Path) -> None:
                 counts[h] = idx + 1
                 b64 = base64.encodebytes(cert_der).decode("ascii")
                 pem = "-----BEGIN CERTIFICATE-----\n" + b64 + "-----END CERTIFICATE-----\n"
-                (cacerts_dir / f"{h}.{idx}").write_text(pem, encoding="ascii")
+                pem_files.append((f"{h}.{idx}", pem))
+            except Exception:
+                continue
+        for cacerts_dir in missing:
+            try:
+                cacerts_dir.mkdir(parents=True, exist_ok=True)
+                for fname, pem in pem_files:
+                    (cacerts_dir / fname).write_text(pem, encoding="ascii")
             except Exception:
                 continue
     except Exception:
@@ -1023,7 +1037,9 @@ def main() -> int:
     if "--self-test" in args:
         return run_self_test()
     if "--setup-runtime" in args:
-        return run_setup_runtime()
+        rc = run_setup_runtime()
+        ensure_windows_cacerts(get_install_root())
+        return rc
     if "--list" in args:
         for a in load_registry():
             print(f"{a['name']} ({a['pkg']}) -> {a['apk_path']}")
@@ -1041,6 +1057,7 @@ def main() -> int:
             print(f"Install failed: {e}", file=sys.stderr)
             return 1
     if "--associate" in args:
+        ensure_windows_cacerts(get_install_root())
         ok, msg = register_apk_association()
         print(msg)
         return 0 if ok else 1

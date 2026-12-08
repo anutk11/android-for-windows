@@ -26,6 +26,8 @@ public class GLSurfaceView extends View {
         @Override public void glViewport(int x, int y, int w, int h) { GLES20.glViewport(x, y, w, h); }
         @Override public void glClearColor(float r, float g, float b, float a) { GLES20.glClearColor(r, g, b, a); }
         @Override public void glClear(int mask) { GLES20.glClear(mask); }
+        @Override public String glGetString(int name) { return GLES20.glGetString(name); }
+        @Override public void glGetIntegerv(int pname, int[] params, int offset) { GLES20.glGetIntegerv(pname, params, offset); }
     }
 
     private Renderer mRenderer;

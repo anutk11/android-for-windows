@@ -21,7 +21,7 @@ public class WebSettings {
     }
 
     public static final String DEFAULT_UA =
-        "Mozilla/5.0 (Linux; Android 14; AFW) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
+        "Mozilla/5.0 (Linux; Android 14; AFW) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
 
     private boolean mJsEnabled = true;
     private boolean mDomStorage = true;

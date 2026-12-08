@@ -136,6 +136,45 @@ public class GLES20 {
         }
     }
 
+    public static final int GL_MAX_TEXTURE_SIZE = 0x0D33;
+    public static final int GL_VENDOR           = 0x1F00;
+    public static final int GL_RENDERER         = 0x1F01;
+    public static final int GL_VERSION          = 0x1F02;
+    public static final int GL_EXTENSIONS       = 0x1F03;
+
+    private static final String AFW_GL_EXTENSIONS =
+        "GL_OES_EGL_image GL_OES_EGL_image_external GL_OES_compressed_ETC1_RGB8_texture " +
+        "GL_OES_depth24 GL_OES_depth_texture GL_OES_element_index_uint GL_OES_fbo_render_mipmap " +
+        "GL_OES_fragment_precision_high GL_OES_get_program_binary GL_OES_mapbuffer " +
+        "GL_OES_packed_depth_stencil GL_OES_rgb8_rgba8 GL_OES_standard_derivatives " +
+        "GL_OES_texture_float GL_OES_texture_half_float GL_OES_texture_npot " +
+        "GL_OES_vertex_array_object GL_OES_vertex_half_float GL_EXT_color_buffer_float " +
+        "GL_EXT_color_buffer_half_float GL_EXT_debug_marker GL_EXT_discard_framebuffer " +
+        "GL_EXT_multisampled_render_to_texture GL_EXT_read_format_bgra GL_EXT_robustness " +
+        "GL_EXT_sRGB GL_EXT_texture_compression_dxt1 GL_EXT_texture_filter_anisotropic " +
+        "GL_EXT_texture_format_BGRA8888 GL_EXT_texture_rg GL_EXT_texture_storage " +
+        "GL_KHR_texture_compression_astc_ldr GL_ANDROID_extension_pack_es31a";
+
+    public static String glGetString(int name) {
+        switch (name) {
+            case GL_VENDOR:     return "Google Inc. (AFW)";
+            case GL_RENDERER:   return "Android OpenGL ES Translator (AFW)";
+            case GL_VERSION:    return "OpenGL ES 3.0 AFW";
+            case GL_EXTENSIONS: return AFW_GL_EXTENSIONS;
+            default:            return "";
+        }
+    }
+
+    public static void glGetIntegerv(int pname, int[] params, int offset) {
+        if (params == null || offset < 0 || offset >= params.length) return;
+        params[offset] = (pname == GL_MAX_TEXTURE_SIZE) ? 4096 : 0;
+    }
+
+    public static void glGetIntegerv(int pname, java.nio.IntBuffer params) {
+        if (params == null || !params.hasRemaining()) return;
+        params.put(params.position(), (pname == GL_MAX_TEXTURE_SIZE) ? 4096 : 0);
+    }
+
     public static void glEnableVertexAttribArray(int index) { AfwGles.enableVertexAttrib(index); }
     public static void glDisableVertexAttribArray(int index) { AfwGles.disableVertexAttrib(index); }
     public static void glDrawArrays(int mode, int first, int count) { AfwGles.drawArrays(mode, first, count); }

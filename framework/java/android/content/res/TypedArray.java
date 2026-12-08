@@ -290,8 +290,12 @@ public class TypedArray implements AutoCloseable {
             if (a.valueType == TypedValue.TYPE_ATTRIBUTE && mResources != null && a.valueData != 0) {
                 TypedValue tv = new TypedValue();
                 Resources.Theme t = activeTheme();
-                if (t != null && t.resolveAttribute(a.valueData, tv, true)
-                        && tv.type >= 0x1c && tv.type <= 0x1f) return tv.data;
+                if (t != null && t.resolveAttribute(a.valueData, tv, true)) {
+                    if (tv.type >= 0x1c && tv.type <= 0x1f) return tv.data;
+                    if (tv.resourceId != 0 && (tv.type == TypedValue.TYPE_STRING || tv.type == TypedValue.TYPE_REFERENCE)) {
+                        return mResources.getColor(tv.resourceId, mTheme);
+                    }
+                }
             }
             if (a.valueType >= 0x1c && a.valueType <= 0x1f) return a.valueData;
         }
@@ -306,6 +310,16 @@ public class TypedArray implements AutoCloseable {
                     return mResources.getColorStateList(a.valueData, mTheme);
                 }
                 return null;
+            }
+            if (a.valueType == TypedValue.TYPE_ATTRIBUTE && mResources != null && a.valueData != 0) {
+                TypedValue tv = new TypedValue();
+                Resources.Theme t = activeTheme();
+                if (t != null && t.resolveAttribute(a.valueData, tv, true)) {
+                    if (tv.type >= 0x1c && tv.type <= 0x1f) return ColorStateList.valueOf(tv.data);
+                    if (tv.resourceId != 0 && (tv.type == TypedValue.TYPE_STRING || tv.type == TypedValue.TYPE_REFERENCE)) {
+                        return mResources.getColorStateList(tv.resourceId, mTheme);
+                    }
+                }
             }
             return ColorStateList.valueOf(getColor(index, 0xFF000000));
         }
