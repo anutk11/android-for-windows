@@ -305,6 +305,7 @@ public class Application extends ContextWrapper implements android.content.Compo
         if (INPUT_SERVICE.equals(name)) return mInputManager;
         if (CAMERA_SERVICE.equals(name)) return mCameraManager;
         if (BIOMETRIC_SERVICE.equals(name)) return mBiometricManager;
+        if (name != null) System.err.println("[afw] getSystemService(unimplemented): " + name);
         return null;
     }
 }

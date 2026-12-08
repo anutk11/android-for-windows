@@ -125,6 +125,143 @@ public final class AfwLauncher {
         }
     }
 
+    private static final java.util.Map<String, android.app.Service> sRunningServices = new java.util.HashMap<>();
+    private static int sServiceStartId = 0;
+
+    public static android.content.ComponentName startService(final android.content.Context from, final Intent intent) {
+        if (intent == null) return null;
+        String clsName = intent.getClassName();
+        if (clsName == null && intent.getComponent() != null) clsName = intent.getComponent().getClassName();
+        if (clsName == null || clsName.isEmpty()) return null;
+        final String targetCls = clsName;
+        final String pkg = (sManifest != null && sManifest.packageName != null) ? sManifest.packageName : "com.afw.app";
+        Runnable runStart = new Runnable() {
+            @Override public void run() {
+                try {
+                    android.app.Service svc;
+                    boolean created = false;
+                    synchronized (sRunningServices) {
+                        svc = sRunningServices.get(targetCls);
+                        if (svc == null) {
+                            Class<?> cls = Class.forName(targetCls, true, getAppClassLoader());
+                            svc = (android.app.Service) cls.getDeclaredConstructor().newInstance();
+                            svc.attachInternal(sApp != null ? sApp : from, sApp);
+                            sRunningServices.put(targetCls, svc);
+                            created = true;
+                        }
+                    }
+                    if (created) svc.onCreate();
+                    svc.onStartCommand(intent, 0, ++sServiceStartId);
+                } catch (Throwable t) {
+                    System.err.println("[afw] startService(" + targetCls + ") error: " + t);
+                    t.printStackTrace(System.err);
+                }
+            }
+        };
+        if (Thread.currentThread() == Looper.getMainLooper().getThread()) {
+            runStart.run();
+        } else {
+            new android.os.Handler(Looper.getMainLooper()).post(runStart);
+        }
+        return new android.content.ComponentName(pkg, targetCls);
+    }
+
+    public static boolean stopService(Intent intent) {
+        if (intent == null) return false;
+        String clsName = intent.getClassName();
+        if (clsName == null && intent.getComponent() != null) clsName = intent.getComponent().getClassName();
+        if (clsName == null) return false;
+        android.app.Service svc;
+        synchronized (sRunningServices) {
+            svc = sRunningServices.remove(clsName);
+        }
+        if (svc != null) {
+            try { svc.onDestroy(); } catch (Throwable ignored) {}
+            return true;
+        }
+        return false;
+    }
+
+    public static void stopServiceInstance(android.app.Service svc) {
+        if (svc == null) return;
+        boolean removed = false;
+        synchronized (sRunningServices) {
+            java.util.Iterator<java.util.Map.Entry<String, android.app.Service>> it = sRunningServices.entrySet().iterator();
+            while (it.hasNext()) {
+                if (it.next().getValue() == svc) {
+                    it.remove();
+                    removed = true;
+                }
+            }
+        }
+        if (removed) {
+            try { svc.onDestroy(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static final class ReceiverEntry {
+        final android.content.BroadcastReceiver receiver;
+        final android.content.IntentFilter filter;
+        final android.os.Handler scheduler;
+        ReceiverEntry(android.content.BroadcastReceiver r, android.content.IntentFilter f, android.os.Handler s) {
+            receiver = r; filter = f; scheduler = s;
+        }
+    }
+
+    private static final java.util.List<ReceiverEntry> sReceivers = new java.util.ArrayList<>();
+
+    public static Intent registerReceiver(android.content.BroadcastReceiver receiver,
+                                          android.content.IntentFilter filter,
+                                          android.os.Handler scheduler) {
+        if (receiver == null) return null;
+        synchronized (sReceivers) {
+            sReceivers.add(new ReceiverEntry(receiver, filter, scheduler));
+        }
+        return null;
+    }
+
+    public static void unregisterReceiver(android.content.BroadcastReceiver receiver) {
+        if (receiver == null) return;
+        synchronized (sReceivers) {
+            java.util.Iterator<ReceiverEntry> it = sReceivers.iterator();
+            while (it.hasNext()) {
+                if (it.next().receiver == receiver) it.remove();
+            }
+        }
+    }
+
+    public static void sendBroadcast(final android.content.Context ctx, final Intent intent) {
+        if (intent == null) return;
+        final String action = intent.getAction();
+        java.util.List<ReceiverEntry> snapshot;
+        synchronized (sReceivers) {
+            if (sReceivers.isEmpty()) return;
+            snapshot = new java.util.ArrayList<>(sReceivers);
+        }
+        for (int i = 0; i < snapshot.size(); i++) {
+            final ReceiverEntry e = snapshot.get(i);
+            boolean match = (e.filter == null || e.filter.countActions() == 0);
+            if (!match && action != null) match = e.filter.hasAction(action);
+            if (!match) continue;
+            Runnable r = new Runnable() {
+                @Override public void run() {
+                    try {
+                        e.receiver.onReceive(ctx != null ? ctx : sApp, intent);
+                    } catch (Throwable t) {
+                        System.err.println("[afw] BroadcastReceiver.onReceive error: " + t);
+                    }
+                }
+            };
+            if (e.scheduler != null) {
+                e.scheduler.post(r);
+            } else if (Thread.currentThread() == Looper.getMainLooper().getThread()) {
+                r.run();
+            } else {
+                new android.os.Handler(Looper.getMainLooper()).post(r);
+            }
+        }
+    }
+
     private static byte[] readZipEntry(ZipFile zip, String name) {
         try {
             ZipEntry e = zip.getEntry(name);

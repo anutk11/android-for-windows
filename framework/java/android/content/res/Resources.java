@@ -723,50 +723,8 @@ public class Resources {
                     while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                     com.afw.AfwAxml.Node root = com.afw.AfwAxml.parseXml(out.toByteArray());
                     if (root != null) {
-                        if ("vector".equals(root.tag) || "animated-vector".equals(root.tag)) {
-                            return android.graphics.drawable.VectorDrawable.fromAxml(root, this);
-                        }
-                        if ("layer-list".equals(root.tag)) {
-                            android.graphics.drawable.LayerDrawable ld =
-                                new android.graphics.drawable.LayerDrawable(new Drawable[0]);
-                            for (com.afw.AfwAxml.Node ch : root.children) {
-                                if (!"item".equals(ch.tag)) continue;
-                                Drawable layerD = null;
-                                com.afw.AfwAxml.Attr da = ch.attr("drawable");
-                                if (da != null && da.valueType == com.afw.AfwAxml.TYPE_REFERENCE && da.valueData != 0) {
-                                    layerD = getDrawable(da.valueData, theme);
-                                }
-                                if (layerD == null) layerD = new android.graphics.drawable.GradientDrawable();
-                                int idx = ld.addLayer(layerD);
-                                com.afw.AfwAxml.Attr ida = ch.attr("id");
-                                if (ida != null && ida.valueData != 0) ld.setId(idx, ida.valueData);
-                            }
-                            if (ld.getNumberOfLayers() == 0) ld.addLayer(new ColorDrawable(0));
-                            return ld;
-                        }
-                        if ("shape".equals(root.tag)) {
-                            android.graphics.drawable.GradientDrawable gd = new android.graphics.drawable.GradientDrawable();
-                            for (com.afw.AfwAxml.Node ch : root.children) {
-                                if ("solid".equals(ch.tag)) {
-                                    com.afw.AfwAxml.Attr ca = ch.attr("color");
-                                    if (ca != null) {
-                                        int c;
-                                        if (ca.valueType == com.afw.AfwAxml.TYPE_REFERENCE && ca.valueData != 0) {
-                                            c = getColor(ca.valueData, theme);
-                                        } else if (ca.valueType == TypedValue.TYPE_ATTRIBUTE && ca.valueData != 0) {
-                                            TypedValue tv = new TypedValue();
-                                            Theme t = (theme != null) ? theme : newTheme();
-                                            c = (t.resolveAttribute(ca.valueData, tv, true)
-                                                && tv.type >= 0x1c && tv.type <= 0x1f) ? tv.data : 0xFF6200EE;
-                                        } else {
-                                            c = ca.valueData;
-                                        }
-                                        gd.setColor(c);
-                                    }
-                                }
-                            }
-                            return gd;
-                        }
+                        Drawable parsed = parseDrawableNode(root, theme, 0);
+                        if (parsed != null) return parsed;
                     }
                 } catch (Throwable ignored) {}
             }
@@ -781,6 +739,164 @@ public class Resources {
             if (sys != Integer.MIN_VALUE) return new ColorDrawable(sys);
         }
         return new ColorDrawable(0x00000000);
+    }
+
+    private int resolveAttrColor(com.afw.AfwAxml.Attr ca, Theme theme, int fallback) {
+        if (ca == null) return fallback;
+        if (ca.valueType >= 0x1c && ca.valueType <= 0x1f) return ca.valueData;
+        if (ca.valueType == com.afw.AfwAxml.TYPE_REFERENCE && ca.valueData != 0) {
+            return getColor(ca.valueData, theme);
+        }
+        if (ca.valueType == TypedValue.TYPE_ATTRIBUTE && ca.valueData != 0) {
+            TypedValue tv = new TypedValue();
+            Theme t = (theme != null) ? theme : newTheme();
+            if (t.resolveAttribute(ca.valueData, tv, true)) {
+                if (tv.type >= 0x1c && tv.type <= 0x1f) return tv.data;
+                if (tv.resourceId != 0) return getColor(tv.resourceId, theme);
+            }
+        }
+        return fallback;
+    }
+
+    private float resolveAttrDimenPx(com.afw.AfwAxml.Attr da, float fallback) {
+        if (da == null) return fallback;
+        if (da.valueType == com.afw.AfwAxml.TYPE_DIMENSION) {
+            return TypedValue.complexToDimension(da.valueData, mMetrics);
+        }
+        if (da.valueType == com.afw.AfwAxml.TYPE_REFERENCE && da.valueData != 0) {
+            return getDimension(da.valueData);
+        }
+        if (da.valueType == com.afw.AfwAxml.TYPE_INT_DEC || da.valueType == com.afw.AfwAxml.TYPE_INT_HEX) {
+            return (float) da.valueData;
+        }
+        return fallback;
+    }
+
+    private Drawable parseDrawableNode(com.afw.AfwAxml.Node node, Theme theme, int depth) {
+        if (node == null || depth > 8) return null;
+        String tag = node.tag;
+        if ("vector".equals(tag) || "animated-vector".equals(tag)) {
+            return android.graphics.drawable.VectorDrawable.fromAxml(node, this);
+        }
+        if ("shape".equals(tag)) {
+            android.graphics.drawable.GradientDrawable gd = new android.graphics.drawable.GradientDrawable();
+            com.afw.AfwAxml.Attr sa = node.attr("shape");
+            if (sa != null && sa.valueData == 1) {
+                gd.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            }
+            for (com.afw.AfwAxml.Node ch : node.children) {
+                if ("solid".equals(ch.tag)) {
+                    int c = resolveAttrColor(ch.attr("color"), theme, 0);
+                    if (c != 0) gd.setColor(c);
+                } else if ("gradient".equals(ch.tag)) {
+                    int c = resolveAttrColor(ch.attr("startColor"), theme, 0);
+                    if (c == 0) c = resolveAttrColor(ch.attr("centerColor"), theme, 0);
+                    if (c == 0) c = resolveAttrColor(ch.attr("endColor"), theme, 0);
+                    if (c != 0) gd.setColor(c);
+                } else if ("corners".equals(ch.tag)) {
+                    float rad = resolveAttrDimenPx(ch.attr("radius"), -1f);
+                    if (rad < 0f) rad = resolveAttrDimenPx(ch.attr("topLeftRadius"), 0f);
+                    if (rad > 0f) gd.setCornerRadius(rad);
+                } else if ("stroke".equals(ch.tag)) {
+                    int sw = Math.max(1, Math.round(resolveAttrDimenPx(ch.attr("width"), 0f)));
+                    int sc = resolveAttrColor(ch.attr("color"), theme, 0);
+                    if (sc != 0) gd.setStroke(sw, sc);
+                }
+            }
+            return gd;
+        }
+        if ("layer-list".equals(tag)) {
+            android.graphics.drawable.LayerDrawable ld =
+                new android.graphics.drawable.LayerDrawable(new Drawable[0]);
+            for (com.afw.AfwAxml.Node ch : node.children) {
+                if (!"item".equals(ch.tag)) continue;
+                Drawable layerD = resolveItemDrawable(ch, theme, depth + 1);
+                if (layerD == null) layerD = new android.graphics.drawable.GradientDrawable();
+                int idx = ld.addLayer(layerD);
+                com.afw.AfwAxml.Attr ida = ch.attr("id");
+                if (ida != null && ida.valueData != 0) ld.setId(idx, ida.valueData);
+            }
+            if (ld.getNumberOfLayers() == 0) ld.addLayer(new ColorDrawable(0));
+            return ld;
+        }
+        if ("selector".equals(tag)) {
+            Drawable fallback = null;
+            for (com.afw.AfwAxml.Node ch : node.children) {
+                if (!"item".equals(ch.tag)) continue;
+                boolean isPressedOrDisabled = false;
+                boolean hasStateAttr = false;
+                for (com.afw.AfwAxml.Attr a : ch.attrs) {
+                    if (a.name != null && a.name.startsWith("state_")) {
+                        hasStateAttr = true;
+                        if (("state_pressed".equals(a.name) || "state_focused".equals(a.name)
+                                || "state_selected".equals(a.name)) && a.valueData != 0) {
+                            isPressedOrDisabled = true;
+                        }
+                        if ("state_enabled".equals(a.name) && a.valueData == 0) {
+                            isPressedOrDisabled = true;
+                        }
+                    }
+                }
+                Drawable d = resolveItemDrawable(ch, theme, depth + 1);
+                if (d != null) {
+                    if (!hasStateAttr) return d; // default state item
+                    if (fallback == null && !isPressedOrDisabled) fallback = d;
+                    if (fallback == null) fallback = d;
+                }
+            }
+            return fallback;
+        }
+        if ("ripple".equals(tag)) {
+            Drawable content = null;
+            for (com.afw.AfwAxml.Node ch : node.children) {
+                if (!"item".equals(ch.tag)) continue;
+                com.afw.AfwAxml.Attr ida = ch.attr("id");
+                if (ida != null && ida.valueData == 0x0102002e /* android.R.id.mask */) continue;
+                Drawable d = resolveItemDrawable(ch, theme, depth + 1);
+                if (d != null) { content = d; break; }
+            }
+            if (content != null) return content;
+            // Some ripples only define android:id="@android:id/mask" or a ripple color
+            for (com.afw.AfwAxml.Node ch : node.children) {
+                if (!"item".equals(ch.tag)) continue;
+                Drawable d = resolveItemDrawable(ch, theme, depth + 1);
+                if (d != null) return d;
+            }
+            int rc = resolveAttrColor(node.attr("color"), theme, 0);
+            return rc != 0 ? new ColorDrawable(rc) : null;
+        }
+        if ("inset".equals(tag) || "clip".equals(tag) || "scale".equals(tag)
+                || "rotate".equals(tag) || "adaptive-icon".equals(tag)) {
+            Drawable d = resolveItemDrawable(node, theme, depth + 1);
+            if (d != null) return d;
+        }
+        return null;
+    }
+
+    private Drawable resolveItemDrawable(com.afw.AfwAxml.Node item, Theme theme, int depth) {
+        if (item == null || depth > 8) return null;
+        com.afw.AfwAxml.Attr da = item.attr("drawable");
+        if (da != null) {
+            if (da.valueType >= 0x1c && da.valueType <= 0x1f) {
+                return new ColorDrawable(da.valueData);
+            }
+            if (da.valueType == com.afw.AfwAxml.TYPE_REFERENCE && da.valueData != 0) {
+                return getDrawable(da.valueData, theme);
+            }
+            if (da.valueType == TypedValue.TYPE_ATTRIBUTE && da.valueData != 0) {
+                TypedValue tv = new TypedValue();
+                Theme t = (theme != null) ? theme : newTheme();
+                if (t.resolveAttribute(da.valueData, tv, true)) {
+                    if (tv.type >= 0x1c && tv.type <= 0x1f) return new ColorDrawable(tv.data);
+                    if (tv.resourceId != 0) return getDrawable(tv.resourceId, theme);
+                }
+            }
+        }
+        for (com.afw.AfwAxml.Node ch : item.children) {
+            Drawable d = parseDrawableNode(ch, theme, depth + 1);
+            if (d != null) return d;
+        }
+        return null;
     }
 
     public Drawable getDrawableForDensity(int id, int density) {

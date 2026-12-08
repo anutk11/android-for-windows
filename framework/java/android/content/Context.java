@@ -282,19 +282,36 @@ public abstract class Context {
             if (intents[i] != null) startActivity(intents[i], options);
         }
     }
-    public ComponentName startService(Intent service) { return null; }
+    public ComponentName startService(Intent service) {
+        return com.afw.AfwLauncher.startService(this, service);
+    }
     public ComponentName startForegroundService(Intent service) { return startService(service); }
-    public boolean stopService(Intent service) { return false; }
+    public boolean stopService(Intent service) {
+        return com.afw.AfwLauncher.stopService(service);
+    }
     public boolean bindService(Intent service, ServiceConnection conn, int flags) { return false; }
     public void unbindService(ServiceConnection conn) {}
-
-    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter) { return null; }
-    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, int flags) { return null; }
-    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, String broadcastPermission, Handler scheduler) { return null; }
-    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, String broadcastPermission, Handler scheduler, int flags) { return null; }
-    public void unregisterReceiver(BroadcastReceiver receiver) {}
-    public void sendBroadcast(Intent intent) {}
-    public void sendBroadcast(Intent intent, String receiverPermission) {}
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter) {
+        return com.afw.AfwLauncher.registerReceiver(receiver, filter, null);
+    }
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, int flags) {
+        return com.afw.AfwLauncher.registerReceiver(receiver, filter, null);
+    }
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, String broadcastPermission, Handler scheduler) {
+        return com.afw.AfwLauncher.registerReceiver(receiver, filter, scheduler);
+    }
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, String broadcastPermission, Handler scheduler, int flags) {
+        return com.afw.AfwLauncher.registerReceiver(receiver, filter, scheduler);
+    }
+    public void unregisterReceiver(BroadcastReceiver receiver) {
+        com.afw.AfwLauncher.unregisterReceiver(receiver);
+    }
+    public void sendBroadcast(Intent intent) {
+        com.afw.AfwLauncher.sendBroadcast(this, intent);
+    }
+    public void sendBroadcast(Intent intent, String receiverPermission) {
+        com.afw.AfwLauncher.sendBroadcast(this, intent);
+    }
 
     public Context createConfigurationContext(Configuration overrideConfiguration) { return this; }
     public Context createDeviceProtectedStorageContext() { return this; }
