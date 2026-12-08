@@ -135,8 +135,92 @@ static void test_elf_validation(void) {
     check_elf("valid ELF still accepted after malformed inputs", b, 1);
 }
 
+
+/* Three symbol-sized slots precede dynstr, but only two are in the hash
+ * table's actual symbol count. The third is deliberately convincing padding. */
+static void elf_symbol_fixture(uint8_t b[512], int gnu) {
+    elf_fixture(b);
+    memset(b + 0x100, 0, 0x100);
+    elf_put(b + 152, 96, 8);
+    elf_put(b + 160, 96, 8);
+    elf_put(b + 0x100, 6, 8); elf_put(b + 0x108, 0x180, 8);
+    elf_put(b + 0x110, 5, 8); elf_put(b + 0x118, 0x1d0, 8);
+    elf_put(b + 0x120, 10, 8); elf_put(b + 0x128, 11, 8);
+    elf_put(b + 0x130, 11, 8); elf_put(b + 0x138, 24, 8);
+    elf_put(b + 0x140, gnu ? 0x6ffffef5 : 4, 8);
+    elf_put(b + 0x148, 0x1e0, 8);
+    elf_put(b + 0x198, 1, 4); b[0x19c] = 0x12;
+    elf_put(b + 0x19e, 1, 2); elf_put(b + 0x1a0, 0x80, 8);
+    elf_put(b + 0x1b0, 6, 4); b[0x1b4] = 0x12;
+    elf_put(b + 0x1b6, 1, 2); elf_put(b + 0x1b8, 0x90, 8);
+    memcpy(b + 0x1d0, "\0real\0fake\0", 11);
+    if (gnu) {
+        elf_put(b + 0x1e0, 1, 4); /* nbuckets */
+        elf_put(b + 0x1e4, 1, 4); /* symoffset */
+        elf_put(b + 0x1e8, 1, 4); /* bloom size */
+        elf_put(b + 0x1ec, 5, 4);
+        elf_put(b + 0x1f8, 1, 4); /* bucket */
+        elf_put(b + 0x1fc, 1, 4); /* terminal chain */
+    } else {
+        elf_put(b + 0x1e0, 1, 4); /* nbuckets */
+        elf_put(b + 0x1e4, 2, 4); /* nchain */
+        elf_put(b + 0x1e8, 1, 4); /* bucket */
+    }
+}
+static void check_symbol_count(const char *label, int gnu) {
+    uint8_t b[512];
+    const char *path = "afw-arm64-symbol-fixture-test.tmp";
+    FILE *f;
+    int ok, handle;
+    char names[32] = {0};
+    elf_symbol_fixture(b, gnu);
+    f = fopen(path, "wb");
+    if (!f) { check(label, 0); return; }
+    ok = fwrite(b, 1, sizeof b, f) == sizeof b;
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) { remove(path); check(label, 0); return; }
+    handle = afw_arm64_load(path);
+    remove(path);
+    ok = handle > 0 &&
+         afw_arm64_sym(handle, "real") != 0 &&
+         afw_arm64_sym(handle, "fake") == 0 &&
+         afw_arm64_list_exports(handle, NULL, names, sizeof names) == 1 &&
+         strcmp(names, "real") == 0;
+    if (handle > 0 && afw_arm64_unload(handle) != 0) ok = 0;
+    check(label, ok);
+}
+static void test_elf_symbols(void) {
+    uint8_t b[512];
+    check_symbol_count("DT_HASH counts only actual dynamic symbols", 0);
+    check_symbol_count("DT_GNU_HASH counts only actual dynamic symbols", 1);
+    elf_symbol_fixture(b, 0); elf_put(b + 0x1e4, 4, 4);
+    check_elf("reject DT_HASH nchain beyond symbol capacity", b, 0);
+    elf_symbol_fixture(b, 0); elf_put(b + 0x1e8, 2, 4);
+    check_elf("reject DT_HASH invalid bucket index", b, 0);
+    elf_symbol_fixture(b, 0); elf_put(b + 0x1e0, 0xffffffffu, 4);
+    check_elf("reject DT_HASH oversized bucket table", b, 0);
+    elf_symbol_fixture(b, 1); elf_put(b + 0x1e8, 0, 4);
+    check_elf("reject DT_GNU_HASH zero bloom size", b, 0);
+    elf_symbol_fixture(b, 1); elf_put(b + 0x1e8, 3, 4);
+    check_elf("reject DT_GNU_HASH non-power-of-two bloom size", b, 0);
+    elf_symbol_fixture(b, 1); elf_put(b + 0x1e0, 0xffffffffu, 4);
+    check_elf("reject DT_GNU_HASH oversized bucket table", b, 0);
+    elf_symbol_fixture(b, 1); elf_put(b + 0x1f8, 3, 4);
+    check_elf("reject DT_GNU_HASH bucket beyond symbol capacity", b, 0);
+    elf_symbol_fixture(b, 1); elf_put(b + 0x1fc, 0, 4);
+    check_elf("reject unterminated final GNU hash chain", b, 0);
+    elf_symbol_fixture(b, 0); elf_put(b + 0x138, 8, 8);
+    check_elf("reject wrong DT_SYMENT", b, 0);
+    elf_symbol_fixture(b, 0); elf_put(b + 0x128, 4096, 8);
+    check_elf("reject DT_STRSZ outside image", b, 0);
+    elf_symbol_fixture(b, 0); elf_put(b + 0x100, 1, 8);
+    check_elf("reject string/hash table without DT_SYMTAB", b, 0);
+    check_symbol_count("valid dynamic symbols after rejected metadata", 1);
+}
+
 int main(void) {
     test_elf_validation();
+    test_elf_symbols();
     /* Test 1: ARM64 tight loop sum(1..n) = n*(n+1)/2 for n=10 (JIT + Interp) and n=100000 (JIT)
      *   mov x1, #0          ; 0xD2800001
      * loop:

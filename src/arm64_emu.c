@@ -17,12 +17,14 @@
 #define PT_DYNAMIC           2
 #define DT_NULL              0
 #define DT_PLTRELSZ          2
+#define DT_HASH              4
 #define DT_STRTAB            5
 #define DT_SYMTAB            6
 #define DT_RELA              7
 #define DT_RELASZ            8
 #define DT_RELAENT           9
 #define DT_STRSZ             10
+#define DT_SYMENT            11
 #define DT_PLTREL            20
 #define DT_JMPREL            23
 #define DT_INIT_ARRAY        25
@@ -30,6 +32,7 @@
 #define DT_RELRSZ            35
 #define DT_RELR              36
 #define DT_RELRENT           37
+#define DT_GNU_HASH          0x6ffffef5
 
 #define R_AARCH64_ABS64      257
 #define R_AARCH64_GLOB_DAT   1025
@@ -146,6 +149,73 @@ static int in_range_u64(uint64_t base, size_t total, uint64_t off, uint64_t len)
     if (rel > (uint64_t)total) return 0;
     if (len > (uint64_t)total - rel) return 0;
     return 1;
+}
+
+
+/* ELF dynamic symbol counts must come from hash metadata when available,
+ * not from padding between .dynsym and .dynstr. The caller supplies an
+ * upper bound based on the mapped image and adjacent string table. */
+static uint32_t arm64_read_u32(const uint8_t *p) {
+    uint32_t v;
+    memcpy(&v, p, sizeof v);
+    return v;
+}
+static int arm64_sysv_hash_count(const arm64_lib *lib, uint64_t va,
+                               size_t limit, size_t *count) {
+    const uint8_t *p;
+    uint32_t nbucket, nchain;
+    uint64_t words;
+    if (!in_range_u64(lib->min_vaddr, lib->memsz, va, 8)) return -1;
+    p = lib->mem + (va - lib->min_vaddr);
+    nbucket = arm64_read_u32(p);
+    nchain = arm64_read_u32(p + 4);
+    if (!nbucket || !nchain || nchain > limit) return -1;
+    words = 2ULL + nbucket + nchain;
+    if (!in_range_u64(lib->min_vaddr, lib->memsz, va, words * 4ULL)) return -1;
+    /* A valid bucket or chain index is either STN_UNDEF (0) or < nchain. */
+    for (uint64_t i = 2; i < words; i++) {
+        if (arm64_read_u32(p + i * 4ULL) >= nchain) return -1;
+    }
+    *count = nchain;
+    return 0;
+}
+static int arm64_gnu_hash_count(const arm64_lib *lib, uint64_t va,
+                              size_t limit, size_t *count) {
+    const uint8_t *p, *buckets, *chains;
+    uint32_t nbucket, symoffset, bloom_size, bloom_shift, highest = 0;
+    uint64_t fixed_size;
+    size_t chain_capacity, index;
+    if (!in_range_u64(lib->min_vaddr, lib->memsz, va, 16)) return -1;
+    p = lib->mem + (va - lib->min_vaddr);
+    nbucket = arm64_read_u32(p);
+    symoffset = arm64_read_u32(p + 4);
+    bloom_size = arm64_read_u32(p + 8);
+    bloom_shift = arm64_read_u32(p + 12);
+    if (!nbucket || !symoffset || symoffset > limit || !bloom_size ||
+        (bloom_size & (bloom_size - 1)) || bloom_shift >= 32) return -1;
+    /* ELF64 bloom words are 8 bytes. Use widened arithmetic before adding. */
+    fixed_size = 16ULL + (uint64_t)bloom_size * 8ULL + (uint64_t)nbucket * 4ULL;
+    if (!in_range_u64(lib->min_vaddr, lib->memsz, va, fixed_size)) return -1;
+    buckets = p + 16ULL + (uint64_t)bloom_size * 8ULL;
+    chains = p + fixed_size;
+    for (uint32_t i = 0; i < nbucket; i++) {
+        uint32_t b = arm64_read_u32(buckets + (uint64_t)i * 4ULL);
+        if (b && (b < symoffset || b >= limit)) return -1;
+        if (b > highest) highest = b;
+    }
+    if (!highest) { *count = symoffset; return 0; }
+    /* GNU hash orders hashed symbols by bucket. The highest starting index
+     * therefore belongs to the final chain. Bound its walk by both the
+     * symbol table capacity and the available chain bytes. */
+    chain_capacity = (lib->memsz - (size_t)(va - lib->min_vaddr) - (size_t)fixed_size) / 4;
+    for (index = (size_t)(highest - symoffset);
+         index < chain_capacity && index < limit - symoffset; index++) {
+        if (arm64_read_u32(chains + index * 4) & 1u) {
+            *count = (size_t)symoffset + index + 1;
+            return 0;
+        }
+    }
+    return -1;
 }
 
 static const char *lib_sym_name(const arm64_lib *lib, uint32_t st_name) {
@@ -365,15 +435,20 @@ SYSV int32_t afw_arm64_load(const char *path) {
         uint64_t sym_va = 0, str_va = 0, str_sz = 0, rela_va = 0, relasz = 0, jmprel_va = 0, pltrelsz = 0;
         uint64_t relr_va = 0, relrsz = 0;
         uint64_t relaent = sizeof(elf64_rela), relrent = 8, pltrel = DT_RELA;
-        int terminated = 0;
+        uint64_t syment = sizeof(elf64_sym), hash_va = 0, gnu_hash_va = 0;
+        int terminated = 0, have_sym = 0, have_str = 0, have_strsz = 0;
+        int have_hash = 0, have_gnu_hash = 0;
         for (size_t k = 0; k * sizeof(elf64_dyn) + sizeof(elf64_dyn) <= (size_t)dyn_sz; k++) {
             elf64_dyn dk;
             memcpy(&dk, dyn_base + k * sizeof(elf64_dyn), sizeof dk);
             if (dk.d_tag == DT_NULL) { terminated = 1; break; }
             switch (dk.d_tag) {
-            case DT_SYMTAB:      sym_va = dk.d_val; break;
-            case DT_STRTAB:      str_va = dk.d_val; break;
-            case DT_STRSZ:       str_sz = dk.d_val; break;
+            case DT_SYMTAB:      sym_va = dk.d_val; have_sym = 1; break;
+            case DT_STRTAB:      str_va = dk.d_val; have_str = 1; break;
+            case DT_STRSZ:       str_sz = dk.d_val; have_strsz = 1; break;
+            case DT_SYMENT:      syment = dk.d_val; break;
+            case DT_HASH:        hash_va = dk.d_val; have_hash = 1; break;
+            case DT_GNU_HASH:    gnu_hash_va = dk.d_val; have_gnu_hash = 1; break;
             case DT_RELA:        rela_va = dk.d_val; break;
             case DT_RELASZ:      relasz = dk.d_val; break;
             case DT_RELAENT:     relaent = dk.d_val; break;
@@ -398,16 +473,30 @@ SYSV int32_t afw_arm64_load(const char *path) {
             (init_arr_sz && (init_arr_sz % 8 != 0 ||
                              !in_range_u64(tmp.min_vaddr, tmp.memsz, init_arr_va, init_arr_sz))))
             goto invalid_dynamic;
-        if (in_range_u64(tmp.min_vaddr, tmp.memsz, sym_va, 1) &&
-            in_range_u64(tmp.min_vaddr, tmp.memsz, str_va, 1)) {
-            size_t max_str = tmp.memsz - (size_t)(str_va - tmp.min_vaddr);
+        if (have_sym || have_str || have_strsz || have_hash || have_gnu_hash) {
+            size_t limit, nsysv = 0, ngnu = 0;
+            if (!have_sym || !have_str || !have_strsz || !str_sz ||
+                syment != sizeof(elf64_sym) ||
+                !in_range_u64(tmp.min_vaddr, tmp.memsz, sym_va, sizeof(elf64_sym)) ||
+                !in_range_u64(tmp.min_vaddr, tmp.memsz, str_va, str_sz))
+                goto invalid_dynamic;
+            /* Distinct non-overlapping symbol and string tables. */
+            if (str_va <= sym_va && sym_va - str_va < str_sz) goto invalid_dynamic;
+            limit = (tmp.memsz - (size_t)(sym_va - tmp.min_vaddr)) / sizeof(elf64_sym);
+            if (str_va > sym_va && (str_va - sym_va) / sizeof(elf64_sym) < limit)
+                limit = (size_t)((str_va - sym_va) / sizeof(elf64_sym));
+            if (!limit) goto invalid_dynamic;
+            if (have_hash && arm64_sysv_hash_count(&tmp, hash_va, limit, &nsysv) != 0)
+                goto invalid_dynamic;
+            if (have_gnu_hash && arm64_gnu_hash_count(&tmp, gnu_hash_va,
+                                                     nsysv ? nsysv : limit, &ngnu) != 0)
+                goto invalid_dynamic;
             tmp.symtab = (const elf64_sym *)(tmp.mem + (sym_va - tmp.min_vaddr));
             tmp.strtab = (const char *)(tmp.mem + (str_va - tmp.min_vaddr));
-            tmp.strsz  = (str_sz > 0 && str_sz <= max_str) ? (size_t)str_sz : max_str;
-            if (str_va > sym_va)
-                tmp.nsyms = (size_t)((str_va - sym_va) / sizeof(elf64_sym));
-            else
-                tmp.nsyms = (tmp.memsz - (size_t)(sym_va - tmp.min_vaddr)) / sizeof(elf64_sym);
+            tmp.strsz = (size_t)str_sz;
+            /* Legacy hashless objects retain the previous bounded heuristic;
+             * the hash-derived count is authoritative whenever present. */
+            tmp.nsyms = nsysv ? nsysv : (ngnu ? ngnu : limit);
         }
         if (relrsz >= 8 && in_range_u64(tmp.min_vaddr, tmp.memsz, relr_va, relrsz)) {
             const uint8_t *rp = tmp.mem + (relr_va - tmp.min_vaddr);
