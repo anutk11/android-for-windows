@@ -145,7 +145,7 @@ public final class AfwLauncher {
                         if (svc == null) {
                             Class<?> cls = Class.forName(targetCls, true, getAppClassLoader());
                             svc = (android.app.Service) cls.getDeclaredConstructor().newInstance();
-                            svc.attachInternal(sApp != null ? sApp : from, sApp);
+                            svc.attachInternal(sApplication != null ? sApplication : from, sApplication);
                             sRunningServices.put(targetCls, svc);
                             created = true;
                         }
@@ -246,7 +246,7 @@ public final class AfwLauncher {
             Runnable r = new Runnable() {
                 @Override public void run() {
                     try {
-                        e.receiver.onReceive(ctx != null ? ctx : sApp, intent);
+                        e.receiver.onReceive(ctx != null ? ctx : sApplication, intent);
                     } catch (Throwable t) {
                         System.err.println("[afw] BroadcastReceiver.onReceive error: " + t);
                     }
