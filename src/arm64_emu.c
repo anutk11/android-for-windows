@@ -971,7 +971,7 @@ static uint64_t fcvtzu_sat(double dv, int sf) {
     }
 }
 
-static void handle_import_call(arm64_cpu *c, uint64_t idx) {
+static int handle_import_call(arm64_cpu *c, uint64_t idx) {
     char nm[96];
     nm[0] = '\0';
     afw_libs_rdlock();
@@ -980,7 +980,39 @@ static void handle_import_call(arm64_cpu *c, uint64_t idx) {
         nm[sizeof(nm) - 1] = '\0';
     }
     afw_libs_rdunlock();
-    if (!nm[0]) { c->x[0] = 0; return; }
+    if (!nm[0]) return -1;
+
+    /* Bionic FORTIFY supplies object sizes, not guest-memory permissions.
+     * Check its contract before invoking a host routine. SIZE_MAX means
+     * that the caller has no known compile-time object bound. */
+    if (strcmp(nm, "__memcpy_chk") == 0 || strcmp(nm, "__memmove_chk") == 0 ||
+        strcmp(nm, "__memset_chk") == 0) {
+        if (c->x[2] > c->x[3] ||
+            (c->x[2] && (!c->x[0] || (!c->x[1] && strcmp(nm, "__memset_chk") != 0))))
+            goto fortify_failure;
+    } else if (strcmp(nm, "__strlen_chk") == 0) {
+        const char *str = (const char *)(uintptr_t)c->x[0];
+        if (!str || (c->x[1] != SIZE_MAX && !memchr(str, 0, (size_t)c->x[1])))
+            goto fortify_failure;
+    } else if (strcmp(nm, "__strcpy_chk") == 0 || strcmp(nm, "__strcat_chk") == 0) {
+        char *dst = (char *)(uintptr_t)c->x[0];
+        const char *str = (const char *)(uintptr_t)c->x[1];
+        size_t cap = (size_t)c->x[2];
+        if (!dst || !str) goto fortify_failure;
+        if (cap != SIZE_MAX) {
+            size_t used = 0;
+            if (strcmp(nm, "__strcat_chk") == 0) {
+                const char *nul = (const char *)memchr(dst, 0, cap);
+                if (!nul) goto fortify_failure;
+                used = (size_t)(nul - dst);
+            }
+            /* Inspect only up to the remaining destination capacity.
+             * Do not modify the destination before the bound is established. */
+            size_t i = 0;
+            while (i < cap - used && str[i]) ++i;
+            if (i == cap - used) goto fortify_failure;
+        }
+    }
 
     /* String & memory functions (including Bionic FORTIFY variants, NULL/zero-len safe) */
     if (strcmp(nm, "strlen") == 0 || strcmp(nm, "__strlen_chk") == 0) {
@@ -1168,11 +1200,15 @@ static void handle_import_call(arm64_cpu *c, uint64_t idx) {
         c->x[0] = 0;
     } else if (strcmp(nm, "__stack_chk_fail") == 0 || strcmp(nm, "abort") == 0) {
         fprintf(stderr, "[arm64] guest called %s\n", nm);
-        c->pc = ARM64_RET_SENTINEL;
-        c->x[0] = (uint64_t)-1;
+        return -1;
     } else {
         c->x[0] = 0;
     }
+    return 0;
+
+fortify_failure:
+    fprintf(stderr, "[arm64] FORTIFY bounds violation: %s\n", nm);
+    return -1;
 }
 
 SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
@@ -1223,20 +1259,24 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
             goto done;
         }
         if (cpu.pc >= ARM64_IMPORT_BASE && cpu.pc < ARM64_IMPORT_END) {
-            handle_import_call(&cpu, (cpu.pc - ARM64_IMPORT_BASE) / 4ULL);
-            if (cpu.pc != ARM64_RET_SENTINEL) cpu.pc = cpu.x[30];
+            if ((cpu.pc & 3u) != 0 ||
+                handle_import_call(&cpu, (cpu.pc - ARM64_IMPORT_BASE) / 4ULL) != 0) {
+                ret_code = -12; /* guest import failed; not a normal RET */
+                goto done;
+            }
+            cpu.pc = cpu.x[30];
             steps++;
             continue;
         }
         if (cpu.pc >= ARM64_JNI_BASE && cpu.pc < ARM64_JNI_END) {
-            if (jni_cb) {
-                int32_t slot = (int32_t)((cpu.pc - ARM64_JNI_BASE) / 4ULL);
-                double da[8];
-                for (int k = 0; k < 8; k++) da[k] = cpu.v[k].d[0];
-                cpu.x[0] = jni_cb(slot, cpu.x, da, jni_ud);
-            } else {
-                cpu.x[0] = 0;
+            uint64_t slot = (cpu.pc - ARM64_JNI_BASE) / 4ULL;
+            if (!jni_cb || (cpu.pc & 3u) != 0 || slot >= 256) {
+                ret_code = -12; /* invalid JNI dispatch */
+                goto done;
             }
+            double da[8];
+            for (int k = 0; k < 8; k++) da[k] = cpu.v[k].d[0];
+            cpu.x[0] = jni_cb((int32_t)slot, cpu.x, da, jni_ud);
             cpu.pc = cpu.x[30];
             steps++;
             continue;

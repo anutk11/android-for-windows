@@ -389,11 +389,132 @@ static void test_elf_dependencies(void) {
                             afw_arm64_unload(provider) == 0);
 }
 
+
+/* Obtain a real import sentinel through the normal loader, then invoke it
+ * with the public CPU interface. No test-only hook into the import table. */
+static int load_checked_import(const char *name, uint64_t *pc) {
+    uint8_t b[512];
+    size_t n = strlen(name);
+    uint64_t slot;
+    int handle;
+    *pc = 0;
+    if (n > 19) return -1;
+    elf_dependency_fixture(b, 0);
+    memset(b + 0x1d0, 0, 48);
+    memcpy(b + 0x1d1, name, n);
+    b[0x1d2 + n] = 'p';
+    elf_put(b + 0x1b0, n + 2, 4);
+    elf_put(b + 0xd8, n + 4, 8); /* DT_STRSZ */
+    elf_put(b + 0xf8, 0x1e8, 8); /* DT_HASH */
+    elf_put(b + 0x1e8, 1, 4); elf_put(b + 0x1ec, 3, 4);
+    elf_put(b + 0x1f0, 1, 4); elf_put(b + 0x1f8, 2, 4);
+    handle = load_dependency_fixture(b);
+    if (handle <= 0) return handle;
+    slot = afw_arm64_sym(handle, "p");
+    if (!slot) { afw_arm64_unload(handle); return -1; }
+    memcpy(pc, (const void *)(uintptr_t)slot, 8);
+    return handle;
+}
+static void test_checked_imports(void) {
+    static const char *const names[] = {"__memcpy_chk", "__memmove_chk", "__memset_chk"};
+    const char input[] = "abcde";
+    char dst[8];
+    uint64_t pc, args[8] = {0}, result;
+    int h, rc;
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i) {
+        h = load_checked_import(names[i], &pc);
+        check("FORTIFY memory import resolves", h > 0 && pc != 0);
+        if (h <= 0) continue;
+        memset(dst, '#', sizeof dst);
+        args[0] = (uint64_t)(uintptr_t)dst;
+        args[1] = i == 2 ? 'x' : (uint64_t)(uintptr_t)input;
+        args[2] = 5; args[3] = 4;
+        result = UINT64_C(0x1234);
+        rc = afw_arm64_exec(pc, args, NULL, NULL, NULL, &result, NULL);
+        check("FORTIFY oversized memory operation fails without writing",
+              rc < 0 && result == UINT64_C(0x1234) && memcmp(dst, "########", 8) == 0);
+        args[2] = 4;
+        rc = afw_arm64_exec(pc, args, NULL, NULL, NULL, &result, NULL);
+        check("FORTIFY exact-size memory operation succeeds",
+              rc == 0 && result == args[0] &&
+              memcmp(dst, i == 2 ? "xxxx####" : "abcd####", 8) == 0);
+        check("FORTIFY memory fixture unloads", afw_arm64_unload(h) == 0);
+    }
+    h = load_checked_import("__strcpy_chk", &pc);
+    check("FORTIFY strcpy import resolves", h > 0 && pc != 0);
+    if (h > 0) {
+        memset(dst, '#', sizeof dst);
+        args[0] = (uint64_t)(uintptr_t)dst;
+        args[1] = (uint64_t)(uintptr_t)input;
+        args[2] = 5;
+        check("FORTIFY strcpy refuses missing NUL space",
+              afw_arm64_exec(pc, args, NULL, NULL, NULL, NULL, NULL) < 0 &&
+              memcmp(dst, "########", 8) == 0);
+        args[2] = 6;
+        check("FORTIFY strcpy includes NUL in capacity",
+              afw_arm64_exec(pc, args, NULL, NULL, NULL, NULL, NULL) == 0 &&
+              memcmp(dst, "abcde\0##", 8) == 0);
+        check("FORTIFY strcpy fixture unloads", afw_arm64_unload(h) == 0);
+    }
+    h = load_checked_import("__strcat_chk", &pc);
+    check("FORTIFY strcat import resolves", h > 0 && pc != 0);
+    if (h > 0) {
+        memcpy(dst, "x\0######", 8);
+        args[0] = (uint64_t)(uintptr_t)dst;
+        args[1] = (uint64_t)(uintptr_t)input;
+        args[2] = 6;
+        check("FORTIFY strcat refuses insufficient remaining capacity",
+              afw_arm64_exec(pc, args, NULL, NULL, NULL, NULL, NULL) < 0 &&
+              memcmp(dst, "x\0######", 8) == 0);
+        args[2] = 7;
+        check("FORTIFY strcat succeeds with exact capacity",
+              afw_arm64_exec(pc, args, NULL, NULL, NULL, NULL, NULL) == 0 &&
+              memcmp(dst, "xabcde\0#", 8) == 0);
+        memset(dst, '#', sizeof dst);
+        args[2] = 8;
+        check("FORTIFY strcat refuses unterminated destination",
+              afw_arm64_exec(pc, args, NULL, NULL, NULL, NULL, NULL) < 0 &&
+              memcmp(dst, "########", 8) == 0);
+        check("FORTIFY strcat fixture unloads", afw_arm64_unload(h) == 0);
+    }
+    h = load_checked_import("__strlen_chk", &pc);
+    check("FORTIFY strlen import resolves", h > 0 && pc != 0);
+    if (h > 0) {
+        args[0] = (uint64_t)(uintptr_t)input; args[1] = 5;
+        check("FORTIFY strlen refuses missing NUL in object",
+              afw_arm64_exec(pc, args, NULL, NULL, NULL, NULL, NULL) < 0);
+        args[1] = sizeof input;
+        check("FORTIFY strlen accepts NUL inside bound",
+              afw_arm64_exec(pc, args, NULL, NULL, NULL, &result, NULL) == 0 && result == 5);
+        check("FORTIFY strlen fixture unloads", afw_arm64_unload(h) == 0);
+    }
+    h = load_checked_import("abort", &pc);
+    check("abort import resolves", h > 0 && pc != 0);
+    if (h > 0) {
+        result = UINT64_C(0x1234);
+        check("guest abort is not reported as normal RET",
+              afw_arm64_exec(pc, NULL, NULL, NULL, NULL, &result, NULL) < 0 &&
+              result == UINT64_C(0x1234));
+        check("abort fixture unloads", afw_arm64_unload(h) == 0);
+    }
+    check("unregistered import index fails",
+          afw_arm64_exec(UINT64_C(0xFFFF10000000FFFC), NULL, NULL, NULL, NULL, NULL, NULL) < 0);
+    check("JNI sentinel without callback fails",
+          afw_arm64_exec(UINT64_C(0xFFFF200000000000), NULL, NULL, NULL, NULL, NULL, NULL) < 0);
+    {
+        int called = -1;
+        check("out-of-range JNI slot fails without calling callback",
+              afw_arm64_exec(UINT64_C(0xFFFF200000000400), NULL, NULL, mock_jni_cb, &called, NULL, NULL) < 0 &&
+              called == -1);
+    }
+}
+
 int main(void) {
     test_elf_validation();
     test_elf_symbols();
     test_elf_aps2();
     test_elf_dependencies();
+    test_checked_imports();
     /* Test 1: ARM64 tight loop sum(1..n) = n*(n+1)/2 for n=10 (JIT + Interp) and n=100000 (JIT)
      *   mov x1, #0          ; 0xD2800001
      * loop:
