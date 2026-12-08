@@ -508,11 +508,10 @@ SYSV int32_t afw_host_poll_event(afw_host_event *ev_out) {
         static int s_inject_last_frame = -1;
         if (g_frames <= 1) s_inject_last_frame = -1;
         if (g_inject_idx < g_ninject && g_ev_head == g_ev_tail &&
-            g_frames != s_inject_last_frame &&
+            (!g_inject_is_swipe[g_inject_idx] || g_frames != s_inject_last_frame) &&
             (g_inject_stage > 0 || g_frames >= (2 + g_inject_idx * 25))) {
             int x1 = g_inject_x[g_inject_idx], y1 = g_inject_y[g_inject_idx];
             int x2 = g_inject_x2[g_inject_idx], y2 = g_inject_y2[g_inject_idx];
-            s_inject_last_frame = g_frames;
             if (!g_inject_is_swipe[g_inject_idx]) {
                 if (g_inject_stage == 0) {
                     ev_push(AFW_EV_TOUCH_DOWN, x1, y1, 0);
@@ -524,6 +523,7 @@ SYSV int32_t afw_host_poll_event(afw_host_event *ev_out) {
                 }
             } else {
                 const int steps = 5;
+                s_inject_last_frame = g_frames;
                 if (g_inject_stage == 0) {
                     ev_push(AFW_EV_TOUCH_DOWN, x1, y1, 0);
                     g_inject_stage = 1;
