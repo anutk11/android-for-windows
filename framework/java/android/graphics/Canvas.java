@@ -643,7 +643,10 @@ public class Canvas {
 
     public void drawRect(float l, float t, float r, float b, Paint p) {
         if (p == null) return;
+        BlendMode bm = p.getBlendMode();
+        boolean isClear = (bm == BlendMode.CLEAR);
         if (mDisplayList != null) {
+            if (isClear) return;
             int color = p.getColor();
             if (((color >>> 24) & 0xFF) == 0) return;
             syncMatrix();
@@ -651,6 +654,22 @@ public class Canvas {
             return;
         }
         if (mPixels == null) return;
+        if (isClear || bm == BlendMode.SRC) {
+            int x0 = Math.round(Math.min(mapX(l, t), mapX(r, b)));
+            int y0 = Math.round(Math.min(mapY(l, t), mapY(r, b)));
+            int x1 = Math.round(Math.max(mapX(l, t), mapX(r, b)));
+            int y1 = Math.round(Math.max(mapY(l, t), mapY(r, b)));
+            x0 = Math.max(Math.max(0, mClipL), x0);
+            y0 = Math.max(Math.max(0, mClipT), y0);
+            x1 = Math.min(Math.min(mW, mClipR), x1);
+            y1 = Math.min(Math.min(mH, mClipB), y1);
+            if (x0 < x1 && y0 < y1) {
+                int fill = isClear ? 0 : p.getColor();
+                for (int y = y0; y < y1; y++) Arrays.fill(mPixels, y * mW + x0, y * mW + x1, fill);
+                bumpTarget();
+            }
+            return;
+        }
         if (!isTranslateOnly()) {
             Path rectPath = new Path();
             rectPath.moveTo(l, t);
@@ -1185,8 +1204,22 @@ public class Canvas {
         return (a << 24) | (argb & 0x00FFFFFF);
     }
 
+    private static Bitmap applyColorFilter(Bitmap bmp, Paint p) {
+        if (bmp == null || p == null) return bmp;
+        ColorFilter cf = p.getColorFilter();
+        if (cf instanceof BlendModeColorFilter) {
+            BlendModeColorFilter bcf = (BlendModeColorFilter) cf;
+            BlendMode bm = bcf.getMode();
+            if (bm == BlendMode.SRC_IN || bm == BlendMode.SRC_ATOP || bm == BlendMode.SRC) {
+                return bmp.getTintedBitmap(bcf.getColor());
+            }
+        }
+        return bmp;
+    }
+
     public void drawBitmap(Bitmap bmp, float left, float top, Paint p) {
         if (bmp == null) return;
+        bmp = applyColorFilter(bmp, p);
         int paintAlpha = p != null ? p.getAlpha() : 255;
         if (paintAlpha <= 0) return;
         if (mDisplayList != null) {
@@ -1223,6 +1256,7 @@ public class Canvas {
 
     public void drawBitmap(Bitmap bmp, Matrix matrix, Paint p) {
         if (bmp == null) return;
+        bmp = applyColorFilter(bmp, p);
         int paintAlpha = p != null ? p.getAlpha() : 255;
         if (paintAlpha <= 0) return;
         int bw = bmp.getWidth(), bh = bmp.getHeight();
@@ -1271,6 +1305,7 @@ public class Canvas {
 
     public void drawBitmap(Bitmap bmp, Rect srcRect, Rect dstRect, Paint p) {
         if (bmp == null || dstRect == null || dstRect.isEmpty()) return;
+        bmp = applyColorFilter(bmp, p);
         int paintAlpha = p != null ? p.getAlpha() : 255;
         if (paintAlpha <= 0) return;
         int bw = bmp.getWidth(), bh = bmp.getHeight();
@@ -1354,6 +1389,7 @@ public class Canvas {
     public void drawBitmap(Bitmap bmp, Rect srcRect, RectF dstRect, Paint p) {
         if (bmp == null || dstRect == null || dstRect.isEmpty()) return;
         if (mDisplayList != null) {
+            bmp = applyColorFilter(bmp, p);
             int paintAlpha = p != null ? p.getAlpha() : 255;
             if (paintAlpha <= 0) return;
             int bw = bmp.getWidth(), bh = bmp.getHeight();

@@ -520,6 +520,29 @@ public final class ResourcePipelineTest {
         hwCan.restore();
         check("Canvas hardware-accelerated DisplayList records ops cleanly",
             hwCan.isHardwareAccelerated() && dl.getOpCount() > 10);
+
+        // Compose VectorPainter clears offscreen Bitmap via drawRect(Color.BLACK, BlendMode.CLEAR)
+        Bitmap iconBmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+        iconBmp.eraseColor(0xFF123456);
+        Canvas iconCan = new Canvas(iconBmp);
+        Paint clearP = new Paint();
+        clearP.setColor(0xFF000000);
+        clearP.setBlendMode(android.graphics.BlendMode.CLEAR);
+        iconCan.drawRect(0f, 0f, 16f, 16f, clearP);
+        check("Canvas.drawRect with BlendMode.CLEAR clears offscreen Bitmap to transparent",
+            iconBmp.getPixel(4, 4) == 0);
+
+        // SRC_IN icon tinting preserves alpha and replaces RGB
+        iconBmp.setPixel(4, 4, 0x80FFFFFF);
+        Bitmap tinted = iconBmp.getTintedBitmap(0xFF112233);
+        check("Bitmap.getTintedBitmap preserves alpha and applies tint RGB",
+            tinted.getPixel(0, 0) == 0 && tinted.getPixel(4, 4) == 0x80112233);
+
+        Paint metricP = new Paint();
+        metricP.setTextSize(72f);
+        Paint.FontMetrics fm = metricP.getFontMetrics();
+        check("Paint FontMetrics reflects full Roboto ascent height",
+            fm.ascent <= -72f * 0.90f && fm.descent >= 72f * 0.20f);
     }
 
     public static void main(String[] args) throws Exception {

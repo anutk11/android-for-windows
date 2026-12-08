@@ -461,16 +461,6 @@ public final class AfwLauncher {
                 if (bytes == null || bytes.length < 12) continue;
                 try {
                     if (AfwHost.gfxRegisterFont(name, bytes) == 0) count++;
-                    if (name.startsWith("assets/")) {
-                        AfwHost.gfxRegisterFont(name.substring("assets/".length()), bytes);
-                    }
-                    int slash = name.lastIndexOf('/');
-                    if (slash >= 0 && slash + 1 < name.length()) {
-                        String base = name.substring(slash + 1);
-                        AfwHost.gfxRegisterFont(base, bytes);
-                        int dot = base.lastIndexOf('.');
-                        if (dot > 0) AfwHost.gfxRegisterFont(base.substring(0, dot), bytes);
-                    }
                 } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}

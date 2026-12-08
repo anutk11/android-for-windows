@@ -571,18 +571,54 @@ public class Paint {
         bounds.set(0, (int) Math.floor(ascent()), (int) Math.ceil(w), (int) Math.ceil(descent()));
     }
 
-    public float ascent() { return -mTextSize * 0.85f; }
-    public float descent() { return mTextSize * 0.2f; }
+    private float mMetricSize = -1f;
+    private Typeface mMetricTypeface;
+    private boolean mMetricFakeBold;
+    private final float[] mMetricCache = new float[4]; /* [top, ascent, descent, bottom] */
+
+    private float[] ensureMetrics() {
+        boolean fb = (mFlags & FAKE_BOLD_TEXT_FLAG) != 0;
+        if (mMetricSize == mTextSize && mMetricTypeface == mTypeface && mMetricFakeBold == fb) {
+            return mMetricCache;
+        }
+        mMetricSize = mTextSize;
+        mMetricTypeface = mTypeface;
+        mMetricFakeBold = fb;
+        /* Default to Android 14 Roboto OpenType ratios (1900/2048 ascent, 500/2048 descent) */
+        mMetricCache[0] = -mTextSize * 1.056f;
+        mMetricCache[1] = -mTextSize * 0.928f;
+        mMetricCache[2] =  mTextSize * 0.244f;
+        mMetricCache[3] =  mTextSize * 0.271f;
+        try {
+            String fam = (mTypeface != null) ? mTypeface.getSystemFontFamilyName() : "sans-serif";
+            int weight = (mTypeface != null) ? mTypeface.getWeight() : 400;
+            if (fb && weight < 700) weight = 700;
+            boolean italic = mTypeface != null && mTypeface.isItalic();
+            float[] tmp = new float[4];
+            float w = com.afw.AfwHost.gfxMeasureText("Hg", fam, mTextSize, weight, italic, tmp);
+            if (w > 0f && tmp[1] < 0f && tmp[2] > 0f) {
+                mMetricCache[0] = tmp[0];
+                mMetricCache[1] = tmp[1];
+                mMetricCache[2] = tmp[2];
+                mMetricCache[3] = tmp[3];
+            }
+        } catch (Throwable ignored) {}
+        return mMetricCache;
+    }
+
+    public float ascent() { return ensureMetrics()[1]; }
+    public float descent() { return ensureMetrics()[2]; }
 
     public float getFontMetrics(FontMetrics metrics) {
+        float[] m = ensureMetrics();
         if (metrics != null) {
-            metrics.top = -mTextSize * 1.0f;
-            metrics.ascent = ascent();
-            metrics.descent = descent();
-            metrics.bottom = mTextSize * 0.25f;
+            metrics.top = m[0];
+            metrics.ascent = m[1];
+            metrics.descent = m[2];
+            metrics.bottom = m[3];
             metrics.leading = 0f;
         }
-        return descent() - ascent();
+        return m[2] - m[1];
     }
 
     public FontMetrics getFontMetrics() {
@@ -592,14 +628,15 @@ public class Paint {
     }
 
     public int getFontMetricsInt(FontMetricsInt fmi) {
+        float[] m = ensureMetrics();
         if (fmi != null) {
-            fmi.top = (int) Math.floor(-mTextSize * 1.0f);
-            fmi.ascent = (int) Math.floor(ascent());
-            fmi.descent = (int) Math.ceil(descent());
-            fmi.bottom = (int) Math.ceil(mTextSize * 0.25f);
+            fmi.top = (int) Math.floor(m[0]);
+            fmi.ascent = (int) Math.floor(m[1]);
+            fmi.descent = (int) Math.ceil(m[2]);
+            fmi.bottom = (int) Math.ceil(m[3]);
             fmi.leading = 0;
         }
-        return (int) Math.ceil(descent() - ascent());
+        return (int) Math.ceil(m[2] - m[1]);
     }
 
     public FontMetricsInt getFontMetricsInt() {
@@ -618,5 +655,8 @@ public class Paint {
         getFontMetricsInt(outMetrics);
     }
 
-    public float getFontSpacing() { return mTextSize * 1.25f; }
+    public float getFontSpacing() {
+        float[] m = ensureMetrics();
+        return Math.max(mTextSize * 1.18f, m[2] - m[1]);
+    }
 }

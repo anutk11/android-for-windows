@@ -230,10 +230,45 @@ public final class Bitmap {
     public boolean compress(CompressFormat format, int quality, OutputStream stream) { return false; }
     public void eraseColor(int c) { Arrays.fill(mPixels, c); mGeneration++; }
     public void eraseColor(long color) { Arrays.fill(mPixels, Color.toArgb(color)); mGeneration++; }
+    private Bitmap mTintedCache;
+    private int mTintedColor;
+    private int mTintedGen;
+
+    public Bitmap getTintedBitmap(int tintColor) {
+        if (mTintedCache != null && mTintedColor == tintColor && mTintedGen == mGeneration
+                && mTintedCache.mWidth == mWidth && mTintedCache.mHeight == mHeight) {
+            return mTintedCache;
+        }
+        Bitmap out = (mTintedCache != null && mTintedCache.mWidth == mWidth && mTintedCache.mHeight == mHeight)
+            ? mTintedCache : new Bitmap(mWidth, mHeight, Config.ARGB_8888);
+        int tintA = (tintColor >>> 24) & 0xFF;
+        int tintRgb = tintColor & 0x00FFFFFF;
+        int[] src = mPixels;
+        int[] dst = out.mPixels;
+        for (int i = 0; i < src.length; i++) {
+            int a = (src[i] >>> 24) & 0xFF;
+            if (a == 0) {
+                dst[i] = 0;
+            } else {
+                int oa = (tintA == 255) ? a : ((a * tintA + 127) / 255);
+                dst[i] = (oa << 24) | tintRgb;
+            }
+        }
+        out.bumpGeneration();
+        mTintedCache = out;
+        mTintedColor = tintColor;
+        mTintedGen = mGeneration;
+        return out;
+    }
+
     public void recycle() {
         if (!mRecycled) {
             mRecycled = true;
             try { com.afw.AfwHost.gfxDestroyTexture(mId); } catch (Throwable ignored) {}
+            if (mTintedCache != null) {
+                mTintedCache.recycle();
+                mTintedCache = null;
+            }
         }
     }
     public boolean isRecycled() { return mRecycled; }

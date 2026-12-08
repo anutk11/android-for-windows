@@ -193,6 +193,7 @@ public abstract class Context {
     public File getExternalCacheDir() { return getCacheDir(); }
     public File[] getExternalFilesDirs(String type) { return new File[] { getExternalFilesDir(type) }; }
     public File[] getExternalCacheDirs() { return new File[] { getExternalCacheDir() }; }
+    public File[] getExternalMediaDirs() { return new File[] { getExternalFilesDir(null) }; }
     public File getDataDir() {
         File f = getFilesDir().getParentFile();
         return f != null ? f : getFilesDir();

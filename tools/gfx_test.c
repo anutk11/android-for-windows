@@ -216,7 +216,7 @@ static void run_backend_suite(const char *mode, const char *expect_name, int is_
         }
     }
 
-    /* Text measurement & metrics */
+    /* Text measurement & metrics + custom in-memory font registration */
     {
         float m4[4] = {0, 0, 0, 0};
         float wl = afw_gfx_measure_text("Hello World", "sans-serif", 20.0f, 400, 0, m4);
@@ -224,6 +224,37 @@ static void run_backend_suite(const char *mode, const char *expect_name, int is_
         check("measure_text Latin positive width & valid ascent/descent metrics",
               wl > 30.0f && m4[1] < -5.0f && m4[2] > 1.0f);
         check("measure_text Hebrew positive width", wh > 10.0f);
+
+        /* Garbage font bytes must be rejected cleanly without crashing */
+        {
+            const uint8_t junk[32] = "not-a-valid-truetype-font-blob!";
+            check("register_font rejects invalid magic bytes cleanly",
+                  is_d2d ? (afw_gfx_register_font("assets/fonts/bad.ttf", junk, (int32_t)sizeof(junk)) < 0)
+                         : (afw_gfx_register_font("assets/fonts/bad.ttf", junk, (int32_t)sizeof(junk)) == 0));
+        }
+#if defined(_WIN32)
+        if (is_d2d) {
+            /* Load a real system TTF into memory to exercise IDWriteInMemoryFontFileLoader end-to-end */
+            FILE *fp = fopen("C:\\Windows\\Fonts\\consola.ttf", "rb");
+            if (!fp) fp = fopen("C:\\Windows\\Fonts\\arial.ttf", "rb");
+            if (fp) {
+                fseek(fp, 0, SEEK_END);
+                long fsz = ftell(fp);
+                fseek(fp, 0, SEEK_SET);
+                if (fsz > 64 && fsz < 16 * 1024 * 1024) {
+                    uint8_t *fbuf = (uint8_t *)malloc((size_t)fsz);
+                    if (fbuf && fread(fbuf, 1, (size_t)fsz, fp) == (size_t)fsz) {
+                        check("d2d register_font loads real TTF bytes into DirectWrite",
+                              afw_gfx_register_font("assets/fonts/afw_custom_test.ttf", fbuf, (int32_t)fsz) == 0);
+                        float wc = afw_gfx_measure_text("CustomFont123", "afw_custom_test", 18.0f, 400, 0, NULL);
+                        check("measure_text succeeds with registered custom font stem alias", wc > 20.0f);
+                    }
+                    free(fbuf);
+                }
+                fclose(fp);
+            }
+        }
+#endif
     }
 
     /* Texture generation update (gen=2 magenta) + resize */

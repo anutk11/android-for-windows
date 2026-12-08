@@ -227,6 +227,7 @@ static uint64_t g_tex_tick = 0;
 struct MemFontNode {
     char alias_lower[256];
     char base_lower[256];
+    char stem_lower[256];
     wchar_t family[128];
     uint8_t *bytes;
     uint32_t len;
@@ -405,19 +406,27 @@ static void extract_family_name_from_file(IDWriteFontFile *ff, wchar_t *out, siz
         IDWriteFontSet *fs = nullptr;
         if (SUCCEEDED(b->CreateFontSet(&fs)) && fs) {
             if (fs->GetFontCount() > 0) {
-                BOOL exists = FALSE;
-                IDWriteLocalizedStrings *strs = nullptr;
-                if (SUCCEEDED(fs->GetPropertyValues(0, DWRITE_FONT_PROPERTY_ID_FAMILY_NAME, &exists, &strs))
-                    && exists && strs && strs->GetCount() > 0) {
-                    UINT32 idx = 0;
-                    BOOL found = FALSE;
-                    if (FAILED(strs->FindLocaleName(L"en-us", &idx, &found)) || !found) idx = 0;
-                    UINT32 len = 0;
-                    if (SUCCEEDED(strs->GetStringLength(idx, &len)) && len > 0 && len + 1 < cap) {
-                        if (FAILED(strs->GetString(idx, out, (UINT32)cap))) out[0] = L'\0';
+                IDWriteFontCollection1 *col = nullptr;
+                if (SUCCEEDED(g_dw_factory5->CreateFontCollectionFromFontSet(fs, &col)) && col) {
+                    if (col->GetFontFamilyCount() > 0) {
+                        IDWriteFontFamily *fam = nullptr;
+                        if (SUCCEEDED(col->GetFontFamily(0, &fam)) && fam) {
+                            IDWriteLocalizedStrings *strs = nullptr;
+                            if (SUCCEEDED(fam->GetFamilyNames(&strs)) && strs && strs->GetCount() > 0) {
+                                UINT32 idx = 0;
+                                BOOL found = FALSE;
+                                if (FAILED(strs->FindLocaleName(L"en-us", &idx, &found)) || !found) idx = 0;
+                                UINT32 len = 0;
+                                if (SUCCEEDED(strs->GetStringLength(idx, &len)) && len > 0 && len + 1 < cap) {
+                                    if (FAILED(strs->GetString(idx, out, (UINT32)cap))) out[0] = L'\0';
+                                }
+                            }
+                            safe_release(strs);
+                            fam->Release();
+                        }
                     }
+                    col->Release();
                 }
-                safe_release(strs);
             }
             safe_release(fs);
         }
@@ -496,7 +505,8 @@ static void resolve_family_name(const char *family_utf8, int32_t *weight_io,
         for (MemFontNode *mf = g_mem_fonts_head; mf; mf = mf->next) {
             if (!mf->family[0]) continue;
             if (strcmp(mf->alias_lower, fl) == 0 ||
-                (base[0] && strcmp(mf->base_lower, base) == 0)) {
+                (base[0] && (strcmp(mf->base_lower, base) == 0 || strcmp(mf->stem_lower, base) == 0)) ||
+                (mf->stem_lower[0] && strcmp(mf->stem_lower, fl) == 0)) {
                 copy_wstr(out, cap, mf->family);
                 return;
             }
@@ -1210,8 +1220,19 @@ static int d2d_set_font_dir(const char *dir_utf8) {
     return 0;
 }
 
+static bool is_valid_sfnt_magic(const uint8_t *b, int32_t len) {
+    if (!b || len < 12) return false;
+    uint32_t tag = ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) |
+                   ((uint32_t)b[2] << 8)  | ((uint32_t)b[3]);
+    return tag == 0x00010000u || /* TrueType */
+           tag == 0x4F54544Fu || /* 'OTTO' OpenType CFF */
+           tag == 0x74727565u || /* 'true' Apple TrueType */
+           tag == 0x74797031u || /* 'typ1' */
+           tag == 0x74746366u;   /* 'ttcf' TrueType Collection */
+}
+
 static int d2d_register_font(const char *alias_utf8, const uint8_t *ttf_bytes, int32_t len) {
-    if (!alias_utf8 || !alias_utf8[0] || !ttf_bytes || len < 12) return -1;
+    if (!alias_utf8 || !alias_utf8[0] || !is_valid_sfnt_magic(ttf_bytes, len)) return -1;
     lock_gfx();
     if (!g_dw_factory5 || !g_mem_loader || !g_mem_loader_registered) {
         unlock_gfx();
@@ -1231,6 +1252,11 @@ static int d2d_register_font(const char *alias_utf8, const uint8_t *ttf_bytes, i
     if (!node) { unlock_gfx(); return -1; }
     memcpy(node->alias_lower, al, sizeof(node->alias_lower));
     to_lower_ascii_buf(find_basename(al), node->base_lower, sizeof(node->base_lower));
+    memcpy(node->stem_lower, node->base_lower, sizeof(node->stem_lower));
+    {
+        char *dot = strrchr(node->stem_lower, '.');
+        if (dot && dot > node->stem_lower) *dot = '\0';
+    }
     node->len = (uint32_t)len;
     node->bytes = (uint8_t *)malloc((size_t)len);
     if (!node->bytes) {
@@ -1248,6 +1274,20 @@ static int d2d_register_font(const char *alias_utf8, const uint8_t *ttf_bytes, i
         unlock_gfx();
         return -1;
     }
+
+    BOOL supported = FALSE;
+    DWRITE_FONT_FILE_TYPE ftype = DWRITE_FONT_FILE_TYPE_UNKNOWN;
+    DWRITE_FONT_FACE_TYPE facetype = DWRITE_FONT_FACE_TYPE_UNKNOWN;
+    UINT32 nfaces = 0;
+    if (FAILED(node->font_file->Analyze(&supported, &ftype, &facetype, &nfaces)) ||
+        !supported || nfaces == 0) {
+        safe_release(node->font_file);
+        free(node->bytes);
+        free(node);
+        unlock_gfx();
+        return -1;
+    }
+
     extract_family_name_from_file(node->font_file, node->family, sizeof(node->family) / sizeof(wchar_t));
     node->next = g_mem_fonts_head;
     g_mem_fonts_head = node;
