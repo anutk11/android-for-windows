@@ -1588,6 +1588,37 @@ int main(void) {
         run_both_modes("ARM64 INS byte from highest source lane", ins_byte, NULL, NULL, 0x22111111ULL, 0, 0.0);
     }
 
+    /* Signed and unsigned lane extraction: verify register width and reject reserved forms. */
+    {
+        static const struct {
+            const char *name;
+            uint32_t code[3];
+            uint64_t expected;
+        } cases[] = {
+            {"ARM64 SMOV Wd sign extends byte then zeroes high word", {0x4F04E400u, 0x0E1F2C00u, 0xD65F03C0u}, 0xFFFFFF80ULL},
+            {"ARM64 SMOV Xd sign extends byte", {0x4F04E400u, 0x4E1F2C00u, 0xD65F03C0u}, 0xFFFFFFFFFFFFFF80ULL},
+            {"ARM64 SMOV Xd sign extends word", {0x4F04E400u, 0x4E1C2C00u, 0xD65F03C0u}, 0xFFFFFFFF80808080ULL},
+            {"ARM64 UMOV Wd zero extends byte", {0x4F04E400u, 0x0E1F3C00u, 0xD65F03C0u}, 0x80ULL},
+            {"ARM64 UMOV Xd extracts full doubleword", {0x4F04E400u, 0x4E183C00u, 0xD65F03C0u}, 0x8080808080808080ULL},
+        };
+        static const uint32_t invalid[][2] = {
+            {0x4E1F3C00u, 0xD65F03C0u}, /* UMOV Xd from byte */
+            {0x0E183C00u, 0xD65F03C0u}, /* UMOV Wd from doubleword */
+            {0x0E1C2C00u, 0xD65F03C0u}, /* SMOV Wd from word */
+            {0x4E182C00u, 0xD65F03C0u}, /* SMOV Xd from doubleword */
+        };
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+            run_both_modes(cases[i].name, cases[i].code, NULL, NULL, cases[i].expected, 0, 0.0);
+        for (int jit = 0; jit <= 1; jit++) {
+            afw_arm64_set_jit(jit);
+            for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+                uint64_t r = 0;
+                check("ARM64 rejects reserved lane extraction encoding",
+                    afw_arm64_exec((uint64_t)(uintptr_t)invalid[i], NULL, NULL, NULL, NULL, &r, NULL) == -10);
+            }
+        }
+    }
+
     /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
     {
         static const uint64_t ro_val = 100ULL;
