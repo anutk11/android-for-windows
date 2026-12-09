@@ -1175,55 +1175,80 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     }
     case AFW_JNI_SLOT(NewObjectA):
     case AFW_JNI_SLOT(CallObjectMethodA):
+    case AFW_JNI_SLOT(CallNonvirtualObjectMethodA):
     case AFW_JNI_SLOT(CallStaticObjectMethodA):
     case AFW_JNI_SLOT(CallBooleanMethodA):
+    case AFW_JNI_SLOT(CallNonvirtualBooleanMethodA):
     case AFW_JNI_SLOT(CallStaticBooleanMethodA):
     case AFW_JNI_SLOT(CallByteMethodA):
+    case AFW_JNI_SLOT(CallNonvirtualByteMethodA):
     case AFW_JNI_SLOT(CallStaticByteMethodA):
     case AFW_JNI_SLOT(CallCharMethodA):
+    case AFW_JNI_SLOT(CallNonvirtualCharMethodA):
     case AFW_JNI_SLOT(CallStaticCharMethodA):
     case AFW_JNI_SLOT(CallShortMethodA):
+    case AFW_JNI_SLOT(CallNonvirtualShortMethodA):
     case AFW_JNI_SLOT(CallStaticShortMethodA):
     case AFW_JNI_SLOT(CallIntMethodA):
+    case AFW_JNI_SLOT(CallNonvirtualIntMethodA):
     case AFW_JNI_SLOT(CallStaticIntMethodA):
     case AFW_JNI_SLOT(CallLongMethodA):
+    case AFW_JNI_SLOT(CallNonvirtualLongMethodA):
     case AFW_JNI_SLOT(CallStaticLongMethodA):
     case AFW_JNI_SLOT(CallFloatMethodA):
+    case AFW_JNI_SLOT(CallNonvirtualFloatMethodA):
     case AFW_JNI_SLOT(CallStaticFloatMethodA):
     case AFW_JNI_SLOT(CallDoubleMethodA):
+    case AFW_JNI_SLOT(CallNonvirtualDoubleMethodA):
     case AFW_JNI_SLOT(CallStaticDoubleMethodA):
     case AFW_JNI_SLOT(CallVoidMethodA):
+    case AFW_JNI_SLOT(CallNonvirtualVoidMethodA):
     case AFW_JNI_SLOT(CallStaticVoidMethodA): {
         if (!x[1] || !arm64_known_ref(ctx, x[1]) || !x[2]) return -1;
-        jmethodID id = reinterpret_cast<jmethodID>(static_cast<uintptr_t>(x[2]));
         jobject receiver = object(x[1]);
         char kind = 0;
         bool is_static = false;
+        bool is_nonvirtual = false;
         const bool is_constructor = slot == AFW_JNI_SLOT(NewObjectA);
         switch (slot) {
         case AFW_JNI_SLOT(NewObjectA): kind = 'V'; break;
         case AFW_JNI_SLOT(CallStaticObjectMethodA): is_static = true; kind = 'L'; break;
         case AFW_JNI_SLOT(CallObjectMethodA): kind = 'L'; break;
+        case AFW_JNI_SLOT(CallNonvirtualObjectMethodA): is_nonvirtual = true; kind = 'L'; break;
         case AFW_JNI_SLOT(CallStaticBooleanMethodA): is_static = true; kind = 'Z'; break;
         case AFW_JNI_SLOT(CallBooleanMethodA): kind = 'Z'; break;
+        case AFW_JNI_SLOT(CallNonvirtualBooleanMethodA): is_nonvirtual = true; kind = 'Z'; break;
         case AFW_JNI_SLOT(CallStaticByteMethodA): is_static = true; kind = 'B'; break;
         case AFW_JNI_SLOT(CallByteMethodA): kind = 'B'; break;
+        case AFW_JNI_SLOT(CallNonvirtualByteMethodA): is_nonvirtual = true; kind = 'B'; break;
         case AFW_JNI_SLOT(CallStaticCharMethodA): is_static = true; kind = 'C'; break;
         case AFW_JNI_SLOT(CallCharMethodA): kind = 'C'; break;
+        case AFW_JNI_SLOT(CallNonvirtualCharMethodA): is_nonvirtual = true; kind = 'C'; break;
         case AFW_JNI_SLOT(CallStaticShortMethodA): is_static = true; kind = 'S'; break;
         case AFW_JNI_SLOT(CallShortMethodA): kind = 'S'; break;
+        case AFW_JNI_SLOT(CallNonvirtualShortMethodA): is_nonvirtual = true; kind = 'S'; break;
         case AFW_JNI_SLOT(CallStaticIntMethodA): is_static = true; kind = 'I'; break;
         case AFW_JNI_SLOT(CallIntMethodA): kind = 'I'; break;
+        case AFW_JNI_SLOT(CallNonvirtualIntMethodA): is_nonvirtual = true; kind = 'I'; break;
         case AFW_JNI_SLOT(CallStaticLongMethodA): is_static = true; kind = 'J'; break;
         case AFW_JNI_SLOT(CallLongMethodA): kind = 'J'; break;
+        case AFW_JNI_SLOT(CallNonvirtualLongMethodA): is_nonvirtual = true; kind = 'J'; break;
         case AFW_JNI_SLOT(CallStaticFloatMethodA): is_static = true; kind = 'F'; break;
         case AFW_JNI_SLOT(CallFloatMethodA): kind = 'F'; break;
+        case AFW_JNI_SLOT(CallNonvirtualFloatMethodA): is_nonvirtual = true; kind = 'F'; break;
         case AFW_JNI_SLOT(CallStaticDoubleMethodA): is_static = true; kind = 'D'; break;
         case AFW_JNI_SLOT(CallDoubleMethodA): kind = 'D'; break;
+        case AFW_JNI_SLOT(CallNonvirtualDoubleMethodA): is_nonvirtual = true; kind = 'D'; break;
         case AFW_JNI_SLOT(CallStaticVoidMethodA): is_static = true; kind = 'V'; break;
         case AFW_JNI_SLOT(CallVoidMethodA): kind = 'V'; break;
+        case AFW_JNI_SLOT(CallNonvirtualVoidMethodA): is_nonvirtual = true; kind = 'V'; break;
         default: return -1;
         }
+        if (is_nonvirtual && !arm64_ref_is(ctx, x[2], "java/lang/Class")) return -1;
+        const uint64_t id_bits = x[is_nonvirtual ? 3 : 2];
+        const uint64_t argv_bits = x[is_nonvirtual ? 4 : 3];
+        if (!id_bits) return -1;
+        jmethodID id = reinterpret_cast<jmethodID>(static_cast<uintptr_t>(id_bits));
         const Arm64MethodEntry *method = nullptr;
         for (size_t i = 0; i < ctx->method_count; ++i) {
             const auto &m = ctx->methods[i];
@@ -1232,14 +1257,16 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
                 continue;
             bool compatible = (is_static || is_constructor) ? env->IsSameObject(receiver, m.owner)
                                         : env->IsInstanceOf(receiver, m.owner);
+            if (compatible && is_nonvirtual)
+                compatible = env->IsSameObject(object(x[2]), m.owner) == JNI_TRUE;
             if (compatible) { method = &m; break; }
         }
-        if (!method || env->ExceptionCheck() || (method->argument_count && !x[3]))
+        if (!method || env->ExceptionCheck() || (method->argument_count && !argv_bits))
             return -1;
         static_assert(sizeof(jvalue) == 8, "JNI A argument layout");
         jvalue argv[255] = {};
         if (method->argument_count)
-            std::memcpy(argv, reinterpret_cast<const void *>(static_cast<uintptr_t>(x[3])),
+            std::memcpy(argv, reinterpret_cast<const void *>(static_cast<uintptr_t>(argv_bits)),
                         method->argument_count * sizeof(jvalue));
         for (size_t i = 0; i < method->argument_count; ++i) {
             if (!method->reference_args[i]) continue;
@@ -1257,24 +1284,24 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         jclass owner = method->owner;
         if (is_constructor) return track(env->NewObjectA(owner, id, argv));
         switch (kind) {
-        case 'L': return track(is_static ? env->CallStaticObjectMethodA(owner, id, argv) : env->CallObjectMethodA(receiver, id, argv));
-        case 'Z': result->x[0] = static_cast<jboolean>(is_static ? env->CallStaticBooleanMethodA(owner, id, argv) : env->CallBooleanMethodA(receiver, id, argv)); break;
-        case 'B': result->x[0] = static_cast<uint8_t>(is_static ? env->CallStaticByteMethodA(owner, id, argv) : env->CallByteMethodA(receiver, id, argv)); break;
-        case 'C': result->x[0] = static_cast<jchar>(is_static ? env->CallStaticCharMethodA(owner, id, argv) : env->CallCharMethodA(receiver, id, argv)); break;
-        case 'S': result->x[0] = static_cast<uint16_t>(is_static ? env->CallStaticShortMethodA(owner, id, argv) : env->CallShortMethodA(receiver, id, argv)); break;
-        case 'I': result->x[0] = static_cast<uint32_t>(is_static ? env->CallStaticIntMethodA(owner, id, argv) : env->CallIntMethodA(receiver, id, argv)); break;
-        case 'J': result->x[0] = static_cast<uint64_t>(is_static ? env->CallStaticLongMethodA(owner, id, argv) : env->CallLongMethodA(receiver, id, argv)); break;
+        case 'L': return track(is_static ? env->CallStaticObjectMethodA(owner, id, argv) : is_nonvirtual ? env->CallNonvirtualObjectMethodA(receiver, owner, id, argv) : env->CallObjectMethodA(receiver, id, argv));
+        case 'Z': result->x[0] = static_cast<jboolean>(is_static ? env->CallStaticBooleanMethodA(owner, id, argv) : is_nonvirtual ? env->CallNonvirtualBooleanMethodA(receiver, owner, id, argv) : env->CallBooleanMethodA(receiver, id, argv)); break;
+        case 'B': result->x[0] = static_cast<uint8_t>(is_static ? env->CallStaticByteMethodA(owner, id, argv) : is_nonvirtual ? env->CallNonvirtualByteMethodA(receiver, owner, id, argv) : env->CallByteMethodA(receiver, id, argv)); break;
+        case 'C': result->x[0] = static_cast<jchar>(is_static ? env->CallStaticCharMethodA(owner, id, argv) : is_nonvirtual ? env->CallNonvirtualCharMethodA(receiver, owner, id, argv) : env->CallCharMethodA(receiver, id, argv)); break;
+        case 'S': result->x[0] = static_cast<uint16_t>(is_static ? env->CallStaticShortMethodA(owner, id, argv) : is_nonvirtual ? env->CallNonvirtualShortMethodA(receiver, owner, id, argv) : env->CallShortMethodA(receiver, id, argv)); break;
+        case 'I': result->x[0] = static_cast<uint32_t>(is_static ? env->CallStaticIntMethodA(owner, id, argv) : is_nonvirtual ? env->CallNonvirtualIntMethodA(receiver, owner, id, argv) : env->CallIntMethodA(receiver, id, argv)); break;
+        case 'J': result->x[0] = static_cast<uint64_t>(is_static ? env->CallStaticLongMethodA(owner, id, argv) : is_nonvirtual ? env->CallNonvirtualLongMethodA(receiver, owner, id, argv) : env->CallLongMethodA(receiver, id, argv)); break;
         case 'F': {
-            jfloat v = is_static ? env->CallStaticFloatMethodA(owner, id, argv) : env->CallFloatMethodA(receiver, id, argv);
+            jfloat v = is_static ? env->CallStaticFloatMethodA(owner, id, argv) : is_nonvirtual ? env->CallNonvirtualFloatMethodA(receiver, owner, id, argv) : env->CallFloatMethodA(receiver, id, argv);
             std::memcpy(&result->v[0][0], &v, sizeof v);
             break;
         }
         case 'D': {
-            jdouble v = is_static ? env->CallStaticDoubleMethodA(owner, id, argv) : env->CallDoubleMethodA(receiver, id, argv);
+            jdouble v = is_static ? env->CallStaticDoubleMethodA(owner, id, argv) : is_nonvirtual ? env->CallNonvirtualDoubleMethodA(receiver, owner, id, argv) : env->CallDoubleMethodA(receiver, id, argv);
             std::memcpy(&result->v[0][0], &v, sizeof v);
             break;
         }
-        case 'V': if (is_static) env->CallStaticVoidMethodA(owner, id, argv); else env->CallVoidMethodA(receiver, id, argv); break;
+        case 'V': if (is_static) env->CallStaticVoidMethodA(owner, id, argv); else if (is_nonvirtual) env->CallNonvirtualVoidMethodA(receiver, owner, id, argv); else env->CallVoidMethodA(receiver, id, argv); break;
         default: return -1;
         }
         return env->ExceptionCheck() ? -1 : 0;
