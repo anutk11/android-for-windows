@@ -1427,6 +1427,12 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     default: break;
     }
     if (env->ExceptionCheck()) return -1;
+    if (slot == AFW_JNI_SLOT(GetJavaVM)) {
+        // The engine writes its stable guest JavaVM, never ART's host VM.
+        if (!x[1]) return -1;
+        result->x[0] = JNI_OK;
+        return 0;
+    }
     if (slot == AFW_JNI_SLOT(Throw)) {
         if (!arm64_ref_is(ctx, x[1], "java/lang/Throwable")) return -1;
         result->x[0] = static_cast<uint32_t>(env->Throw(static_cast<jthrowable>(object(x[1]))));
