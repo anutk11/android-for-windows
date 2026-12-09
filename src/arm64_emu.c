@@ -1698,6 +1698,7 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
                     goto done;
                 }
                 if (raw_cb((int32_t)slot, &frame, &result, jni_ud) != 0) {
+                    fprintf(stderr, "[arm64] JNI callback failed: slot=%llu\n", (unsigned long long)slot);
                     ret_code = -12;
                     goto done;
                 }
