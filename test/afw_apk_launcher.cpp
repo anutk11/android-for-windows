@@ -1036,6 +1036,14 @@ struct Arm64MethodEntry {
     jobjectArray parameter_types;
 };
 
+struct Arm64FieldEntry {
+    jfieldID id;
+    jclass owner;
+    jclass reference_type;
+    char kind;
+    bool is_static;
+};
+
 struct Arm64ReferenceCall {
     JNIEnv *env;
     jclass bridge_class;
@@ -1045,6 +1053,8 @@ struct Arm64ReferenceCall {
     size_t used;
     Arm64MethodEntry methods[128];
     size_t method_count;
+    Arm64FieldEntry fields[128];
+    size_t field_count;
     struct { uint64_t token; jobject pin; } globals[512];
     size_t global_count;
 };
@@ -1161,6 +1171,9 @@ static bool arm64_delete_ref(Arm64ReferenceCall *ctx, uint64_t ref) {
     if (!ref) return true;
     for (size_t i = 0; i < ctx->method_count; ++i)
         if (reinterpret_cast<uintptr_t>(ctx->methods[i].owner) == ref)
+            return false;
+    for (size_t i = 0; i < ctx->field_count; ++i)
+        if (reinterpret_cast<uintptr_t>(ctx->fields[i].owner) == ref)
             return false;
     for (size_t i = 0; i < ctx->used; ++i) {
         if (ctx->known[i] != ref) continue;
@@ -1663,6 +1676,228 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         if (env->ExceptionCheck()) std::memset(result, 0, sizeof *result);
         return 0;
     }
+    case AFW_JNI_SLOT(GetFieldID):
+    case AFW_JNI_SLOT(GetStaticFieldID): {
+        if (!arm64_ref_is(ctx, x[1], "java/lang/Class") || !x[2] || !x[3] ||
+            ctx->field_count >= sizeof ctx->fields / sizeof ctx->fields[0])
+            return -1;
+        const char *name = reinterpret_cast<const char *>(static_cast<uintptr_t>(x[2]));
+        const char *sig = reinterpret_cast<const char *>(static_cast<uintptr_t>(x[3]));
+        if (!*name || !*sig || *name == '<') return -1;
+        std::string descriptor = std::string("()") + sig;
+        afw_arm64_call_args packed{};
+        Arm64FieldEntry field{};
+        if (g_arm64_pack_jni_args(descriptor.c_str(), 0, nullptr, 0, nullptr, 0,
+                                 &packed, &field.kind) || field.kind == 'V')
+            return -1;
+        field.owner = static_cast<jclass>(object(x[1]));
+        field.is_static = slot == AFW_JNI_SLOT(GetStaticFieldID);
+        field.id = field.is_static ? env->GetStaticFieldID(field.owner, name, sig)
+                                   : env->GetFieldID(field.owner, name, sig);
+        if (env->ExceptionCheck()) return 0;
+        if (!field.id) return -1;
+        if (field.kind == 'L') {
+            jobject reflected = env->ToReflectedField(field.owner, field.id,
+                                            field.is_static ? JNI_TRUE : JNI_FALSE);
+            if (!reflected || env->ExceptionCheck()) return -1;
+            jclass cls = env->GetObjectClass(reflected);
+            jmethodID get_type = cls ? env->GetMethodID(cls, "getType", "()Ljava/lang/Class;") : nullptr;
+            field.reference_type = get_type ? static_cast<jclass>(
+                env->CallObjectMethodA(reflected, get_type, nullptr)) : nullptr;
+            if (cls) env->DeleteLocalRef(cls);
+            env->DeleteLocalRef(reflected);
+            if (!field.reference_type || env->ExceptionCheck()) return -1;
+        }
+        ctx->fields[ctx->field_count++] = field;
+        result->x[0] = reinterpret_cast<uintptr_t>(field.id);
+        return 0;
+    }
+    case AFW_JNI_SLOT(GetObjectField):
+    case AFW_JNI_SLOT(SetObjectField):
+    case AFW_JNI_SLOT(GetStaticObjectField):
+    case AFW_JNI_SLOT(SetStaticObjectField):
+    case AFW_JNI_SLOT(GetBooleanField):
+    case AFW_JNI_SLOT(SetBooleanField):
+    case AFW_JNI_SLOT(GetStaticBooleanField):
+    case AFW_JNI_SLOT(SetStaticBooleanField):
+    case AFW_JNI_SLOT(GetByteField):
+    case AFW_JNI_SLOT(SetByteField):
+    case AFW_JNI_SLOT(GetStaticByteField):
+    case AFW_JNI_SLOT(SetStaticByteField):
+    case AFW_JNI_SLOT(GetCharField):
+    case AFW_JNI_SLOT(SetCharField):
+    case AFW_JNI_SLOT(GetStaticCharField):
+    case AFW_JNI_SLOT(SetStaticCharField):
+    case AFW_JNI_SLOT(GetShortField):
+    case AFW_JNI_SLOT(SetShortField):
+    case AFW_JNI_SLOT(GetStaticShortField):
+    case AFW_JNI_SLOT(SetStaticShortField):
+    case AFW_JNI_SLOT(GetIntField):
+    case AFW_JNI_SLOT(SetIntField):
+    case AFW_JNI_SLOT(GetStaticIntField):
+    case AFW_JNI_SLOT(SetStaticIntField):
+    case AFW_JNI_SLOT(GetLongField):
+    case AFW_JNI_SLOT(SetLongField):
+    case AFW_JNI_SLOT(GetStaticLongField):
+    case AFW_JNI_SLOT(SetStaticLongField):
+    case AFW_JNI_SLOT(GetFloatField):
+    case AFW_JNI_SLOT(SetFloatField):
+    case AFW_JNI_SLOT(GetStaticFloatField):
+    case AFW_JNI_SLOT(SetStaticFloatField):
+    case AFW_JNI_SLOT(GetDoubleField):
+    case AFW_JNI_SLOT(SetDoubleField):
+    case AFW_JNI_SLOT(GetStaticDoubleField):
+    case AFW_JNI_SLOT(SetStaticDoubleField): {
+        if (!x[1] || !arm64_known_ref(ctx, x[1]) || !x[2]) return -1;
+        const jfieldID id = reinterpret_cast<jfieldID>(static_cast<uintptr_t>(x[2]));
+        const jobject receiver = object(x[1]);
+        char kind = 0;
+        bool is_static = false, set = false;
+        switch (slot) {
+        case AFW_JNI_SLOT(GetObjectField): kind = 'L'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetObjectField): kind = 'L'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticObjectField): kind = 'L'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticObjectField): kind = 'L'; is_static = true; set = true; break;
+        case AFW_JNI_SLOT(GetBooleanField): kind = 'Z'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetBooleanField): kind = 'Z'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticBooleanField): kind = 'Z'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticBooleanField): kind = 'Z'; is_static = true; set = true; break;
+        case AFW_JNI_SLOT(GetByteField): kind = 'B'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetByteField): kind = 'B'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticByteField): kind = 'B'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticByteField): kind = 'B'; is_static = true; set = true; break;
+        case AFW_JNI_SLOT(GetCharField): kind = 'C'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetCharField): kind = 'C'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticCharField): kind = 'C'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticCharField): kind = 'C'; is_static = true; set = true; break;
+        case AFW_JNI_SLOT(GetShortField): kind = 'S'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetShortField): kind = 'S'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticShortField): kind = 'S'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticShortField): kind = 'S'; is_static = true; set = true; break;
+        case AFW_JNI_SLOT(GetIntField): kind = 'I'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetIntField): kind = 'I'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticIntField): kind = 'I'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticIntField): kind = 'I'; is_static = true; set = true; break;
+        case AFW_JNI_SLOT(GetLongField): kind = 'J'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetLongField): kind = 'J'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticLongField): kind = 'J'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticLongField): kind = 'J'; is_static = true; set = true; break;
+        case AFW_JNI_SLOT(GetFloatField): kind = 'F'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetFloatField): kind = 'F'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticFloatField): kind = 'F'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticFloatField): kind = 'F'; is_static = true; set = true; break;
+        case AFW_JNI_SLOT(GetDoubleField): kind = 'D'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetDoubleField): kind = 'D'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticDoubleField): kind = 'D'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticDoubleField): kind = 'D'; is_static = true; set = true; break;
+        default: return -1;
+        }
+        const Arm64FieldEntry *field = nullptr;
+        for (size_t i = 0; i < ctx->field_count; ++i) {
+            const auto &f = ctx->fields[i];
+            if (f.id != id || f.kind != kind || f.is_static != is_static) continue;
+            if (is_static ? env->IsSameObject(receiver, f.owner) :
+                            env->IsInstanceOf(receiver, f.owner)) {
+                field = &f; break;
+            }
+        }
+        if (!field || env->ExceptionCheck()) return -1;
+        jclass owner = field->owner;
+        if (set) {
+            switch (kind) {
+            case 'L': {
+                if (!arm64_known_ref(ctx, x[3])) return -1;
+                jobject val = object(x[3]);
+                if (val && !env->IsInstanceOf(val, field->reference_type)) return -1;
+                if (env->ExceptionCheck()) return -1;
+                if (is_static) env->SetStaticObjectField(owner, id, val);
+                else env->SetObjectField(receiver, id, val);
+                break;
+            }
+            case 'Z': {
+                jboolean val;
+                val = static_cast<jboolean>(x[3]);
+                if (is_static) env->SetStaticBooleanField(owner, id, val);
+                else env->SetBooleanField(receiver, id, val);
+                break;
+            }
+            case 'B': {
+                jbyte val;
+                val = static_cast<jbyte>(x[3]);
+                if (is_static) env->SetStaticByteField(owner, id, val);
+                else env->SetByteField(receiver, id, val);
+                break;
+            }
+            case 'C': {
+                jchar val;
+                val = static_cast<jchar>(x[3]);
+                if (is_static) env->SetStaticCharField(owner, id, val);
+                else env->SetCharField(receiver, id, val);
+                break;
+            }
+            case 'S': {
+                jshort val;
+                val = static_cast<jshort>(x[3]);
+                if (is_static) env->SetStaticShortField(owner, id, val);
+                else env->SetShortField(receiver, id, val);
+                break;
+            }
+            case 'I': {
+                jint val;
+                val = static_cast<jint>(x[3]);
+                if (is_static) env->SetStaticIntField(owner, id, val);
+                else env->SetIntField(receiver, id, val);
+                break;
+            }
+            case 'J': {
+                jlong val;
+                val = static_cast<jlong>(x[3]);
+                if (is_static) env->SetStaticLongField(owner, id, val);
+                else env->SetLongField(receiver, id, val);
+                break;
+            }
+            case 'F': {
+                jfloat val;
+                std::memcpy(&val, &frame->v[0][0], sizeof val);
+                if (is_static) env->SetStaticFloatField(owner, id, val);
+                else env->SetFloatField(receiver, id, val);
+                break;
+            }
+            case 'D': {
+                jdouble val;
+                std::memcpy(&val, &frame->v[0][0], sizeof val);
+                if (is_static) env->SetStaticDoubleField(owner, id, val);
+                else env->SetDoubleField(receiver, id, val);
+                break;
+            }
+            default: return -1;
+            }
+            return 0;
+        }
+        switch (kind) {
+        case 'L': return track(is_static ? env->GetStaticObjectField(owner, id)
+                                        : env->GetObjectField(receiver, id));
+        case 'Z': result->x[0] = static_cast<uint8_t>(is_static ? env->GetStaticBooleanField(owner, id) : env->GetBooleanField(receiver, id)); break;
+        case 'B': result->x[0] = static_cast<uint8_t>(is_static ? env->GetStaticByteField(owner, id) : env->GetByteField(receiver, id)); break;
+        case 'C': result->x[0] = static_cast<uint16_t>(is_static ? env->GetStaticCharField(owner, id) : env->GetCharField(receiver, id)); break;
+        case 'S': result->x[0] = static_cast<uint16_t>(is_static ? env->GetStaticShortField(owner, id) : env->GetShortField(receiver, id)); break;
+        case 'I': result->x[0] = static_cast<uint32_t>(is_static ? env->GetStaticIntField(owner, id) : env->GetIntField(receiver, id)); break;
+        case 'J': result->x[0] = static_cast<uint64_t>(is_static ? env->GetStaticLongField(owner, id) : env->GetLongField(receiver, id)); break;
+        case 'F': {
+            jfloat val = is_static ? env->GetStaticFloatField(owner, id) : env->GetFloatField(receiver, id);
+            std::memcpy(&result->v[0][0], &val, sizeof val);
+            break;
+        }
+        case 'D': {
+            jdouble val = is_static ? env->GetStaticDoubleField(owner, id) : env->GetDoubleField(receiver, id);
+            std::memcpy(&result->v[0][0], &val, sizeof val);
+            break;
+        }
+        default: return -1;
+        }
+        if (env->ExceptionCheck()) std::memset(result, 0, sizeof *result);
+        return 0;
+    }
     case AFW_JNI_SLOT(FindClass): {
         if (!x[1]) return -1;
         const char *name = reinterpret_cast<const char *>(static_cast<uintptr_t>(x[1]));
@@ -1819,7 +2054,7 @@ static jobject JNICALL jni_arm64_call_typed(JNIEnv *env, jclass bridge_class, ji
     /* The enclosing Java native method already owns a local reference
      * frame. Returning a local reference directly is standard JNI.
      * Avoid a second frame/promotion across the translated boundary. */
-    if (env->EnsureLocalCapacity(1280) < 0) {
+    if (env->EnsureLocalCapacity(1536) < 0) {
         env->ReleaseStringUTFChars(jdesc, desc);
         return nullptr;
     }
