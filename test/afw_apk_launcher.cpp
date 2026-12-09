@@ -2744,6 +2744,72 @@ static jint JNICALL jni_arm64_unload(JNIEnv *env, jclass, jint handle) {
     return rc;
 }
 
+/* Android 14 Runtime.nativeLoad delegates to JVM_NativeLoad. Retain
+ * the original implementation for every non-AFW path. No ART code patch,
+ * no guessing offsets in ArtMethod, and no replacement of x86 libraries. */
+using fn_jvm_native_load = jstring (*)(JNIEnv *, jstring, jobject, jclass);
+static fn_jvm_native_load g_jvm_native_load;
+static jclass g_arm64_runtime_bridge;
+static jmethodID g_arm64_runtime_route;
+
+static jstring JNICALL arm64_runtime_native_load(JNIEnv *env, jclass,
+                                                jstring path, jobject loader, jclass caller) {
+    jvalue args[3] = {};
+    args[0].l = path; args[1].l = loader; args[2].l = caller;
+    jstring route = static_cast<jstring>(
+        env->CallStaticObjectMethodA(g_arm64_runtime_bridge, g_arm64_runtime_route, args));
+    if (env->ExceptionCheck()) return nullptr;
+    if (!route) return g_jvm_native_load(env, path, loader, caller);
+    if (env->GetStringLength(route) == 0) {
+        env->DeleteLocalRef(route);
+        return nullptr;
+    }
+    return route;
+}
+
+static jboolean JNICALL jni_arm64_install_runtime_hook(JNIEnv *env, jclass bridge) {
+    // Only called during launcher startup, before publishing the app loader.
+    if (g_arm64_runtime_bridge) return JNI_TRUE;
+    auto original = reinterpret_cast<fn_jvm_native_load>(
+        dlsym(RTLD_DEFAULT, "JVM_NativeLoad"));
+    if (!original) {
+        void *jvm = dlopen("libopenjdkjvm.so", RTLD_NOW);
+        if (jvm) original = reinterpret_cast<fn_jvm_native_load>(dlsym(jvm, "JVM_NativeLoad"));
+        // Keep the module loaded for the lifetime of the hook.
+    }
+    if (!original) {
+        std::fprintf(stderr, "[afw] WARN: JVM_NativeLoad unavailable; ARM64 routing disabled\n");
+        return JNI_FALSE;
+    }
+    jclass runtime = env->FindClass("java/lang/Runtime");
+    const char *descriptor = "(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/lang/Class;)Ljava/lang/String;";
+    jmethodID route = runtime ? env->GetStaticMethodID(bridge, "tryAutomaticLoad", descriptor) : nullptr;
+    jmethodID native_load = route ? env->GetStaticMethodID(runtime, "nativeLoad", descriptor) : nullptr;
+    jclass saved = native_load && !env->ExceptionCheck()
+        ? static_cast<jclass>(env->NewGlobalRef(bridge)) : nullptr;
+    if (!saved || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (saved) env->DeleteGlobalRef(saved);
+        if (runtime) env->DeleteLocalRef(runtime);
+        return JNI_FALSE;
+    }
+    g_jvm_native_load = original;
+    g_arm64_runtime_bridge = saved;
+    g_arm64_runtime_route = route;
+    JNINativeMethod hook = {const_cast<char *>("nativeLoad"), const_cast<char *>(descriptor),
+                            reinterpret_cast<void *>(arm64_runtime_native_load)};
+    int rc = env->RegisterNatives(runtime, &hook, 1);
+    env->DeleteLocalRef(runtime);
+    if (rc != JNI_OK || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        // Retain metadata if ART could have published the hook. Disable
+        // app path search (return false); existing paths still delegate.
+        std::fprintf(stderr, "[afw] WARN: Runtime.nativeLoad hook registration failed\n");
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
+}
+
 static jint JNICALL jni_arm64_call_int2(JNIEnv *env, jclass cls, jint handle, jstring jsym, jint a, jint b) {
     if (!g_arm64_sym || !g_arm64_exec || !jsym) return -999999;
     const char *sym = env->GetStringUTFChars(jsym, nullptr);
@@ -3328,6 +3394,7 @@ int main(int argc, char **argv) {
         static const JNINativeMethod arm64_methods[] = {
             { const_cast<char *>("load"),        const_cast<char *>("(Ljava/lang/String;)I"),                    reinterpret_cast<void *>(jni_arm64_load) },
             { const_cast<char *>("loadInitialized"), const_cast<char *>("(Ljava/lang/String;Ljava/lang/Class;)I"), reinterpret_cast<void *>(jni_arm64_load_initialized) },
+            { const_cast<char *>("installRuntimeHook"), const_cast<char *>("()Z"), reinterpret_cast<void *>(jni_arm64_install_runtime_hook) },
             { const_cast<char *>("unload"),      const_cast<char *>("(I)I"),                                     reinterpret_cast<void *>(jni_arm64_unload) },
             { const_cast<char *>("callInt2"),    const_cast<char *>("(ILjava/lang/String;II)I"),                 reinterpret_cast<void *>(jni_arm64_call_int2) },
             { const_cast<char *>("callString0"), const_cast<char *>("(ILjava/lang/String;)Ljava/lang/String;"),  reinterpret_cast<void *>(jni_arm64_call_string0) },
