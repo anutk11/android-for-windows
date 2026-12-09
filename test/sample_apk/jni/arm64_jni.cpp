@@ -343,6 +343,91 @@ Java_com_afw_sample_PlayerActivity_nativeArm64DoubleLeases(JNIEnv *env, jclass) 
     return 42;
 }
 
+
+/* Critical access may return a copy. Do not call unrelated JNI methods while
+ * a critical lease is held. COMMIT on a copy retains it until final release. */
+template<class T>
+static jint critical_roundtrip(JNIEnv *env, jarray array, T original, T changed) {
+    jboolean copy = JNI_FALSE;
+    auto *p = static_cast<T *>(env->GetPrimitiveArrayCritical(array, &copy));
+    if (!p || copy != JNI_TRUE || p[0] != original) return -1;
+    p[0] = changed;
+    env->ReleasePrimitiveArrayCritical(array, p, JNI_COMMIT);
+    p[0] = original;
+    env->ReleasePrimitiveArrayCritical(array, p, JNI_ABORT);
+    p = static_cast<T *>(env->GetPrimitiveArrayCritical(array, nullptr));
+    if (!p || p[0] != changed) return -2;
+    p[0] = original;
+    env->ReleasePrimitiveArrayCritical(array, p, 0);
+    return 42;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64CriticalBoolean(JNIEnv *env, jclass, jbooleanArray array) {
+    return critical_roundtrip<jboolean>(env, array, JNI_TRUE, JNI_FALSE);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64CriticalByte(JNIEnv *env, jclass, jbyteArray array) {
+    return critical_roundtrip<jbyte>(env, array, -17, 23);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64CriticalChar(JNIEnv *env, jclass, jcharArray array) {
+    return critical_roundtrip<jchar>(env, array, 0x1234, 0xabcd);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64CriticalShort(JNIEnv *env, jclass, jshortArray array) {
+    return critical_roundtrip<jshort>(env, array, -1234, 2345);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64CriticalInt(JNIEnv *env, jclass, jintArray array) {
+    return critical_roundtrip<jint>(env, array, 1234567, -8765432);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64CriticalLong(JNIEnv *env, jclass, jlongArray array) {
+    return critical_roundtrip<jlong>(env, array, 0x123456789abcdefLL, -0x123456789abLL);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64CriticalFloat(JNIEnv *env, jclass, jfloatArray array) {
+    return critical_roundtrip<jfloat>(env, array, 1.25f, -2.5f);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64CriticalDouble(JNIEnv *env, jclass, jdoubleArray array) {
+    return critical_roundtrip<jdouble>(env, array, -1.25, 2.5);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64CriticalNested(JNIEnv *env, jclass, jintArray array, jbyteArray empty) {
+    auto *a = static_cast<jint *>(env->GetPrimitiveArrayCritical(array, nullptr));
+    if (!a) return -1;
+    void *b = env->GetPrimitiveArrayCritical(empty, nullptr);
+    if (!b || b == a) return -2;
+    a[0] = 99;
+    env->ReleasePrimitiveArrayCritical(empty, b, JNI_ABORT);
+    env->ReleasePrimitiveArrayCritical(array, a, JNI_ABORT);
+    return 42;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64CriticalWrongFamily(JNIEnv *env, jclass, jintArray array) {
+    jint *p = static_cast<jint *>(env->GetPrimitiveArrayCritical(array, nullptr));
+    if (!p) return -1;
+    p[0] = 99;
+    env->ReleaseIntArrayElements(array, p, 0);
+    return 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64CriticalWrongType(JNIEnv *env, jclass, jobject input) {
+    return env->GetPrimitiveArrayCritical(reinterpret_cast<jarray>(input), nullptr) ? 1 : 0;
+}
+
 /* Use the real NDK libjnigraphics ABI and DT_NEEDED, not mock selectors. */
 extern "C" JNIEXPORT jint JNICALL
 Java_com_afw_sample_PlayerActivity_nativeArm64BitmapPixels(JNIEnv *env, jclass,

@@ -860,6 +860,38 @@ public class PlayerActivity extends AppCompatActivity {
                         return "RAW_PRIMITIVE_LEASE_ERR:" + kind + ":" + result;
                 }
                 Log.i(TAG, "ARM64 JNI all primitive array leases PASS");
+                String[] criticalKinds = {"Boolean", "Byte", "Char", "Short", "Int", "Long", "Float", "Double"};
+                Object[] criticalArrays = {new boolean[] {true}, new byte[] {-17}, new char[] {0x1234},
+                        new short[] {-1234}, new int[] {1234567}, new long[] {0x123456789abcdefL},
+                        new float[] {1.25f}, new double[] {-1.25}};
+                String criticalSymbol = "Java_com_afw_sample_PlayerActivity_nativeArm64Critical";
+                for (int ci = 0; ci < criticalKinds.length; ci++) {
+                    Object arr = criticalArrays[ci];
+                    Object originalValue = java.lang.reflect.Array.get(arr, 0);
+                    Object criticalResult = AfwArm64.callTyped(h, criticalSymbol + criticalKinds[ci],
+                            PlayerActivity.class, int.class, new Class<?>[] {arr.getClass()}, new Object[] {arr});
+                    if (!Integer.valueOf(42).equals(criticalResult) ||
+                            !originalValue.equals(java.lang.reflect.Array.get(arr, 0)))
+                        return "RAW_CRITICAL_ERR:" + criticalKinds[ci] + ":" + criticalResult;
+                }
+                int[] nestedCritical = {7};
+                Object nestedResult = AfwArm64.callTyped(h, criticalSymbol + "Nested",
+                        PlayerActivity.class, int.class, new Class<?>[] {int[].class, byte[].class},
+                        new Object[] {nestedCritical, new byte[0]});
+                if (!Integer.valueOf(42).equals(nestedResult) || nestedCritical[0] != 7)
+                    return "RAW_CRITICAL_NESTED_ERR";
+                boolean wrongCriticalFamily = false, wrongCriticalType = false;
+                try {
+                    AfwArm64.callTyped(h, criticalSymbol + "WrongFamily", PlayerActivity.class,
+                            int.class, new Class<?>[] {int[].class}, new Object[] {nestedCritical});
+                } catch (IllegalStateException expected) { wrongCriticalFamily = true; }
+                try {
+                    AfwArm64.callTyped(h, criticalSymbol + "WrongType", PlayerActivity.class,
+                            int.class, new Class<?>[] {Object.class}, new Object[] {new Object[1]});
+                } catch (IllegalStateException expected) { wrongCriticalType = true; }
+                if (!wrongCriticalFamily || !wrongCriticalType || nestedCritical[0] != 7)
+                    return "RAW_CRITICAL_REJECTION_ERR";
+                Log.i(TAG, "ARM64 JNI primitive critical leases PASS");
                 Bitmap nativeBitmap = Bitmap.createBitmap(2, 1, Bitmap.Config.ARGB_8888);
                 nativeBitmap.setPixel(0, 0, 0x80402010);
                 int nativeBitmapGen = nativeBitmap.getGenerationId();

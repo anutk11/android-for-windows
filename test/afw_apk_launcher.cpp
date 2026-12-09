@@ -1109,7 +1109,7 @@ struct Arm64ReferenceCall {
     bool named_exports;
     // Copy-based primitive array leases scoped to this guest invocation.
     // One shared slot and byte budget across all eight primitive kinds.
-    struct ArrayLease { jarray array; void *buffer; jsize length; size_t bytes; char kind; };
+    struct ArrayLease { jarray array; void *buffer; jsize length; size_t bytes; char kind; bool critical; };
     ArrayLease array_leases[128] = {};
     struct BitmapLease {
         jobject bitmap; // global pin owned by registry until unlock/cleanup
@@ -1816,7 +1816,7 @@ enum class Arm64ArrayOp { Acquire, Release, Read, Write };
 template<class Array, class Element, class Read, class Write>
 static int32_t arm64_primitive_array(Arm64ReferenceCall *ctx, Array array, char kind,
                                     Arm64ArrayOp op, const uint64_t *x,
-                                    afw_arm64_call_result *result, Read read, Write write) {
+                                    afw_arm64_call_result *result, Read read, Write write, bool critical = false) {
     JNIEnv *env = ctx->env;
     if (op == Arm64ArrayOp::Read || op == Arm64ArrayOp::Write) {
         jsize length = static_cast<jsize>(x[3]);
@@ -1852,7 +1852,7 @@ static int32_t arm64_primitive_array(Arm64ReferenceCall *ctx, Array array, char 
             env->DeleteLocalRef(pin);
             return -1;
         }
-        *available = {pin, buffer, length, bytes, kind};
+        *available = {pin, buffer, length, bytes, kind, critical};
         if (x[2]) *reinterpret_cast<jboolean *>(static_cast<uintptr_t>(x[2])) = JNI_TRUE;
         result->x[0] = reinterpret_cast<uintptr_t>(buffer);
         return 0;
@@ -1860,7 +1860,7 @@ static int32_t arm64_primitive_array(Arm64ReferenceCall *ctx, Array array, char 
     jint mode = static_cast<jint>(x[3]);
     if (!x[2] || (mode != 0 && mode != JNI_COMMIT && mode != JNI_ABORT)) return -1;
     for (auto &entry : ctx->array_leases) {
-        if (!entry.array || entry.kind != kind ||
+        if (!entry.array || entry.kind != kind || entry.critical != critical ||
             reinterpret_cast<uintptr_t>(entry.buffer) != x[2] ||
             !env->IsSameObject(entry.array, array)) continue;
         if (mode != JNI_ABORT && entry.length)
@@ -2473,6 +2473,29 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     AFW_ARRAY_CASE(Float, jfloat, "F")
     AFW_ARRAY_CASE(Double, jdouble, "D")
 #undef AFW_ARRAY_CASE
+    case AFW_JNI_SLOT(GetPrimitiveArrayCritical):
+    case AFW_JNI_SLOT(ReleasePrimitiveArrayCritical): {
+        // Copy rather than pin ART's moving heap across translated guest execution.
+        // Critical and Elements leases share the budget but cannot release one another.
+        auto op = slot == AFW_JNI_SLOT(GetPrimitiveArrayCritical) ? Arm64ArrayOp::Acquire : Arm64ArrayOp::Release;
+#define AFW_CRITICAL_CASE(Name, Type, Sig) \
+        if (arm64_ref_is(ctx, x[1], "[" Sig)) { \
+            return arm64_primitive_array<Type##Array, Type>(ctx, static_cast<Type##Array>(object(x[1])), Sig[0], op, x, result, \
+                [&](Type##Array a, jsize o, jsize n, Type *p) { env->Get##Name##ArrayRegion(a, o, n, p); }, \
+                [&](Type##Array a, jsize o, jsize n, const Type *p) { env->Set##Name##ArrayRegion(a, o, n, p); }, true); \
+        } \
+        if (env->ExceptionCheck()) return -1;
+        AFW_CRITICAL_CASE(Boolean, jboolean, "Z")
+        AFW_CRITICAL_CASE(Byte, jbyte, "B")
+        AFW_CRITICAL_CASE(Char, jchar, "C")
+        AFW_CRITICAL_CASE(Short, jshort, "S")
+        AFW_CRITICAL_CASE(Int, jint, "I")
+        AFW_CRITICAL_CASE(Long, jlong, "J")
+        AFW_CRITICAL_CASE(Float, jfloat, "F")
+        AFW_CRITICAL_CASE(Double, jdouble, "D")
+#undef AFW_CRITICAL_CASE
+        return -1;
+    }
     case AFW_JNI_SLOT(GetStringLength):
         if (!arm64_ref_is(ctx, x[1], "java/lang/String")) return -1;
         result->x[0] = static_cast<uint64_t>(env->GetStringLength(static_cast<jstring>(object(x[1]))));
