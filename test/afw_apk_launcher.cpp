@@ -1480,6 +1480,8 @@ static bool arm64_stage_registration(Arm64ReferenceCall *ctx, jclass owner,
     return true;
 }
 
+static bool arm64_unregister_class(Arm64ReferenceCall *ctx, jclass owner);
+
 static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args *frame,
                                         afw_arm64_call_result *result, void *ud) {
     auto *ctx = static_cast<Arm64ReferenceCall *>(ud);
@@ -1518,6 +1520,12 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     default: break;
     }
     if (env->ExceptionCheck()) return -1;
+    if (slot == AFW_JNI_SLOT(UnregisterNatives)) {
+        if (!arm64_ref_is(ctx, x[1], "java/lang/Class")) return -1;
+        bool ok = arm64_unregister_class(ctx, static_cast<jclass>(object(x[1])));
+        result->x[0] = static_cast<uint32_t>(ok ? JNI_OK : JNI_ERR);
+        return 0;
+    }
     if (slot == AFW_JNI_SLOT(RegisterNatives)) {
         if (!arm64_ref_is(ctx, x[1], "java/lang/Class")) return -1;
         bool ok = arm64_stage_registration(ctx, static_cast<jclass>(object(x[1])),
@@ -2128,14 +2136,69 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
 static constexpr size_t kArm64NativeSlots = 128;
 static constexpr size_t kArm64NativeStubSize = 16;
 static std::mutex g_arm64_native_lock;
+/* Serialize class-wide registration operations, separately from the
+ * invocation lock. Do not wait for running guests during unregister. */
+static std::mutex g_arm64_registration_lock;
 static struct Arm64NativeBinding {
     bool active;
+    bool pinned;
+    bool retired;
+    size_t invocations;
+    jint library_handle;
     uint64_t target;
     jclass owner, bridge, return_type;
     std::string descriptor;
     Arm64MethodEntry signature;
 } g_arm64_native_bindings[kArm64NativeSlots];
 static size_t g_arm64_native_used;
+
+/* Caller holds the native lock. A retired slot is never reused; keep
+ * the metadata and global class refs for VM lifetime. Release its code
+ * pin only after its last admitted invocation has finished. */
+static void arm64_release_retired(Arm64NativeBinding &binding) {
+    if (binding.retired && binding.pinned && !binding.invocations &&
+        g_arm64_unpin_native(binding.library_handle) == 0)
+        binding.pinned = false;
+}
+
+struct Arm64NativeInvocation {
+    Arm64NativeBinding *binding;
+    ~Arm64NativeInvocation() {
+        std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+        --binding->invocations;
+        arm64_release_retired(*binding);
+    }
+};
+
+static bool arm64_unregister_class(Arm64ReferenceCall *ctx, jclass owner) {
+    if (ctx->initializing || ctx->library_handle <= 0) return false;
+    JNIEnv *env = ctx->env;
+    std::lock_guard<std::mutex> serial(g_arm64_registration_lock);
+    std::vector<size_t> matched;
+    {
+        std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+        for (size_t i = 0; i < g_arm64_native_used; ++i) {
+            const auto &binding = g_arm64_native_bindings[i];
+            if (!binding.pinned || binding.retired ||
+                !env->IsSameObject(owner, binding.owner)) continue;
+            if (binding.library_handle != ctx->library_handle) return false;
+            matched.push_back(i);
+        }
+    }
+    if (matched.empty() || env->ExceptionCheck()) return false;
+    // JNI UnregisterNatives is class-wide, not a per-method operation.
+    // On failure, retain every pin and leave the bridge state intact.
+    if (env->UnregisterNatives(owner) != JNI_OK || env->ExceptionCheck())
+        return false;
+    std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+    for (size_t i : matched) {
+        auto &binding = g_arm64_native_bindings[i];
+        binding.active = false;
+        binding.retired = true;
+        arm64_release_retired(binding);
+    }
+    return true;
+}
 
 struct Arm64HostNativeFrame {
     uint64_t gp[6];
@@ -2158,22 +2221,29 @@ void afw_arm64_registered_dispatch(uint32_t slot, Arm64HostNativeFrame *frame) {
     JNIEnv *env = reinterpret_cast<JNIEnv *>(frame->gp[0]);
     jobject receiver = reinterpret_cast<jobject>(frame->gp[1]);
     if (!env || slot >= kArm64NativeSlots) return;
-    const Arm64NativeBinding *binding;
+    Arm64NativeBinding *binding;
     {
         std::lock_guard<std::mutex> lock(g_arm64_native_lock);
         binding = &g_arm64_native_bindings[slot];
         if (!binding->active) {
-            arm64_throw(env, "java/lang/UnsatisfiedLinkError", "Inactive ARM64 native binding");
-            return;
+            binding = nullptr;
+        } else {
+            ++binding->invocations;
         }
     }
-    // Published metadata is immutable; slots, pins and global refs are
-    // never reclaimed, including after an unsuccessful ART publication.
+    if (!binding) {
+        arm64_throw(env, "java/lang/UnsatisfiedLinkError", "Inactive ARM64 native binding");
+        return;
+    }
+    Arm64NativeInvocation invocation{binding};
+    // Immutable metadata and class refs survive retirement. The invocation
+    // guard keeps the library pin alive through guest execution.
     if (!receiver || env->EnsureLocalCapacity(1536) < 0) return;
     Arm64ReferenceCall ctx{};
     ctx.env = env;
     ctx.bridge_class = binding->bridge;
     ctx.declaring_class = binding->owner;
+    ctx.library_handle = binding->library_handle;
     uint64_t self = reinterpret_cast<uintptr_t>(receiver);
     if (!arm64_track_ref(&ctx, self)) return;
     uint64_t values[255] = {}, spill[255] = {};
@@ -2276,6 +2346,18 @@ static bool arm64_publish_registration(Arm64ReferenceCall *ctx, bool success) {
         }
     };
     if (!success) { release_pins(); return false; }
+    std::lock_guard<std::mutex> serial(g_arm64_registration_lock);
+    {
+        std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+        for (size_t i = 0; i < g_arm64_native_used; ++i) {
+            const auto &old = g_arm64_native_bindings[i];
+            if (old.pinned && !old.retired &&
+                env->IsSameObject(old.owner, ctx->registration_class)) {
+                release_pins();
+                return false;
+            }
+        }
+    }
     jclass owner = static_cast<jclass>(env->NewGlobalRef(ctx->registration_class));
     jclass bridge = owner && !env->ExceptionCheck()
         ? static_cast<jclass>(env->NewGlobalRef(ctx->bridge_class)) : nullptr;
@@ -2313,7 +2395,8 @@ static bool arm64_publish_registration(Arm64ReferenceCall *ctx, bool success) {
         methods.reserve(ctx->registrations.size());
         for (auto &entry : ctx->registrations) {
             size_t slot = g_arm64_native_used++;
-            g_arm64_native_bindings[slot] = {true, entry.target, owner, bridge,
+            g_arm64_native_bindings[slot] = {true, true, false, 0, ctx->library_handle,
+                                             entry.target, owner, bridge,
                                              return_types[slot - base], entry.descriptor, entry.signature};
             methods.push_back({const_cast<char *>(entry.name.c_str()),
                                const_cast<char *>(entry.descriptor.c_str()),
@@ -2381,6 +2464,7 @@ static jobject JNICALL jni_arm64_call_typed(JNIEnv *env, jclass bridge_class, ji
     ctx.env = env;
     ctx.bridge_class = bridge_class;
     ctx.declaring_class = receiver;
+    ctx.library_handle = handle;
     arm64_track_ref(&ctx, cls);
     const char *cursor = desc + 1;
     for (jsize i = 0; i < count; ++i) {
