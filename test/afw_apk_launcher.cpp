@@ -1191,9 +1191,9 @@ static bool arm64_track_ref(Arm64ReferenceCall *ctx, uint64_t ref,
 }
 
 /* Only refs created within the guest call may be explicitly deleted.
- * Keep the initial receiver/arguments and lookup classes live: a cached
- * method entry retains the actual lookup-class handle. Reject rather than
- * handing an invalid or stale handle to ART. */
+ * Keep the initial receiver/arguments live. Cached members now have
+ * independent global class roots, so their lookup locals may be deleted.
+ * Reject invalid or stale handles rather than handing them to ART. */
 static bool arm64_delete_ref(Arm64ReferenceCall *ctx, uint64_t ref) {
     if (!ref) return true;
     for (size_t i = 0; i < ctx->used; ++i) {
