@@ -820,6 +820,73 @@ static void test_jni_descriptor_packing(void) {
     afw_arm64_set_jit(1);
 }
 
+
+/* Realistic compiled JNI call sequence: x19/x20/x21 and stack data survive
+ * two callbacks, CMP/B.NE controls the second call, and the original
+ * object reference is returned. Assembled from a minimal C++ equivalent
+ * with clang 17 targeting aarch64-linux-android24; slot offsets 171/211. */
+typedef struct {
+    int calls;
+    int valid;
+    int32_t written;
+    int length;
+} ref_sequence_state;
+
+static SYSV int32_t reference_sequence_cb(int32_t slot, const afw_arm64_call_args *frame,
+                                      afw_arm64_call_result *result, void *ud) {
+    ref_sequence_state *st = (ref_sequence_state *)ud;
+    ++st->calls;
+    if (slot == 171 && st->calls == 1) {
+        st->valid = frame->x[1] == UINT64_C(0x11223344);
+        result->x[0] = (uint64_t)st->length;
+        return 0;
+    }
+    if (slot == 211 && st->calls == 2) {
+        const void *src = (const void *)(uintptr_t)frame->x[4];
+        uintptr_t base = (uintptr_t)frame->stack, ptr = (uintptr_t)src;
+        if (ptr < base || ptr-base > frame->stack_bytes ||
+            frame->stack_bytes-(ptr-base) < sizeof st->written)
+            return -1;
+        memcpy(&st->written, src, sizeof st->written);
+        st->valid = st->valid && frame->x[1] == UINT64_C(0x11223344) &&
+                    frame->x[2] == 1 && frame->x[3] == 1;
+        return 0;
+    }
+    return -1;
+}
+
+static void test_reference_callback_sequence(void) {
+    static const uint32_t code[] = {
+        0xa9bd7bfdu,0xf9000bf5u,0xa9024ff4u,0x910003fdu,
+        0xf9400008u,0xaa0203e1u,0xaa0303f3u,0xaa0203f4u,
+        0xaa0003f5u,0xb9001fa4u,0xf942ad08u,0xd63f0100u,
+        0x7100081fu,0x54000141u,0xf94002a8u,0x910073a4u,
+        0xaa1503e0u,0xaa1403e1u,0x52800022u,0x52800023u,
+        0xf9434d08u,0xd63f0100u,0x14000002u,0xaa1f03f3u,
+        0xaa1303e0u,0xa9424ff4u,0xf9400bf5u,0xa8c37bfdu,0xd65f03c0u
+    };
+    afw_arm64_call_args args = {0};
+    afw_arm64_call_result result;
+    args.x[2] = UINT64_C(0x11223344);
+    args.x[3] = UINT64_C(0x55667788);
+    args.x[4] = 42;
+    for (int mode = 0; mode <= 1; ++mode) {
+        ref_sequence_state st = {0,0,0,2};
+        afw_arm64_set_jit(mode);
+        int rc = afw_arm64_exec_raw((uint64_t)(uintptr_t)code, &args,
+                                    reference_sequence_cb, &st, &result);
+        check("compiled reference callback sequence preserves handle and stack int",
+              rc == 0 && st.calls == 2 && st.valid && st.written == 42 &&
+              result.x[0] == args.x[3]);
+        st = (ref_sequence_state){0,0,0,3};
+        rc = afw_arm64_exec_raw((uint64_t)(uintptr_t)code,&args,
+                                 reference_sequence_cb,&st,&result);
+        check("compiled reference callback sequence skips second call on length mismatch",
+              rc == 0 && st.calls == 1 && st.valid && st.written == 0 && result.x[0] == 0);
+    }
+    afw_arm64_set_jit(1);
+}
+
 int main(void) {
     test_elf_validation();
     test_elf_symbols();
@@ -831,6 +898,7 @@ int main(void) {
     test_jit_source_identity();
     test_raw_call_abi();
     test_jni_descriptor_packing();
+    test_reference_callback_sequence();
     /* Test 1: ARM64 tight loop sum(1..n) = n*(n+1)/2 for n=10 (JIT + Interp) and n=100000 (JIT)
      *   mov x1, #0          ; 0xD2800001
      * loop:

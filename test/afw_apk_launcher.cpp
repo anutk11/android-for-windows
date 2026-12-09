@@ -1095,7 +1095,10 @@ static jobject JNICALL jni_arm64_call_reference(JNIEnv *env, jclass, jint handle
         arm64_throw(env, "java/lang/IllegalArgumentException", "Invalid reference JNI signature");
         return nullptr;
     }
-    if (env->PushLocalFrame(512) < 0) {
+    /* The enclosing Java native method already owns a local reference
+     * frame. Returning a local reference directly is standard JNI.
+     * Avoid a second frame/promotion across the translated boundary. */
+    if (env->EnsureLocalCapacity(512) < 0) {
         env->ReleaseStringUTFChars(jdesc, desc);
         return nullptr;
     }
@@ -1146,11 +1149,10 @@ static jobject JNICALL jni_arm64_call_reference(JNIEnv *env, jclass, jint handle
         }
     }
     if (rc || env->ExceptionCheck()) {
-        env->PopLocalFrame(nullptr);
         arm64_throw(env, "java/lang/IllegalStateException", "ARM64 reference execution failed");
         return nullptr;
     }
-    return env->PopLocalFrame(ret);
+    return ret;
 }
 
 static jint JNICALL jni_arm64_load(JNIEnv *env, jclass, jstring jpath) {

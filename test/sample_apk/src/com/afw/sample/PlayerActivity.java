@@ -328,7 +328,13 @@ public class PlayerActivity extends AppCompatActivity {
                         "Java_com_afw_sample_PlayerActivity_nativeArm64NewReference",
                         PlayerActivity.class, String.class, new Class<?>[0], new Object[0]);
                 if (returned != original || array[0] != 10 || array[1] != 42 ||
-                        !"ARM64-REFERENCE-OK".equals(created)) return "RAW_REFERENCE_ERR";
+                        !"ARM64-REFERENCE-OK".equals(created)) {
+                    Log.e(TAG, "ARM64 reference mismatch: identity=" + (returned == original)
+                            + " returnedNull=" + (returned == null)
+                            + " array0=" + array[0] + " array1=" + array[1]
+                            + " created=" + created);
+                    return "RAW_REFERENCE_ERR";
+                }
                 boolean badReferenceRejected = false;
                 try {
                     AfwArm64.callReference(h,
