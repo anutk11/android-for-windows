@@ -592,6 +592,23 @@ public class PlayerActivity extends AppCompatActivity {
                 }
                 if (!missingClassRejected) return "RAW_MISSING_CLASS_ERR";
                 Log.i(TAG, "ARM64 JNI FindClass: app, array, bootstrap and missing class PASS");
+                Object recovered = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64ExceptionRecovery",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {String.class}, new Object[] {"input"});
+                if (!Integer.valueOf(5).equals(recovered))
+                    return "RAW_EXCEPTION_RECOVERY_ERR";
+                boolean throwNewPropagated = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64ThrowNew",
+                            PlayerActivity.class, void.class,
+                            new Class<?>[0], new Object[0]);
+                } catch (IllegalArgumentException expected) {
+                    throwNewPropagated = "native propagation".equals(expected.getMessage());
+                }
+                if (!throwNewPropagated) return "RAW_THROW_NEW_ERR";
+                Log.i(TAG, "ARM64 JNI exceptions: inspect, clear, rethrow, recover and propagate PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 AfwArm64.unload(h);
