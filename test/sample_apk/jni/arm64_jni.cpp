@@ -277,3 +277,24 @@ Java_com_afw_sample_PlayerActivity_nativeArm64Variadic(JNIEnv *env, jclass cls, 
             1, 2, 3, 4, 5, 6,
             1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 0.5, input);
 }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64LocalRefs(JNIEnv *env, jclass, jobject input) {
+    // Exceed the live-reference table size in total, but not concurrently.
+    for (int i = 0; i < 600; ++i) {
+        jobject copy = env->NewLocalRef(input);
+        if (!copy || !env->IsSameObject(copy, input)) return -1;
+        env->DeleteLocalRef(copy);
+    }
+    env->DeleteLocalRef(nullptr);
+    return 600;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64DeletedRef(JNIEnv *env, jclass, jobject input) {
+    jobject copy = env->NewLocalRef(input);
+    if (!copy) return JNI_FALSE;
+    env->DeleteLocalRef(copy);
+    // No intervening allocations: a stale handle must be rejected.
+    return env->IsSameObject(copy, input);
+}
