@@ -2333,6 +2333,17 @@ void afw_arm64_registered_dispatch(uint32_t slot, Arm64HostNativeFrame *frame) {
         return;
     }
     Arm64NativeInvocation invocation{binding};
+    // Opt-in diagnostic only: never print argument values, JNI references or
+    // addresses. Flush immediately so an access violation cannot hide entry.
+    const char *trace_env = std::getenv("AFW_TRACE_ARM64_NATIVE");
+    const bool trace_native = trace_env && std::strcmp(trace_env, "1") == 0;
+    if (trace_native) {
+        std::fprintf(stderr, "[afw] ARM64 native enter: handle=%d slot=%u %s%s\n",
+                     binding->library_handle, static_cast<unsigned>(slot),
+                     binding->name.c_str(), binding->descriptor.c_str());
+        std::fflush(stderr);
+    }
+
     // Immutable metadata and class refs survive retirement. The invocation
     // guard keeps the library pin alive through guest execution.
     if (!receiver || env->EnsureLocalCapacity(1536) < 0) return;
@@ -2376,6 +2387,12 @@ void afw_arm64_registered_dispatch(uint32_t slot, Arm64HostNativeFrame *frame) {
         frame->floating_result = out.v[0][0];
     } else if (kind != 'V') {
         frame->integer_result = out.x[0];
+    }
+    if (trace_native) {
+        std::fprintf(stderr, "[afw] ARM64 native leave: handle=%d slot=%u %s%s\n",
+                     binding->library_handle, static_cast<unsigned>(slot),
+                     binding->name.c_str(), binding->descriptor.c_str());
+        std::fflush(stderr);
     }
     if (!env->ExceptionCheck()) {
         std::lock_guard<std::mutex> lock(g_arm64_native_lock);
