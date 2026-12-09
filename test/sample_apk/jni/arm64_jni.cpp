@@ -737,3 +737,16 @@ Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe18(JNIEnv *, jclas
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe19(JNIEnv *, jclass) { return 1019; }
+
+
+/* Same class and library mix explicit registration with a named export.
+ * The explicit zero() binding must win over this deliberately different
+ * symbol, while namedOnly() must be bound through the export path. */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64Registered_zero(JNIEnv *, jclass) {
+    return -999;
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64Registered_namedOnly(JNIEnv *, jclass, jint n) {
+    return n + 77;
+}
