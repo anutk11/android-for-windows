@@ -1253,16 +1253,49 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     };
     auto track = [&](jobject ref) -> int32_t {
         result->x[0] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ref));
-        if (env->ExceptionCheck()) return -1;
+        if (env->ExceptionCheck()) {
+            result->x[0] = 0;
+            return 0; // Java exception remains pending, not a bridge failure.
+        }
         return arm64_track_ref(ctx, result->x[0], true) ? 0 : -1;
     };
-    // Successful guest calls may query the exception state. Pending Java
-    // exceptions still abort translated execution at the originating slot.
-    if (slot == AFW_JNI_SLOT(ExceptionCheck)) {
+    // Only explicitly supported pending-exception-safe operations may run
+    // while ART has a pending exception. Do not perform class/type lookup
+    // in that state. Invalid guest ABI still aborts the translation.
+    switch (slot) {
+    case AFW_JNI_SLOT(ExceptionCheck):
         result->x[0] = env->ExceptionCheck() == JNI_TRUE ? 1 : 0;
         return 0;
+    case AFW_JNI_SLOT(ExceptionOccurred): {
+        jthrowable ex = env->ExceptionOccurred();
+        result->x[0] = reinterpret_cast<uintptr_t>(ex);
+        return arm64_track_ref(ctx, result->x[0], true) ? 0 : -1;
+    }
+    case AFW_JNI_SLOT(ExceptionClear):
+        env->ExceptionClear();
+        return 0;
+    case AFW_JNI_SLOT(DeleteLocalRef):
+        return arm64_delete_ref(ctx, x[1]) ? 0 : -1;
+    default: break;
     }
     if (env->ExceptionCheck()) return -1;
+    if (slot == AFW_JNI_SLOT(Throw)) {
+        if (!arm64_ref_is(ctx, x[1], "java/lang/Throwable")) return -1;
+        result->x[0] = static_cast<uint32_t>(env->Throw(static_cast<jthrowable>(object(x[1]))));
+        return 0;
+    }
+    if (slot == AFW_JNI_SLOT(ThrowNew)) {
+        if (!arm64_ref_is(ctx, x[1], "java/lang/Class")) return -1;
+        jclass cls = static_cast<jclass>(object(x[1]));
+        jclass throwable = env->FindClass("java/lang/Throwable");
+        if (!throwable || env->ExceptionCheck()) return -1;
+        bool valid = env->IsAssignableFrom(cls, throwable) == JNI_TRUE;
+        env->DeleteLocalRef(throwable);
+        if (!valid || env->ExceptionCheck()) return -1;
+        result->x[0] = static_cast<uint32_t>(env->ThrowNew(cls,
+            reinterpret_cast<const char *>(static_cast<uintptr_t>(x[2]))));
+        return 0;
+    }
     enum class ArgMode { Array, Variadic, VaList };
     ArgMode mode = ArgMode::Array;
     switch (slot) {
@@ -1348,8 +1381,8 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
             return -1;
         entry.id = entry.is_static ? env->GetStaticMethodID(entry.owner, name, sig)
                                    : env->GetMethodID(entry.owner, name, sig);
-        if (!entry.id || env->ExceptionCheck() || !arm64_method_parameter_types(env, &entry))
-            return -1;
+        if (env->ExceptionCheck()) return 0; // GetMethodID may fail normally.
+        if (!entry.id || !arm64_method_parameter_types(env, &entry)) return -1;
         ctx->methods[ctx->method_count++] = entry;
         result->x[0] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(entry.id));
         return 0;
@@ -1490,7 +1523,8 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         case 'V': if (is_static) env->CallStaticVoidMethodA(owner, id, argv); else if (is_nonvirtual) env->CallNonvirtualVoidMethodA(receiver, owner, id, argv); else env->CallVoidMethodA(receiver, id, argv); break;
         default: return -1;
         }
-        return env->ExceptionCheck() ? -1 : 0;
+        if (env->ExceptionCheck()) std::memset(result, 0, sizeof *result);
+        return 0;
     }
     case AFW_JNI_SLOT(FindClass): {
         if (!x[1]) return -1;
@@ -1501,7 +1535,8 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
                 "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Class;");
         if (!resolve || env->ExceptionCheck()) return -1;
         jstring text = env->NewStringUTF(name);
-        if (!text || env->ExceptionCheck()) return -1;
+        if (env->ExceptionCheck()) return 0;
+        if (!text) return -1;
         jvalue args[2] = {};
         args[0].l = ctx->declaring_class;
         args[1].l = text;
@@ -1512,8 +1547,6 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     case AFW_JNI_SLOT(NewLocalRef):
         if (!arm64_known_ref(ctx, x[1])) return -1;
         return track(env->NewLocalRef(object(x[1])));
-    case AFW_JNI_SLOT(DeleteLocalRef):
-        return arm64_delete_ref(ctx, x[1]) && !env->ExceptionCheck() ? 0 : -1;
     case AFW_JNI_SLOT(GetObjectClass):
         if (!x[1] || !arm64_known_ref(ctx, x[1])) return -1;
         return track(env->GetObjectClass(object(x[1])));
@@ -1540,7 +1573,7 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
             !arm64_known_ref(ctx, x[3])) return -1;
         env->SetObjectArrayElement(static_cast<jobjectArray>(object(x[1])),
                                    static_cast<jsize>(x[2]), object(x[3]));
-        return env->ExceptionCheck() ? -1 : 0;
+        return 0;
     case AFW_JNI_SLOT(NewByteArray):
         return track(env->NewByteArray(static_cast<jsize>(x[1])));
     case AFW_JNI_SLOT(GetByteArrayRegion):
@@ -1555,7 +1588,7 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         else
             env->SetByteArrayRegion(static_cast<jbyteArray>(object(x[1])),
                                     static_cast<jsize>(x[2]), length, buffer);
-        return env->ExceptionCheck() ? -1 : 0;
+        return 0;
     }
     case AFW_JNI_SLOT(GetStringLength):
         if (!arm64_ref_is(ctx, x[1], "java/lang/String")) return -1;
@@ -1594,7 +1627,8 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         return -1;
     bool supported = false;
     result->x[0] = arm64_jni_dispatch_impl(slot, x, env, &supported);
-    if (!supported || env->ExceptionCheck()) return -1;
+    if (!supported) return -1;
+    if (env->ExceptionCheck()) { result->x[0] = 0; return 0; }
     if (creates && !arm64_track_ref(ctx, result->x[0], true)) return -1;
 #undef AFW_JNI_SLOT
     return 0;
