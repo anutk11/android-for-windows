@@ -70,6 +70,13 @@ import java.nio.FloatBuffer;
  *   - Real-time AudioTrack PCM audio streaming to Windows WinMM waveOut
  */
 public class PlayerActivity extends AppCompatActivity {
+    public static class Arm64Base {
+        public int value(int input) { return input + 10; }
+    }
+    public static class Arm64Derived extends Arm64Base {
+        @Override public int value(int input) { return input + 20; }
+    }
+
     private static final String TAG = "SampleMusicApp";
     private static final String[] NOTE_NAMES = { "C4", "E4", "G4", "A4", "C5" };
     private static final double[] NOTE_FREQS = { 261.63, 329.63, 392.00, 440.00, 523.25 };
@@ -516,6 +523,26 @@ public class PlayerActivity extends AppCompatActivity {
                         !"constructed".equals(constructed.toString()))
                     return "RAW_CONSTRUCTOR_ABI_ERR";
                 Log.i(TAG, "ARM64 JNI NewObjectA: constructor, reference type and ABI rejection PASS");
+                Arm64Derived derived = new Arm64Derived();
+                Object nonvirtual = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Nonvirtual",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {Class.class, Object.class, int.class},
+                        new Object[] {Arm64Base.class, derived, 3});
+                if (!Integer.valueOf(2313).equals(nonvirtual))
+                    return "RAW_NONVIRTUAL_ERR";
+                boolean wrongNonvirtualRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64WrongNonvirtual",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {Class.class, Class.class, Object.class},
+                            new Object[] {Arm64Base.class, Arm64Derived.class, derived});
+                } catch (IllegalStateException expected) {
+                    wrongNonvirtualRejected = true;
+                }
+                if (!wrongNonvirtualRejected) return "RAW_NONVIRTUAL_ABI_ERR";
+                Log.i(TAG, "ARM64 JNI NonvirtualA: override bypass and wrong-class rejection PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 AfwArm64.unload(h);
