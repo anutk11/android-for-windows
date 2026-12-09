@@ -1801,6 +1801,38 @@ int main(void) {
         }
     }
 
+    /* Integer MLA/MLS: encodings verified with AArch64 clang/llvm-objdump. */
+    {
+        static const uint8_t a[16] = {255,255,255,255,2,0,0,128,128,9,1,0,0,0,0,0}, b[16] = {255,255,255,255,3,0,0,128,7,255,2,0,255,1,2,3}, c[16] = {0,0,0,0,255,255,255,255,1,2,3,4,255,255,255,255};
+        static const struct {
+            const char *name;
+            uint32_t code[6];
+            uint8_t expected[16];
+        } cases[] = {
+            {"ARM64 MLS exact APK opcode", {0x3DC00015u,0x3DC00026u,0x3DC00056u,0x6E2696B6u,0x3D800076u,0xD65F03C0u}, {255,255,255,255,249,255,255,255,129,11,1,4,255,255,255,255}},
+            {"ARM64 MLA halfword wrapping", {0x3DC00001u,0x3DC00022u,0x3DC00040u,0x4E629420u,0x3D800060u,0xD65F03C0u}, {1,0,1,0,5,0,255,255,129,196,5,4,255,255,255,255}},
+            {"ARM64 MLS word Q=0 upper clear", {0x3DC00001u,0x3DC00022u,0x3DC00040u,0x2EA29420u,0x3D800060u,0xD65F03C0u}, {255,255,255,255,249,255,255,127,0,0,0,0,0,0,0,0}},
+            {"ARM64 MLA all registers alias", {0x3DC00000u,0x4EA09400u,0x3D800060u,0xD65F03C0u,0,0}, {0,0,0,0,6,0,0,128,128,73,91,19,0,0,0,0}},
+        };
+        static const uint32_t invalid[] = {0x4EE09400u, 0xD65F03C0u};
+        uint8_t out[16];
+        uint64_t args[8] = {(uint64_t)(uintptr_t)a, (uint64_t)(uintptr_t)b,
+                            (uint64_t)(uintptr_t)c, (uint64_t)(uintptr_t)out};
+        for (int jit = 0; jit <= 1; jit++) {
+            afw_arm64_set_jit(jit);
+            for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+                uint64_t r = 0;
+                memset(out, 0xAA, sizeof(out));
+                check(cases[i].name,
+                    afw_arm64_exec((uint64_t)(uintptr_t)cases[i].code, args, NULL, NULL, NULL, &r, NULL) == 0 &&
+                    memcmp(out, cases[i].expected, sizeof(out)) == 0);
+            }
+            uint64_t r = 0;
+            check("ARM64 MLA rejects reserved doubleword size",
+                afw_arm64_exec((uint64_t)(uintptr_t)invalid, NULL, NULL, NULL, NULL, &r, NULL) == -10);
+        }
+    }
+
     /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
     {
         static const uint64_t ro_val = 100ULL;
