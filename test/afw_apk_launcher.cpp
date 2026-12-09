@@ -206,6 +206,7 @@ static fn_gles_draw_arrays     g_gles_draw_arrays = nullptr;
 static fn_gles_get_error       g_gles_get_error = nullptr;
 
 static fn_arm64_load           g_arm64_load = nullptr;
+static fn_arm64_load           g_arm64_load_with_needed = nullptr;
 static fn_arm64_unload         g_arm64_unload = nullptr;
 static fn_arm64_sym            g_arm64_sym = nullptr;
 static fn_arm64_exec           g_arm64_exec = nullptr;
@@ -299,6 +300,7 @@ static bool resolve_host_shims() {
     g_gles_get_error       = reinterpret_cast<fn_gles_get_error>(dlsym(RTLD_DEFAULT, "__afw_gles_get_error"));
 
     g_arm64_load           = reinterpret_cast<fn_arm64_load>(dlsym(RTLD_DEFAULT, "__afw_arm64_load"));
+    g_arm64_load_with_needed = reinterpret_cast<fn_arm64_load>(dlsym(RTLD_DEFAULT, "__afw_arm64_load_with_needed"));
     g_arm64_unload         = reinterpret_cast<fn_arm64_unload>(dlsym(RTLD_DEFAULT, "__afw_arm64_unload"));
     g_arm64_sym            = reinterpret_cast<fn_arm64_sym>(dlsym(RTLD_DEFAULT, "__afw_arm64_sym"));
     g_arm64_exec           = reinterpret_cast<fn_arm64_exec>(dlsym(RTLD_DEFAULT, "__afw_arm64_exec"));
@@ -2592,13 +2594,16 @@ static jint JNICALL jni_arm64_load(JNIEnv *env, jclass, jstring jpath) {
  * caller must not publish the handle before initialization completes. */
 static jint JNICALL jni_arm64_load_initialized(JNIEnv *env, jclass bridge_class,
                                                jstring path, jclass declaring_class) {
-    if (!path || !declaring_class || !g_arm64_load || !g_arm64_unload ||
+    if (!path || !declaring_class || !g_arm64_load_with_needed || !g_arm64_unload ||
         !g_arm64_sym || !g_arm64_exec_raw || !g_arm64_pack_jni_args) {
         arm64_throw(env, "java/lang/IllegalArgumentException", "Missing ARM64 load context");
         return -1;
     }
     if (env->EnsureLocalCapacity(1536) < 0) return -1;
-    int32_t h = jni_arm64_load(env, bridge_class, path);
+    const char *native_path = env->GetStringUTFChars(path, nullptr);
+    if (!native_path) return -1;
+    int32_t h = g_arm64_load_with_needed(native_path);
+    env->ReleaseStringUTFChars(path, native_path);
     if (h <= 0 || env->ExceptionCheck()) return h;
     uint64_t onload = g_arm64_sym(h, "JNI_OnLoad");
     if (!onload) return h; // JNI_OnLoad is optional.
