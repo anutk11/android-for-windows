@@ -1619,6 +1619,47 @@ int main(void) {
         }
     }
 
+    /* SIMD permutes, including the exact UZP1 opcode from JNI_OnLoad.
+     * Distinct source bytes detect ordering errors and destination aliasing. */
+    {
+        static const struct {
+            const char *name;
+            uint32_t code[5];
+            uint8_t expected[16];
+        } cases[] = {
+            {"ARM64 UZP1 .16B (APK regression)", {0x3DC00015u, 0x3DC00036u, 0x4E161AB5u, 0x3D800055u, 0xD65F03C0u},
+                {0,2,4,6,8,10,12,14,16,18,20,22,24,26,28,30}},
+            {"ARM64 UZP2 .16B", {0x3DC00015u, 0x3DC00036u, 0x4E165AB5u, 0x3D800055u, 0xD65F03C0u},
+                {1,3,5,7,9,11,13,15,17,19,21,23,25,27,29,31}},
+            {"ARM64 TRN1 .16B", {0x3DC00015u, 0x3DC00036u, 0x4E162AB5u, 0x3D800055u, 0xD65F03C0u},
+                {0,16,2,18,4,20,6,22,8,24,10,26,12,28,14,30}},
+            {"ARM64 TRN2 .16B", {0x3DC00015u, 0x3DC00036u, 0x4E166AB5u, 0x3D800055u, 0xD65F03C0u},
+                {1,17,3,19,5,21,7,23,9,25,11,27,13,29,15,31}},
+            {"ARM64 ZIP1 .16B", {0x3DC00015u, 0x3DC00036u, 0x4E163AB5u, 0x3D800055u, 0xD65F03C0u},
+                {0,16,1,17,2,18,3,19,4,20,5,21,6,22,7,23}},
+            {"ARM64 ZIP2 .16B", {0x3DC00015u, 0x3DC00036u, 0x4E167AB5u, 0x3D800055u, 0xD65F03C0u},
+                {8,24,9,25,10,26,11,27,12,28,13,29,14,30,15,31}},
+            {"ARM64 UZP1 .4H clears upper half", {0x3DC00015u, 0x3DC00036u, 0x0E561AB5u, 0x3D800055u, 0xD65F03C0u},
+                {0,1,4,5,16,17,20,21,0,0,0,0,0,0,0,0}},
+            {"ARM64 ZIP2 .2D", {0x3DC00015u, 0x3DC00036u, 0x4ED67AB5u, 0x3D800055u, 0xD65F03C0u},
+                {8,9,10,11,12,13,14,15,24,25,26,27,28,29,30,31}},
+        };
+        uint8_t a[16], b[16], out[16];
+        uint64_t args[8] = {(uint64_t)(uintptr_t)a, (uint64_t)(uintptr_t)b, (uint64_t)(uintptr_t)out};
+        for (int i = 0; i < 16; i++) { a[i] = (uint8_t)i; b[i] = (uint8_t)(i + 16); }
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            int ok = 1;
+            for (int jit = 0; jit <= 1; jit++) {
+                uint64_t r = 0;
+                memset(out, 0xFF, sizeof(out));
+                afw_arm64_set_jit(jit);
+                if (afw_arm64_exec((uint64_t)(uintptr_t)cases[i].code, args, NULL, NULL, NULL, &r, NULL) != 0 ||
+                    memcmp(out, cases[i].expected, sizeof(out)) != 0) ok = 0;
+            }
+            check(cases[i].name, ok);
+        }
+    }
+
     /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
     {
         static const uint64_t ro_val = 100ULL;
