@@ -462,3 +462,27 @@ Java_com_afw_sample_PlayerActivity_nativeArm64WrongFieldObject(JNIEnv *env, jcla
     jfieldID field = env->GetFieldID(cls, "vObject", "Ljava/lang/String;");
     if (field) env->SetObjectField(input, field, value);
 }
+
+static JavaVM *arm64_loaded_vm;
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
+    JNIEnv *env = nullptr;
+    if (reserved || !vm || vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK || !env)
+        return JNI_ERR;
+    JavaVM *from_env = nullptr;
+    if (env->GetJavaVM(&from_env) != JNI_OK || from_env != vm) return JNI_ERR;
+    jclass cls = env->FindClass("com/afw/sample/PlayerActivity");
+    if (!cls) return JNI_ERR;
+    env->DeleteLocalRef(cls);
+    arm64_loaded_vm = vm;
+    return JNI_VERSION_1_6;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64LoadedVM(JNIEnv *env, jclass) {
+    JavaVM *vm = nullptr;
+    JNIEnv *current = nullptr;
+    if (!arm64_loaded_vm || env->GetJavaVM(&vm) != JNI_OK || vm != arm64_loaded_vm ||
+        vm->GetEnv(reinterpret_cast<void **>(&current), JNI_VERSION_1_6) != JNI_OK ||
+        current != env) return JNI_FALSE;
+    return JNI_TRUE;
+}
