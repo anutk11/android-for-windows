@@ -1696,6 +1696,47 @@ int main(void) {
         }
     }
 
+    /* Wider lane inputs, aliasing both operands and modular 64-bit arithmetic.
+     * Encodings assembled with clang --target=aarch64-linux-gnu and llvm-objdump. */
+    {
+        static const uint32_t umull_h[] = {
+            0x3DC00000u, 0x3DC00021u, 0x2E61C000u, 0x3D800040u, 0xD65F03C0u
+        };
+        static const uint32_t smull2_s[] = {
+            0x3DC00000u, 0x3DC00021u, 0x4EA1C001u, 0x3D800041u, 0xD65F03C0u
+        };
+        static const uint32_t umlsl_s[] = {
+            0x3DC00000u, 0x3DC00021u, 0x3DC00042u, 0x2EA1A002u, 0x3D800042u, 0xD65F03C0u
+        };
+        static const uint16_t ah[8] = {65535, 32768, 2, 0, 1, 2, 3, 4};
+        static const uint16_t bh[8] = {65535, 2, 32768, 9, 5, 6, 7, 8};
+        static const uint32_t expected_h[4] = {0xFFFE0001u, 65536u, 65536u, 0};
+        static const uint32_t as[4] = {0xFFFFFFFFu, 2, 0x80000000u, 0x7FFFFFFFu};
+        static const uint32_t bs[4] = {0xFFFFFFFFu, 3, 0xFFFFFFFFu, 0x80000000u};
+        static const uint64_t expected_s[2] = {0x80000000ULL, 0xC000000080000000ULL};
+        static const uint64_t expected_sub[2] = {0x00000001FFFFFFFFULL, 0xFFFFFFFFFFFFFFFEULL};
+        static const uint32_t invalid[] = {0x2EE1C000u, 0xD65F03C0u}; /* reserved size=3 */
+        for (int jit = 0; jit <= 1; jit++) {
+            uint64_t out[2] = {0, 0}, r = 0;
+            uint64_t args[8] = {(uint64_t)(uintptr_t)ah, (uint64_t)(uintptr_t)bh, (uint64_t)(uintptr_t)out};
+            afw_arm64_set_jit(jit);
+            check("ARM64 UMULL halfwords with destination aliasing first source",
+                afw_arm64_exec((uint64_t)(uintptr_t)umull_h, args, NULL, NULL, NULL, &r, NULL) == 0 &&
+                memcmp(out, expected_h, sizeof(out)) == 0);
+            args[0] = (uint64_t)(uintptr_t)as;
+            args[1] = (uint64_t)(uintptr_t)bs;
+            check("ARM64 SMULL2 signed words with destination aliasing second source",
+                afw_arm64_exec((uint64_t)(uintptr_t)smull2_s, args, NULL, NULL, NULL, &r, NULL) == 0 &&
+                memcmp(out, expected_s, sizeof(out)) == 0);
+            out[0] = 0; out[1] = 4;
+            check("ARM64 UMLSL wraps full 64-bit accumulator",
+                afw_arm64_exec((uint64_t)(uintptr_t)umlsl_s, args, NULL, NULL, NULL, &r, NULL) == 0 &&
+                memcmp(out, expected_sub, sizeof(out)) == 0);
+            check("ARM64 widening multiply rejects reserved 64-bit source size",
+                afw_arm64_exec((uint64_t)(uintptr_t)invalid, NULL, NULL, NULL, NULL, &r, NULL) == -10);
+        }
+    }
+
     /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
     {
         static const uint64_t ro_val = 100ULL;
