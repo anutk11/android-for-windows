@@ -317,3 +317,46 @@ extern "C" JNIEXPORT jobject JNICALL
 Java_com_afw_sample_PlayerActivity_nativeArm64MissingClass(JNIEnv *env, jclass) {
     return env->FindClass("com/afw/sample/MissingArm64ClassProbe");
 }
+
+/* Exercise pending-exception recovery without changing the Java caller. */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64ExceptionRecovery(JNIEnv *env, jclass, jstring input) {
+    jclass cls = env->GetObjectClass(input);
+    jmethodID bad = env->GetMethodID(cls, "missingMethodForArm64Probe", "()I");
+    if (bad || !env->ExceptionCheck()) return -1;
+    jthrowable missing = env->ExceptionOccurred();
+    if (!missing) return -2;
+    env->DeleteLocalRef(missing); // valid even with a pending exception
+    env->ExceptionClear();
+    if (env->ExceptionCheck() || env->ExceptionOccurred()) return -3;
+
+    jmethodID char_at = env->GetMethodID(cls, "charAt", "(I)C");
+    if (!char_at) return -4;
+    jvalue arg = {};
+    arg.i = 999;
+    env->CallCharMethodA(input, char_at, &arg);
+    if (!env->ExceptionCheck()) return -5;
+    jthrowable ex = env->ExceptionOccurred();
+    if (!ex) return -6;
+    env->ExceptionClear();
+    if (env->Throw(ex) != JNI_OK || !env->ExceptionCheck()) return -7;
+    env->ExceptionClear();
+    env->DeleteLocalRef(ex);
+
+    if (env->FindClass("com/afw/sample/MissingArm64RecoveryClass") ||
+        !env->ExceptionCheck()) return -8;
+    env->ExceptionClear();
+
+    jclass exception = env->FindClass("java/lang/IllegalArgumentException");
+    if (!exception || env->ThrowNew(exception, "native recovery") != JNI_OK ||
+        !env->ExceptionCheck()) return -9;
+    env->ExceptionClear();
+    env->DeleteLocalRef(exception);
+    return env->GetStringLength(input);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64ThrowNew(JNIEnv *env, jclass) {
+    jclass exception = env->FindClass("java/lang/IllegalArgumentException");
+    if (exception) env->ThrowNew(exception, "native propagation");
+}
