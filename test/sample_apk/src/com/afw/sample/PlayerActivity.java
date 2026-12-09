@@ -444,6 +444,47 @@ public class PlayerActivity extends AppCompatActivity {
                 }
                 if (!badMethodRejected || !methodExceptionPropagated) return "RAW_METHOD_ERROR_ERR";
                 Log.i(TAG, "ARM64 JNI MethodA: object, int, double, void, bad ABI and Java exception PASS");
+                Object parsed = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64StaticParse",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {Class.class, String.class}, new Object[] {Integer.class, "-123"});
+                String concatenated = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Concat",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {String.class, Object.class}, new Object[] {original, "-suffix"});
+                String staticString = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64StaticString",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {Class.class, int.class}, new Object[] {String.class, 42});
+                Object equalsNull = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64EqualsNull",
+                        PlayerActivity.class, boolean.class,
+                        new Class<?>[] {String.class}, new Object[] {original});
+                if (!Integer.valueOf(-123).equals(parsed) || !"input-suffix".equals(concatenated) ||
+                        !"42".equals(staticString) || !Boolean.FALSE.equals(equalsNull))
+                    return "RAW_STATIC_METHOD_ERR";
+                boolean badArgumentRejected = false;
+                try {
+                    AfwArm64.callReference(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64Concat",
+                            PlayerActivity.class, String.class,
+                            new Class<?>[] {String.class, Object.class},
+                            new Object[] {original, Integer.valueOf(1)});
+                } catch (IllegalStateException expected) {
+                    badArgumentRejected = true;
+                }
+                boolean wrongStaticRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64WrongStatic",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {Class.class, String.class},
+                            new Object[] {Integer.class, "7"});
+                } catch (IllegalStateException expected) {
+                    wrongStaticRejected = true;
+                }
+                if (!badArgumentRejected || !wrongStaticRejected) return "RAW_STATIC_ABI_ERR";
+                Log.i(TAG, "ARM64 JNI MethodA: static, reference arguments, null and type rejection PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 AfwArm64.unload(h);

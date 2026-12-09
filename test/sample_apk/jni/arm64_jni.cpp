@@ -169,3 +169,53 @@ Java_com_afw_sample_PlayerActivity_nativeArm64MethodThrows(JNIEnv *env, jclass, 
     arg.i = 999;
     return env->CallCharMethodA(input, method, &arg);
 }
+
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64StaticParse(JNIEnv *env, jclass,
+        jclass integer_class, jstring input) {
+    jmethodID method = env->GetStaticMethodID(integer_class, "parseInt", "(Ljava/lang/String;)I");
+    if (!method) return 0;
+    jvalue arg = {};
+    arg.l = input;
+    return env->CallStaticIntMethodA(integer_class, method, &arg);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Concat(JNIEnv *env, jclass,
+        jstring input, jobject suffix) {
+    jclass cls = env->GetObjectClass(input);
+    jmethodID method = env->GetMethodID(cls, "concat", "(Ljava/lang/String;)Ljava/lang/String;");
+    if (!method) return nullptr;
+    jvalue arg = {};
+    arg.l = suffix;
+    return static_cast<jstring>(env->CallObjectMethodA(input, method, &arg));
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64StaticString(JNIEnv *env, jclass,
+        jclass string_class, jint input) {
+    jmethodID method = env->GetStaticMethodID(string_class, "valueOf", "(I)Ljava/lang/String;");
+    if (!method) return nullptr;
+    jvalue arg = {};
+    arg.i = input;
+    return static_cast<jstring>(env->CallStaticObjectMethodA(string_class, method, &arg));
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64EqualsNull(JNIEnv *env, jclass, jstring input) {
+    jclass cls = env->GetObjectClass(input);
+    jmethodID method = env->GetMethodID(cls, "equals", "(Ljava/lang/Object;)Z");
+    if (!method) return JNI_TRUE;
+    jvalue arg = {};
+    return env->CallBooleanMethodA(input, method, &arg);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64WrongStatic(JNIEnv *env, jclass, jclass cls, jstring input) {
+    jmethodID method = env->GetStaticMethodID(cls, "parseInt", "(Ljava/lang/String;)I");
+    if (!method) return 0;
+    jvalue arg = {};
+    arg.l = input;
+    return env->CallIntMethodA(input, method, &arg);
+}
