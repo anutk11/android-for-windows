@@ -499,6 +499,18 @@ static jboolean JNICALL registered_bool(JNIEnv *, jclass, jboolean value) { retu
 static jobject JNICALL registered_array(JNIEnv *, jclass, jobject array) { return array; }
 static jobject JNICALL registered_bad_return(JNIEnv *, jclass, jobject wrong) { return wrong; }
 
+static jint JNICALL registered_retire(JNIEnv *env, jclass cls) {
+    // Retire the binding while its own guest invocation is still active.
+    if (env->UnregisterNatives(cls) != JNI_OK) return -1;
+    return 1234;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64WrongUnregister(JNIEnv *env, jclass) {
+    jclass unrelated = env->FindClass("java/lang/String");
+    return unrelated ? env->UnregisterNatives(unrelated) : JNI_ERR;
+}
+
 static JavaVM *arm64_loaded_vm;
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     JNIEnv *env = nullptr;
@@ -523,7 +535,8 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
         {"byteBits", "(B)B", reinterpret_cast<void *>(registered_byte)},
         {"boolBits", "(Z)Z", reinterpret_cast<void *>(registered_bool)},
         {"arrayIdentity", "([I)[I", reinterpret_cast<void *>(registered_array)},
-        {"wrongReturn", "(Ljava/lang/Object;)[I", reinterpret_cast<void *>(registered_bad_return)}
+        {"wrongReturn", "(Ljava/lang/Object;)[I", reinterpret_cast<void *>(registered_bad_return)},
+        {"retire", "()I", reinterpret_cast<void *>(registered_retire)}
     };
     if (env->RegisterNatives(owner, methods, sizeof methods / sizeof methods[0]) != JNI_OK) return JNI_ERR;
     env->DeleteLocalRef(owner);
