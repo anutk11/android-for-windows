@@ -1890,6 +1890,45 @@ int main(void) {
         }
     }
 
+    /* Four-register structure transfers, independently verified memory layouts.
+     * Valid opcodes assembled with Clang targeting AArch64 and llvm-objdump. */
+    {
+        static const uint32_t ld4[] = {0x4C40041Eu,0x3D80003Eu,0x3D80043Fu,0x3D800820u,0x3D800C21u,0xD65F03C0u};
+        static const uint32_t st4[] = {0x3DC0001Eu,0x3DC0041Fu,0x3DC00800u,0x3DC00C01u,0x4C84043Eu,0xAA0103E0u,0xD65F03C0u};
+        static const uint32_t ld1[] = {0x0C402C00u,0x3D800020u,0x3D800421u,0x3D800822u,0x3D800C23u,0xD65F03C0u};
+        static const uint32_t st1[] = {0x0C402C00u,0x0C9F2C20u,0xAA0103E0u,0xD65F03C0u};
+        uint8_t input[64], out[66], want[64];
+        for (int i = 0; i < 64; i++) input[i] = (uint8_t)(i + 1);
+        for (int jit = 0; jit <= 1; jit++) {
+            uint64_t r = 0, args[8] = {(uint64_t)(uintptr_t)input,(uint64_t)(uintptr_t)(out+1),0,0,71};
+            afw_arm64_set_jit(jit);
+            for (int v = 0; v < 4; v++)
+                for (int l = 0; l < 8; l++) memcpy(want + v*16 + l*2, input + (l*4+v)*2, 2);
+            memset(out, 0xAA, sizeof(out));
+            check("ARM64 LD4 halfword deinterleave and register wrap",
+                afw_arm64_exec((uint64_t)(uintptr_t)ld4,args,NULL,NULL,NULL,&r,NULL) == 0 &&
+                memcmp(out+1,want,64)==0 && out[0]==0xAA && out[65]==0xAA);
+            for (int v = 0; v < 4; v++)
+                for (int l = 0; l < 8; l++) memcpy(want + (l*4+v)*2, input + v*16 + l*2, 2);
+            memset(out, 0xAA, sizeof(out));
+            check("ARM64 ST4 halfword interleave and register writeback",
+                afw_arm64_exec((uint64_t)(uintptr_t)st4,args,NULL,NULL,NULL,&r,NULL) == 0 &&
+                r == (uint64_t)(uintptr_t)(out+1)+71 && memcmp(out+1,want,64)==0 &&
+                out[0]==0xAA && out[65]==0xAA);
+            memset(want,0,sizeof(want));
+            for (int v = 0; v < 4; v++) memcpy(want + v*16,input + v*8,8);
+            memset(out,0xAA,sizeof(out));
+            check("ARM64 LD1 four doublewords clears upper lanes",
+                afw_arm64_exec((uint64_t)(uintptr_t)ld1,args,NULL,NULL,NULL,&r,NULL) == 0 &&
+                memcmp(out+1,want,64)==0 && out[0]==0xAA && out[65]==0xAA);
+            memset(out,0xAA,sizeof(out));
+            check("ARM64 ST1 four doublewords writes exactly 32 bytes",
+                afw_arm64_exec((uint64_t)(uintptr_t)st1,args,NULL,NULL,NULL,&r,NULL) == 0 &&
+                r == (uint64_t)(uintptr_t)(out+33) && memcmp(out+1,input,32)==0 &&
+                out[0]==0xAA && out[33]==0xAA);
+        }
+    }
+
     /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
     {
         static const uint64_t ro_val = 100ULL;
