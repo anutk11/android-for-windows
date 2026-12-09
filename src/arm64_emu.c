@@ -26,6 +26,7 @@
 #define DT_RELAENT           9
 #define DT_STRSZ             10
 #define DT_SYMENT            11
+#define DT_INIT              12
 #define DT_PLTREL            20
 #define DT_JMPREL            23
 #define DT_INIT_ARRAY        25
@@ -553,7 +554,8 @@ static int32_t arm64_load_impl(const char *path, arm64_load_graph *graph, size_t
     uint8_t *filebuf = NULL;
     elf64_ehdr eh;
     uint64_t min_va = UINT64_MAX, max_va = 0, dyn_va = 0, dyn_sz = 0, dyn_off = 0;
-    uint64_t init_arr_va = 0, init_arr_sz = 0;
+    uint64_t init_arr_va = 0, init_arr_sz = 0, init_va = 0;
+    int have_init = 0;
     int slot = -1, i, imports_before;
     arm64_lib tmp;
     uint8_t *lib_mem = NULL;
@@ -738,6 +740,7 @@ static int32_t arm64_load_impl(const char *path, arm64_load_graph *graph, size_t
             case DT_RELR:        relr_va = dk.d_val; break;
             case DT_RELRSZ:      relrsz = dk.d_val; break;
             case DT_RELRENT:     relrent = dk.d_val; break;
+            case DT_INIT:        init_va = dk.d_val; have_init = 1; break;
             case DT_INIT_ARRAY:  init_arr_va = dk.d_val; break;
             case DT_INIT_ARRAYSZ:init_arr_sz = dk.d_val; break;
             default: break;
@@ -839,7 +842,26 @@ static int32_t arm64_load_impl(const char *path, arm64_load_graph *graph, size_t
     lib_min_vaddr = tmp.min_vaddr;
     afw_libs_wrunlock();
 
-    /* Run C++ global constructors in DT_INIT_ARRAY (best-effort, lock released for JIT) */
+    /* The strict graph transaction owns this mapping even if a constructor
+     * fails. The outer transaction will remove all newly mapped nodes. */
+    if (graph) {
+        graph->loaded |= UINT32_C(1) << (unsigned)slot;
+        if (have_init && init_va) {
+            uint64_t fn = tmp.bias + init_va;
+            int valid = 0;
+            for (size_t j = 0; j < tmp.exec_count; ++j)
+                if (in_range_u64(tmp.exec_ranges[j].va, tmp.exec_ranges[j].size, init_va, 4))
+                    valid = 1;
+            if (!valid || (fn & 3u) ||
+                afw_arm64_exec(fn, NULL, NULL, NULL, NULL, NULL, NULL) != 0) {
+                fprintf(stderr, "[arm64] DT_INIT failed: %s\n", path);
+                return -15;
+            }
+        }
+    }
+    /* DT_INIT precedes DT_INIT_ARRAY. Legacy explicit loads retain the
+     * historical best-effort array behavior; scoped automatic loads fail
+     * closed on invalid targets and execution errors. */
     if (init_arr_sz >= 8 && in_range_u64(lib_min_vaddr, lib_memsz, init_arr_va, init_arr_sz)) {
         const uint8_t *ctors = lib_mem + (init_arr_va - lib_min_vaddr);
         size_t nctors = (size_t)(init_arr_sz / 8u);
@@ -848,8 +870,19 @@ static int32_t arm64_load_impl(const char *path, arm64_load_graph *graph, size_t
         for (size_t k = 0; k < nctors; k++) {
             uint64_t fn = 0;
             memcpy(&fn, ctors + k * 8u, 8);
-            if (fn != 0 && fn != ~0ULL && (fn & 3ULL) == 0 &&
-                lib_memsz >= 4 && fn >= mem_lo && fn <= mem_hi) {
+            if (!fn || fn == ~0ULL) continue;
+            if (graph) {
+                int valid = 0;
+                uint64_t va = fn - tmp.bias;
+                for (size_t j = 0; j < tmp.exec_count; ++j)
+                    if (in_range_u64(tmp.exec_ranges[j].va, tmp.exec_ranges[j].size, va, 4))
+                        valid = 1;
+                if (!valid || (fn & 3u) ||
+                    afw_arm64_exec(fn, NULL, NULL, NULL, NULL, NULL, NULL) != 0) {
+                    fprintf(stderr, "[arm64] DT_INIT_ARRAY[%zu] failed: %s\n", k, path);
+                    return -15;
+                }
+            } else if ((fn & 3ULL) == 0 && lib_memsz >= 4 && fn >= mem_lo && fn <= mem_hi) {
                 (void)afw_arm64_exec(fn, NULL, NULL, NULL, NULL, NULL, NULL);
             }
         }
