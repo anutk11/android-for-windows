@@ -2491,15 +2491,28 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
             if (!handled) goto unsupported_insn;
             memcpy(cpu.v[rd].b, out, 16);
         }
-        /* 24b. NEON Copy: DUP (general), UMOV, SMOV */
+        /* 24b. NEON Copy: DUP, INS, UMOV, SMOV */
         else if ((insn & 0x9FE08400u) == 0x0E000400u) {
             int Q = (int)((insn >> 30) & 1u), op = (int)((insn >> 29) & 1u);
             int imm5 = (int)((insn >> 16) & 0x1Fu), imm4 = (int)((insn >> 11) & 0xFu);
             int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
             int esz = (imm5 & 1) ? 1 : (imm5 & 2) ? 2 : (imm5 & 4) ? 4 : (imm5 & 8) ? 8 : 0;
             int handled = 0;
-            if (!op && esz > 0) {
-                if (imm4 == 1 && (Q || esz < 8)) { /* DUP Vd.<T>, Rn */
+            if (op && Q && esz > 0 && (imm4 & (esz - 1)) == 0) { /* INS Vd.<T>[i], Vn.<T>[j] */
+                int idx = imm5 / (2 * esz), src = imm4 / esz;
+                uint64_t v = 0;
+                memcpy(&v, cpu.v[rn].b + src * esz, (size_t)esz);
+                memcpy(cpu.v[rd].b + idx * esz, &v, (size_t)esz);
+                handled = 1;
+            } else if (!op && esz > 0) {
+                if (imm4 == 0 && (Q || esz < 8)) { /* DUP Vd.<T>, Vn.<T>[index] */
+                    int idx = imm5 / (2 * esz), nbytes = Q ? 16 : 8;
+                    uint64_t v = 0;
+                    memcpy(&v, cpu.v[rn].b + idx * esz, (size_t)esz);
+                    memset(&cpu.v[rd], 0, 16);
+                    for (int l = 0; l < nbytes; l += esz) memcpy(cpu.v[rd].b + l, &v, (size_t)esz);
+                    handled = 1;
+                } else if (imm4 == 1 && imm5 == esz && (Q || esz < 8)) { /* DUP Vd.<T>, Rn */
                     int nbytes = Q ? 16 : 8, lanes = nbytes / esz;
                     uint64_t v = get_reg_zr(&cpu, rn, esz == 8);
                     memset(&cpu.v[rd], 0, 16);
