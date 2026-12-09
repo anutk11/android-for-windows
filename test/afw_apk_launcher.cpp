@@ -1057,6 +1057,7 @@ struct Arm64ReferenceCall {
     size_t field_count;
     struct { uint64_t token; jobject pin; } globals[512];
     size_t global_count;
+    bool initializing;
 };
 
 /* VM-wide strong references use opaque, never-recycled guest tokens.
@@ -1066,7 +1067,7 @@ struct Arm64ReferenceCall {
 static constexpr uint64_t kArm64GlobalTag = UINT64_C(0xaf64000000000000);
 static constexpr uint64_t kArm64GlobalMask = UINT64_C(0xffff000000000000);
 static std::mutex g_arm64_global_lock;
-static struct { uint64_t token; jobject ref; } g_arm64_globals[512];
+static struct { uint64_t token; jobject ref; const Arm64ReferenceCall *init_owner; } g_arm64_globals[512];
 static uint64_t g_arm64_global_next = 1;
 
 static bool arm64_global_token(uint64_t bits) {
@@ -1083,6 +1084,7 @@ static bool arm64_new_global(Arm64ReferenceCall *ctx, jobject obj, uint64_t *out
         jobject ref = ctx->env->NewGlobalRef(obj);
         if (!ref || ctx->env->ExceptionCheck()) return ctx->env->ExceptionCheck();
         entry.ref = ref;
+        entry.init_owner = ctx->initializing ? ctx : nullptr;
         entry.token = kArm64GlobalTag | g_arm64_global_next++;
         *out = entry.token;
         return true;
@@ -1097,10 +1099,24 @@ static bool arm64_delete_global(JNIEnv *env, uint64_t token) {
         if (entry.token != token) continue;
         env->DeleteGlobalRef(entry.ref);
         entry.ref = nullptr;
+        entry.init_owner = nullptr;
         entry.token = 0;
         return true;
     }
     return false;
+}
+
+static void arm64_finish_init_globals(Arm64ReferenceCall *ctx, bool success) {
+    std::lock_guard<std::mutex> lock(g_arm64_global_lock);
+    for (auto &entry : g_arm64_globals) {
+        if (entry.init_owner != ctx) continue;
+        entry.init_owner = nullptr;
+        if (!success) {
+            ctx->env->DeleteGlobalRef(entry.ref);
+            entry.ref = nullptr;
+            entry.token = 0;
+        }
+    }
 }
 
 static bool arm64_resolve_ref(Arm64ReferenceCall *ctx, uint64_t bits, jobject *out) {
@@ -2132,6 +2148,43 @@ static jint JNICALL jni_arm64_load(JNIEnv *env, jclass, jstring jpath) {
     return h;
 }
 
+/* Explicit loading path with the native declaring class's loader. The
+ * caller must not publish the handle before initialization completes. */
+static jint JNICALL jni_arm64_load_initialized(JNIEnv *env, jclass bridge_class,
+                                               jstring path, jclass declaring_class) {
+    if (!path || !declaring_class || !g_arm64_load || !g_arm64_unload ||
+        !g_arm64_sym || !g_arm64_exec_raw || !g_arm64_pack_jni_args) {
+        arm64_throw(env, "java/lang/IllegalArgumentException", "Missing ARM64 load context");
+        return -1;
+    }
+    if (env->EnsureLocalCapacity(1536) < 0) return -1;
+    int32_t h = jni_arm64_load(env, bridge_class, path);
+    if (h <= 0 || env->ExceptionCheck()) return h;
+    uint64_t onload = g_arm64_sym(h, "JNI_OnLoad");
+    if (!onload) return h; // JNI_OnLoad is optional.
+    Arm64ReferenceCall ctx{};
+    ctx.env = env;
+    ctx.bridge_class = bridge_class;
+    ctx.declaring_class = declaring_class;
+    ctx.initializing = true;
+    afw_arm64_call_args args{};
+    afw_arm64_call_result result{};
+    args.x[0] = AFW_ARM64_RAW_VM_ENTRY;
+    int rc = g_arm64_exec_raw(onload, &args, arm64_reference_dispatch, &ctx, &result);
+    uint32_t version = static_cast<uint32_t>(result.x[0]);
+    bool ok = rc == 0 && !env->ExceptionCheck() &&
+              (version == JNI_VERSION_1_2 || version == JNI_VERSION_1_4 ||
+               version == JNI_VERSION_1_6);
+    arm64_finish_init_globals(&ctx, ok);
+    if (!ok) {
+        if (g_arm64_unload(h) != 0)
+            std::fprintf(stderr, "[afw] WARN: failed to unload ARM64 library after JNI_OnLoad failure\n");
+        arm64_throw(env, "java/lang/UnsatisfiedLinkError", "ARM64 JNI_OnLoad failed");
+        return -1;
+    }
+    return h;
+}
+
 static jint JNICALL jni_arm64_unload(JNIEnv *, jclass, jint handle) {
     return g_arm64_unload ? g_arm64_unload(handle) : -1;
 }
@@ -2719,6 +2772,7 @@ int main(int argc, char **argv) {
     if (arm64_cls) {
         static const JNINativeMethod arm64_methods[] = {
             { const_cast<char *>("load"),        const_cast<char *>("(Ljava/lang/String;)I"),                    reinterpret_cast<void *>(jni_arm64_load) },
+            { const_cast<char *>("loadInitialized"), const_cast<char *>("(Ljava/lang/String;Ljava/lang/Class;)I"), reinterpret_cast<void *>(jni_arm64_load_initialized) },
             { const_cast<char *>("unload"),      const_cast<char *>("(I)I"),                                     reinterpret_cast<void *>(jni_arm64_unload) },
             { const_cast<char *>("callInt2"),    const_cast<char *>("(ILjava/lang/String;II)I"),                 reinterpret_cast<void *>(jni_arm64_call_int2) },
             { const_cast<char *>("callString0"), const_cast<char *>("(ILjava/lang/String;)Ljava/lang/String;"),  reinterpret_cast<void *>(jni_arm64_call_string0) },
