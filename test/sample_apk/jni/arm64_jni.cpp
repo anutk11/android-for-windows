@@ -641,3 +641,64 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_afw_sample_PlayerActivity_00024Arm64Exports_arrayLength___3I(JNIEnv *env, jobject, jintArray array) {
     return env->GetArrayLength(array);
 }
+
+/* More than 16 named methods in one class: exercise real-library batch sizing. */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe0(JNIEnv *, jclass) { return 1000; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe1(JNIEnv *, jclass) { return 1001; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe2(JNIEnv *, jclass) { return 1002; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe3(JNIEnv *, jclass) { return 1003; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe4(JNIEnv *, jclass) { return 1004; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe5(JNIEnv *, jclass) { return 1005; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe6(JNIEnv *, jclass) { return 1006; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe7(JNIEnv *, jclass) { return 1007; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe8(JNIEnv *, jclass) { return 1008; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe9(JNIEnv *, jclass) { return 1009; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe10(JNIEnv *, jclass) { return 1010; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe11(JNIEnv *, jclass) { return 1011; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe12(JNIEnv *, jclass) { return 1012; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe13(JNIEnv *, jclass) { return 1013; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe14(JNIEnv *, jclass) { return 1014; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe15(JNIEnv *, jclass) { return 1015; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe16(JNIEnv *, jclass) { return 1016; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe17(JNIEnv *, jclass) { return 1017; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe18(JNIEnv *, jclass) { return 1018; }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64ManyExports_probe19(JNIEnv *, jclass) { return 1019; }
