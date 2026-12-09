@@ -52,6 +52,17 @@
 #define ARM64_IMPORT_END     0xFFFF100000010000ULL
 #define ARM64_JNI_BASE       0xFFFF200000000000ULL
 #define ARM64_JNI_END        0xFFFF200000010000ULL
+#define ARM64_VM_BASE        0xFFFF300000000000ULL
+#define ARM64_VM_END         (ARM64_VM_BASE + 32ULL)
+#define ARM64_JNI_GET_VM     219u
+
+/* JavaVM is stable for the process; JNIEnv is local to the executing
+ * guest invocation. The invocation table never contains host functions. */
+static const uint64_t g_arm64_vm_vtable[8] = {
+    0, 0, 0, ARM64_VM_BASE + 12, ARM64_VM_BASE + 16,
+    ARM64_VM_BASE + 20, ARM64_VM_BASE + 24, ARM64_VM_BASE + 28
+};
+static const uint64_t *const g_arm64_vm_interface = g_arm64_vm_vtable;
 
 typedef struct {
     uint8_t  e_ident[16];
@@ -1267,7 +1278,9 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
         for (int i = 0; i < 256; i++)
             jni_vtable[i] = ARM64_JNI_BASE + (uint64_t)i * 4ULL;
         jni_env_ptr = (uint64_t)(uintptr_t)jni_vtable;
-        cpu.x[0] = (uint64_t)(uintptr_t)&jni_env_ptr;
+        cpu.x[0] = raw_cb && raw_args && raw_args->x[0] == AFW_ARM64_RAW_VM_ENTRY
+            ? (uint64_t)(uintptr_t)&g_arm64_vm_interface
+            : (uint64_t)(uintptr_t)&jni_env_ptr;
     }
 
     while (steps < ARM64_MAX_STEPS) {
@@ -1294,6 +1307,34 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
             steps++;
             continue;
         }
+        if (cpu.pc >= ARM64_VM_BASE && cpu.pc < ARM64_VM_END) {
+            uint64_t slot = (cpu.pc - ARM64_VM_BASE) / 4ULL;
+            if (!raw_cb || (cpu.pc & 3u) || slot < 3 ||
+                cpu.x[0] != (uint64_t)(uintptr_t)&g_arm64_vm_interface) {
+                ret_code = -12;
+                goto done;
+            }
+            /* Only GetEnv is implemented. The callback originates in an
+             * attached Java thread; never detach or destroy that thread/VM.
+             * Output pointers have the same trusted-guest contract as JNI. */
+            if (slot == 6 && cpu.x[1]) {
+                uint32_t version = (uint32_t)cpu.x[2];
+                uint64_t env_out = 0;
+                int32_t status = -3; /* JNI_EVERSION */
+                if (version == 0x00010001u || version == 0x00010002u ||
+                    version == 0x00010004u || version == 0x00010006u) {
+                    env_out = (uint64_t)(uintptr_t)&jni_env_ptr;
+                    status = 0;
+                }
+                memcpy((void *)(uintptr_t)cpu.x[1], &env_out, sizeof env_out);
+                cpu.x[0] = (uint32_t)status;
+            } else {
+                cpu.x[0] = (uint32_t)-1; /* JNI_ERR, unsupported/null output */
+            }
+            cpu.pc = cpu.x[30];
+            steps++;
+            continue;
+        }
         if (cpu.pc >= ARM64_JNI_BASE && cpu.pc < ARM64_JNI_END) {
             uint64_t slot = (cpu.pc - ARM64_JNI_BASE) / 4ULL;
             if ((!jni_cb && !raw_cb) || (cpu.pc & 3u) != 0 || slot >= 256) {
@@ -1313,9 +1354,18 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
                 memcpy(frame.v, cpu.v, sizeof frame.v);
                 frame.stack = (const void *)(uintptr_t)cpu.sp;
                 frame.stack_bytes = (size_t)(hi - cpu.sp);
+                if (slot == ARM64_JNI_GET_VM &&
+                    (cpu.x[0] != (uint64_t)(uintptr_t)&jni_env_ptr || !cpu.x[1])) {
+                    ret_code = -12;
+                    goto done;
+                }
                 if (raw_cb((int32_t)slot, &frame, &result, jni_ud) != 0) {
                     ret_code = -12;
                     goto done;
+                }
+                if (slot == ARM64_JNI_GET_VM && result.x[0] == 0) {
+                    uint64_t vm_out = (uint64_t)(uintptr_t)&g_arm64_vm_interface;
+                    memcpy((void *)(uintptr_t)cpu.x[1], &vm_out, sizeof vm_out);
                 }
                 memcpy(cpu.x, result.x, sizeof result.x);
                 memcpy(cpu.v, result.v, sizeof result.v);
