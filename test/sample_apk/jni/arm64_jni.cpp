@@ -501,6 +501,9 @@ static jobject JNICALL registered_bad_return(JNIEnv *, jclass, jobject wrong) { 
 
 static jint JNICALL registered_retire(JNIEnv *env, jclass cls) {
     // Retire the binding while its own guest invocation is still active.
+    jclass other = env->FindClass("com/afw/sample/PlayerActivity$Arm64SecondRegistered");
+    if (!other || env->UnregisterNatives(other) != JNI_OK) return -2;
+    env->DeleteLocalRef(other);
     if (env->UnregisterNatives(cls) != JNI_OK) return -1;
     return 1234;
 }
@@ -560,6 +563,9 @@ Java_com_afw_sample_PlayerActivity_nativeArm64ForgedMember(JNIEnv *env, jclass, 
     return env->GetIntField(fields, reinterpret_cast<jfieldID>(UINT64_C(0xaf6600000000ffff)));
 }
 
+static jint JNICALL registered_second_a(JNIEnv *, jclass) { return 765; }
+static jint JNICALL registered_second_b(JNIEnv *, jclass, jint n) { return n + 432; }
+
 static JavaVM *arm64_loaded_vm;
 static jclass arm64_cleanup_class;
 static jfieldID arm64_cleanup_count;
@@ -595,6 +601,13 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     if (!arm64_cleanup_class) return JNI_ERR;
     if (env->RegisterNatives(owner, methods, sizeof methods / sizeof methods[0]) != JNI_OK) return JNI_ERR;
     env->DeleteLocalRef(owner);
+    jclass other = env->FindClass("com/afw/sample/PlayerActivity$Arm64SecondRegistered");
+    if (!other) return JNI_ERR;
+    const JNINativeMethod first[] = {{"secondA", "()I", reinterpret_cast<void *>(registered_second_a)}};
+    const JNINativeMethod second[] = {{"secondB", "(I)I", reinterpret_cast<void *>(registered_second_b)}};
+    if (env->RegisterNatives(other, first, 1) != JNI_OK ||
+        env->RegisterNatives(other, second, 1) != JNI_OK) return JNI_ERR;
+    env->DeleteLocalRef(other);
     arm64_loaded_vm = vm;
     return JNI_VERSION_1_6;
 }
