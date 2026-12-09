@@ -78,6 +78,16 @@ public class PlayerActivity extends AppCompatActivity {
                 8*p + q.length();
     }
 
+    public static class Arm64Registered {
+        public int value = 40;
+        public static int flag;
+        public static native int zero();
+        public native int plus(int n);
+        public static native double mixed(int n, double d);
+        public static native String identity(String s);
+        public static native void setFlag();
+    }
+
     public static class Arm64Fields {
         public boolean vBoolean; public static boolean sBoolean;
         public byte vByte; public static byte sByte;
@@ -337,6 +347,16 @@ public class PlayerActivity extends AppCompatActivity {
                         PlayerActivity.class, boolean.class, new Class<?>[0], new Object[0]);
                 if (!Boolean.TRUE.equals(loadedVM)) return "RAW_ONLOAD_VM_ERR";
                 Log.i(TAG, "ARM64 JNI OnLoad: wrong-loader rejection, app class and stable VM PASS");
+                Arm64Registered registered = new Arm64Registered();
+                String identity = new String("registered");
+                Arm64Registered.setFlag();
+                if (Arm64Registered.zero() != 314 || registered.plus(2) != 42 ||
+                        Arm64Registered.mixed(7, 0.25) != 7.25 ||
+                        Arm64Registered.identity(identity) != identity ||
+                        Arm64Registered.identity(null) != null || Arm64Registered.flag != 99 ||
+                        AfwArm64.unload(h) >= 0 || registered.plus(3) != 43)
+                    return "RAW_REGISTERED_NATIVE_ERR";
+                Log.i(TAG, "ARM64 JNI RegisterNatives: actual Java calls, mixed ABI and unload guard PASS");
                 int sum = AfwArm64.callInt2(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Checksum", 10, 32);
                 String tag = AfwArm64.callString0(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Tag");
                 long mixed = AfwArm64.callPrimitive(h,
