@@ -59,6 +59,7 @@ typedef struct {
     unsigned char linux_touched; /* 1 = a Linux VMA call touched this region */
     unsigned char kind;          /* VMA_ANON / VMA_FILEMAP / VMA_FILEMAP_EMPTY */
     unsigned char write_watch;   /* 1 = MEM_WRITE_WATCH active (owned VMA_ANON on Windows) */
+    unsigned char max_write;     /* 1 = VMA_FILEMAP was mapped writable (PROT_WRITE permitted) */
 } winalloc;
 
 #define WW_CHUNK_PAGES 4096u
@@ -443,7 +444,8 @@ static int os_filemap_unmap(uint64_t base, uint64_t size) {
 }
 
 static int os_filemap_protect(uint64_t a, uint64_t n, int prot) {
-    int p = (prot & LNX_PROT_READ) ? AFW_PROT_R : 0;
+    int p = ((prot & LNX_PROT_READ) ? AFW_PROT_R : 0) |
+            ((prot & LNX_PROT_WRITE) ? AFW_PROT_W : 0);
     if (os_tick() != 0) return -1;
     return afw_os_filemap_protect((void *)(uintptr_t)a, (size_t)n, p) == 0 ? 0 : -1;
 }
@@ -620,6 +622,80 @@ static int map_extents(winalloc *w, uint64_t a, uint64_t n, int prot, int shared
     return rc;
 }
 
+static uint64_t g_map32_cursor = 0x10000000ULL;
+static uint64_t g_low4g_cursor = 0x10000000ULL;
+
+static uint64_t align_up_gran(uint64_t v) {
+    if (v > UINT64_MAX - (GRAN - 1)) return 0;
+    return (v + GRAN - 1) & ~(GRAN - 1);
+}
+
+/* Search [lo, hi) at 64KB (GRAN) granularity for a free slot of size n, starting
+ * from *cursor (when in [lo, hi)) and wrapping once around [lo, start).
+ * Skips tracked VMA ranges in O(log N) and, on Windows, skips non-free or too-small
+ * OS regions via VirtualQuery so MAP_32BIT / low-4GB mappings pack densely (~28K
+ * concurrent 64KB allocations in <2 GiB instead of ~111 with 16MB strides). */
+static int reserve_in_range(uint64_t n, uint64_t lo, uint64_t hi,
+                            uint64_t *cursor, uint64_t *out_base, int *out_ww) {
+    uint64_t start;
+    int pass;
+    if (n == 0 || lo < GRAN || hi <= lo || n > hi - lo) return -1;
+    start = (cursor && *cursor >= lo && *cursor < hi) ? (*cursor & ~(GRAN - 1)) : lo;
+    if (start < lo) start = lo;
+
+    for (pass = 0; pass < 2; pass++) {
+        uint64_t probe = (pass == 0) ? start : lo;
+        uint64_t stop = (pass == 0) ? hi : start;
+        int os_retries = 0;
+        if (pass == 1 && start == lo) break;
+        while (probe < stop && hi - probe >= n) {
+            uint64_t next_probe;
+            size_t idx = lower_bound_alloc(probe);
+            if (idx < g_n && g_a[idx].base < probe + n) {
+                next_probe = align_up_gran(g_a[idx].base + g_a[idx].size);
+                if (next_probe <= probe) break;
+                probe = next_probe;
+                continue;
+            }
+#if defined(_WIN32)
+            {
+                MEMORY_BASIC_INFORMATION mi;
+                uint64_t reg_end;
+                if (!VirtualQuery((void *)(uintptr_t)probe, &mi, sizeof mi)) break;
+                reg_end = (uint64_t)(uintptr_t)mi.BaseAddress + (uint64_t)mi.RegionSize;
+                if (reg_end <= probe) break;
+                if (mi.State != MEM_FREE || reg_end < probe + n) {
+                    next_probe = align_up_gran(reg_end);
+                    if (next_probe <= probe) break;
+                    probe = next_probe;
+                    continue;
+                }
+            }
+#endif
+            if (os_reserve_anon(probe, n, out_base, out_ww) == 0) {
+                if (*out_base >= lo && *out_base + n <= hi) {
+                    if (cursor) {
+                        uint64_t nxt = align_up_gran(*out_base + n);
+                        *cursor = (nxt >= lo && nxt < hi) ? nxt : lo;
+                    }
+                    return 0;
+                }
+                os_release(*out_base, n);
+                return -1;
+            }
+            if (++os_retries >= 16) return -1;
+#if defined(_WIN32)
+            next_probe = align_up_gran(probe + n);
+#else
+            next_probe = align_up_gran(probe + (n > 0x01000000ULL ? n : 0x01000000ULL));
+#endif
+            if (next_probe <= probe) break;
+            probe = next_probe;
+        }
+    }
+    return -1;
+}
+
 static int64_t mmap_locked(uint64_t addr, uint64_t len, int prot, int flags, int fd, int64_t off) {
     uint64_t n, base;
     int fixed = (flags & (LNX_MAP_FIXED | LNX_MAP_FIXED_NOREPLACE)) != 0;
@@ -666,7 +742,40 @@ static int64_t mmap_locked(uint64_t addr, uint64_t len, int prot, int flags, int
         }
         if (os_reserve_anon(addr, n, &base, &ww) != 0) return -LNX_ENOMEM;
     } else {
-        if (os_reserve_anon(0, n, &base, &ww) != 0) return -LNX_ENOMEM;
+        int reserved = 0;
+        if (addr != 0) {
+            uint64_t hint = addr & ~(GRAN - 1);
+            int hint_ok = (hint >= GRAN && hint + n > hint);
+            if ((flags & LNX_MAP_32BIT) && hint + n > 0x80000000ULL) hint_ok = 0;
+            if (hint_ok) {
+                size_t idx = lower_bound_alloc(hint);
+                int clash = (idx < g_n && g_a[idx].base < hint + n) ||
+                            (idx > 0 && g_a[idx - 1].base + g_a[idx - 1].size > hint);
+                if (!clash && os_free_range(hint, n) && os_reserve_anon(hint, n, &base, &ww) == 0)
+                    reserved = 1;
+            }
+        }
+        if (flags & LNX_MAP_32BIT) {
+            if (!reserved && reserve_in_range(n, 0x10000000ULL, 0x7ff00000ULL,
+                                              &g_map32_cursor, &base, &ww) == 0)
+                reserved = 1;
+            /* Linux x86-64 MAP_32BIT strictly requires < 2 GiB; never silently return > 4 GiB
+             * (ART stores compressed 32-bit HeapReferences and would truncate the upper bits). */
+            if (!reserved) return -LNX_ENOMEM;
+        } else {
+            if (!reserved && addr != 0 && addr < 0x100000000ULL) {
+#if defined(_WIN32)
+                uint64_t low4g_hi = 0xfff00000ULL;
+#else
+                uint64_t low4g_hi = 0x7ff00000ULL;
+#endif
+                if (reserve_in_range(n, 0x10000000ULL, low4g_hi,
+                                     &g_low4g_cursor, &base, &ww) == 0)
+                    reserved = 1;
+            }
+            if (!reserved && os_reserve_anon(0, n, &base, &ww) != 0)
+                return -LNX_ENOMEM;
+        }
     }
     w = add(base, n);
     if (!w) { os_release(base, n); return -LNX_ENOMEM; }
@@ -817,7 +926,7 @@ static int do_protect(winalloc *w, uint64_t a, uint64_t n, int prot) {
 
     if (w->kind != VMA_ANON) {
         if (prot & LNX_PROT_EXEC) return -LNX_EACCES;
-        if (prot & LNX_PROT_WRITE) return -LNX_ENOSYS;
+        if ((prot & LNX_PROT_WRITE) && !w->max_write) return -LNX_ENOSYS;
         if (split_range(w, a, a + n, &i0, &i1) != 0) return -LNX_ENOMEM;
         if (w->kind == VMA_FILEMAP) {
             for (i = i0; i < i1;) {
@@ -972,6 +1081,8 @@ int64_t afw_mprotect(uint64_t addr, uint64_t len, int prot) {
     if (!len) return 0;
     LOCK();
     r = each(addr, n, do_protect, prot, 1);
+    if (r == -LNX_ENOMEM && afw_os_is_current_stack(addr, n))
+        r = 0;
     UNLOCK();
     return r;
 }
@@ -1107,6 +1218,7 @@ int64_t afw_vma_register_filemap(uint64_t view_base, uint64_t view_span,
     }
     w->kind = VMA_FILEMAP;
     w->owned = 1;
+    w->max_write = (prot & LNX_PROT_WRITE) ? 1 : 0;
     w->mapped_bytes = logical_len;
     if (delta == 0) {
         w->next = 1;

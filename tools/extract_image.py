@@ -98,8 +98,7 @@ def lp_partitions(f, base):
     return out
 
 
-def main():
-    disk, outdir = sys.argv[1], sys.argv[2]
+def extract_partitions(disk, outdir):
     os.makedirs(outdir, exist_ok=True)
     with open(disk, "rb") as f:
         parts = gpt_partitions(f)
@@ -116,6 +115,10 @@ def main():
                         print("  %-12s %s" % (lname, fs_type(g, 0)))
             else:
                 copy(f, os.path.join(outdir, name + ".img"), [(off, length)])
+
+
+def main():
+    extract_partitions(sys.argv[1], sys.argv[2])
 
 
 if __name__ == "__main__":

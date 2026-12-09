@@ -1,0 +1,901 @@
+package com.afw.sample;
+
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Typeface;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioTrack;
+import android.media.MediaPlayer;
+import android.opengl.GLES20;
+import android.opengl.GLSurfaceView;
+import android.opengl.Matrix;
+import android.os.Binder;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.Parcel;
+import android.provider.MediaStore;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.lifecycle.MutableLiveData;
+import androidx.lifecycle.Observer;
+import com.afw.AfwArm64;
+import com.google.android.gms.common.GoogleApiAvailability;
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+
+/**
+ * Interactive Music Synthesizer, 3D GLES2 & ARM64 Demo APK (AppCompatActivity).
+ * Exercises the complete native Android-for-Windows stack inside real Android 14 libart.so:
+ *   - Binary AXML AndroidManifest.xml launch & AndroidX AppCompatActivity + LiveData
+ *   - Native x86_64 JNI library (lib/x86_64/libsample_jni.so) via System.loadLibrary()
+ *   - Native ARM64 JNI library (lib/arm64-v8a/libarm64_jni.so) via in-process ARM64 interpreter + JNIEnv bridge
+ *   - OpenGL ES 2.0 GLSurfaceView 3D shaded triangle rendering
+ *   - Real Winsock2 TCP/HTTP networking inside Java (ServerSocket + Socket)
+ *   - Windows Imaging Component (WIC) PNG decoding & Media Foundation audio decoding
+ *   - Win32 TrueType Unicode & Hebrew font rendering + Win32 ClipboardManager
+ *   - Binder/Parcel IPC, SQLiteDatabase, ContentResolver/MediaStore, microG/GMS shims
+ *   - Real-time AudioTrack PCM audio streaming to Windows WinMM waveOut
+ */
+public class PlayerActivity extends AppCompatActivity {
+    public static double arm64VariadicTarget(int a, int b, int c, int d, int e, int f,
+            double g, double h, double i, double j, double k, double l, double m,
+            double n, double o, float p, String q) {
+        return a + 2*b + 3*c + 4*d + 5*e + 6*f +
+                g + 2*h + 3*i + 4*j + 5*k + 6*l + 7*m + 8*n + 9*o +
+                8*p + q.length();
+    }
+
+    public static class Arm64Base {
+        public int value(int input) { return input + 10; }
+    }
+    public static class Arm64Derived extends Arm64Base {
+        @Override public int value(int input) { return input + 20; }
+    }
+
+    private static final String TAG = "SampleMusicApp";
+    private static final String[] NOTE_NAMES = { "C4", "E4", "G4", "A4", "C5" };
+    private static final double[] NOTE_FREQS = { 261.63, 329.63, 392.00, 440.00, 523.25 };
+
+    static {
+        System.loadLibrary("sample_jni");
+    }
+
+    private static native String nativeDspVersion();
+    private static native double nativeSynthWave(short[] outBuf, double freqHz, double phase, int sampleRate);
+
+    private volatile boolean mPlaying = true;
+    private volatile boolean mAlive = true;
+    private volatile int mNoteIdx = 0;
+    private volatile float mVolume = 0.8f;
+    private volatile short[] mLastWave = new short[256];
+    private volatile long mPcmSamplesWritten = 0;
+
+    private int mTapCount = 0;
+    private String mDspVersion = "unknown";
+    private String mAssetInfo = "none";
+    private Bitmap mCoverBmp;
+    private String mNetStatus = "pending";
+    private int mMfDurationMs = 0;
+    private int mDbRows = 0;
+    private int mMediaStoreCount = 0;
+    private String mArm64Status = "none";
+    private String mClipStatus = "none";
+    private String mParcelStatus = "none";
+    private String mLiveStatus = "none";
+    private int mGmsStatus = -1;
+    private volatile int mGlFrames = 0;
+
+    private TextView mStatusText;
+    private Button mNextNoteBtn;
+    private Button mPlayPauseBtn;
+    private AudioTrack mTrack;
+    private Thread mAudioThread;
+    private Handler mMainHandler;
+
+    private static final class SynthDb extends SQLiteOpenHelper {
+        SynthDb(Context ctx) { super(ctx, "synth.db", null, 1); }
+        @Override public void onCreate(SQLiteDatabase db) {
+            db.execSQL("CREATE TABLE tracks (_id INTEGER PRIMARY KEY, name TEXT)");
+        }
+        @Override public void onUpgrade(SQLiteDatabase db, int o, int n) {}
+    }
+
+    private final class TriangleRenderer implements GLSurfaceView.Renderer {
+        private int mProgram;
+        private int mPosLoc, mColLoc, mMvpLoc;
+        private FloatBuffer mPosBuf, mColBuf;
+        private final float[] mMvp = new float[16];
+        private float mAngle = 0f;
+
+        @Override
+        public void onSurfaceCreated(GL10 gl, EGLConfig config) {
+            int vs = GLES20.glCreateShader(GLES20.GL_VERTEX_SHADER);
+            GLES20.glShaderSource(vs, "attribute vec3 aPos; attribute vec4 aColor; uniform mat4 uMVP; void main(){ gl_Position = uMVP * vec4(aPos,1.0); }");
+            GLES20.glCompileShader(vs);
+            int fs = GLES20.glCreateShader(GLES20.GL_FRAGMENT_SHADER);
+            GLES20.glShaderSource(fs, "precision mediump float; void main(){ gl_FragColor = vec4(1.0); }");
+            GLES20.glCompileShader(fs);
+            mProgram = GLES20.glCreateProgram();
+            GLES20.glAttachShader(mProgram, vs);
+            GLES20.glAttachShader(mProgram, fs);
+            GLES20.glLinkProgram(mProgram);
+            mPosLoc = GLES20.glGetAttribLocation(mProgram, "aPos");
+            mColLoc = GLES20.glGetAttribLocation(mProgram, "aColor");
+            mMvpLoc = GLES20.glGetUniformLocation(mProgram, "uMVP");
+
+            float[] verts = { 0.0f, 0.78f, 0.0f,  -0.78f, -0.68f, 0.0f,  0.78f, -0.68f, 0.0f };
+            float[] cols  = { 1f, 0.25f, 0.45f, 1f,  0.2f, 0.85f, 1f, 1f,  0.35f, 1f, 0.55f, 1f };
+            mPosBuf = ByteBuffer.allocateDirect(verts.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            mPosBuf.put(verts).position(0);
+            mColBuf = ByteBuffer.allocateDirect(cols.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            mColBuf.put(cols).position(0);
+        }
+
+        @Override
+        public void onSurfaceChanged(GL10 gl, int width, int height) {
+            GLES20.glViewport(0, 0, width, height);
+        }
+
+        @Override
+        public void onDrawFrame(GL10 gl) {
+            GLES20.glClearColor(0.08f, 0.11f, 0.19f, 1.0f);
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            GLES20.glUseProgram(mProgram);
+            Matrix.setRotateM(mMvp, 0, mAngle, 0f, 0f, 1f);
+            mAngle = (mAngle + 3f) % 360f;
+            GLES20.glUniformMatrix4fv(mMvpLoc, 1, false, mMvp, 0);
+            GLES20.glEnableVertexAttribArray(mPosLoc);
+            GLES20.glEnableVertexAttribArray(mColLoc);
+            GLES20.glVertexAttribPointer(mPosLoc, 3, GLES20.GL_FLOAT, false, 0, mPosBuf);
+            GLES20.glVertexAttribPointer(mColLoc, 4, GLES20.GL_FLOAT, false, 0, mColBuf);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3);
+            mGlFrames++;
+        }
+    }
+
+    private static final class WaveformView extends View {
+        private final PlayerActivity mHost;
+        private final Paint mBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mGridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mWavePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mBarPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mLabelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        WaveformView(Context ctx, PlayerActivity host) {
+            super(ctx);
+            mHost = host;
+            setMinimumHeight(140);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+
+            mBgPaint.setStyle(Paint.Style.FILL);
+            mBgPaint.setColor(0xFF1A1E2E);
+            canvas.drawRoundRect(0, 0, w, h, 14f, 14f, mBgPaint);
+
+            mGridPaint.setColor(0xFF283046);
+            mGridPaint.setStrokeWidth(1f);
+            float midY = h * 0.5f;
+            canvas.drawLine(12, midY, w - 12, midY, mGridPaint);
+            canvas.drawLine(12, h * 0.25f, w - 12, h * 0.25f, mGridPaint);
+            canvas.drawLine(12, h * 0.75f, w - 12, h * 0.75f, mGridPaint);
+
+            short[] samples = mHost.mLastWave;
+            int bars = 24;
+            float barW = (w - 32f) / bars;
+            mBarPaint.setStyle(Paint.Style.FILL);
+            for (int b = 0; b < bars; b++) {
+                int sIdx = (b * samples.length) / bars;
+                float amp = Math.abs(samples[sIdx]) / 24000f;
+                float bh = Math.max(6f, Math.min(h * 0.42f, amp * h * 0.45f));
+                float bx = 16f + b * barW;
+                mBarPaint.setColor(mHost.mPlaying ? 0x5538BDF8 : 0x4464748B);
+                canvas.drawRoundRect(bx + 2, midY - bh, bx + barW - 2, midY + bh, 3f, 3f, mBarPaint);
+            }
+
+            mWavePaint.setColor(mHost.mPlaying ? 0xFF38BDF8 : 0xFF94A3B8);
+            mWavePaint.setStrokeWidth(3f);
+            int pts = Math.min(128, samples.length);
+            float prevX = 16f;
+            float prevY = midY - (samples[0] / 32768f) * (h * 0.36f);
+            for (int i = 1; i < pts; i++) {
+                float x = 16f + (w - 32f) * i / (pts - 1f);
+                float y = midY - (samples[i] / 32768f) * (h * 0.36f);
+                canvas.drawLine(prevX, prevY, x, y, mWavePaint);
+                prevX = x; prevY = y;
+            }
+
+            if (mHost.mCoverBmp != null) {
+                canvas.drawBitmap(mHost.mCoverBmp, w - 44f, 10f, null);
+            }
+
+            mLabelPaint.setColor(0xFF94A3B8);
+            mLabelPaint.setTextSize(13f);
+            canvas.drawText(mHost.mPlaying ? "LIVE PCM SYNTH (44.1 kHz)" : "PAUSED", 16f, 22f, mLabelPaint);
+        }
+    }
+
+    private String runLoopbackHttpSelfTest() {
+        try (final ServerSocket ss = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))) {
+            final int port = ss.getLocalPort();
+            Thread srv = new Thread(new Runnable() {
+                @Override public void run() {
+                    try (Socket cli = ss.accept();
+                         BufferedReader in = new BufferedReader(new InputStreamReader(cli.getInputStream()));
+                         OutputStream out = cli.getOutputStream()) {
+                        String req = in.readLine();
+                        String body = (req != null && req.contains("/ping")) ? "AFW-HTTP-OK" : "BAD";
+                        String resp = "HTTP/1.1 200 OK\r\nContent-Length: " + body.length() + "\r\n\r\n" + body;
+                        out.write(resp.getBytes("UTF-8"));
+                        out.flush();
+                    } catch (Throwable ignored) {}
+                }
+            }, "AFW-HttpTestSrv");
+            srv.start();
+            try (Socket s = new Socket("127.0.0.1", port)) {
+                OutputStream out = s.getOutputStream();
+                out.write("GET /ping HTTP/1.1\r\nHost: localhost\r\n\r\n".getBytes("UTF-8"));
+                out.flush();
+                BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream()));
+                String line, last = "";
+                while ((line = in.readLine()) != null) {
+                    if (!line.isEmpty()) last = line;
+                }
+                srv.join(1000);
+                return last;
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "Loopback HTTP test failed", t);
+            return "ERR:" + t.getClass().getSimpleName();
+        }
+    }
+
+    private int testMediaFoundationDecode() {
+        try {
+            File tmp = new File(getCacheDir(), "chime.wav");
+            try (InputStream in = getAssets().open("chime.wav");
+                 FileOutputStream fos = new FileOutputStream(tmp)) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+            }
+            MediaPlayer mp = new MediaPlayer();
+            mp.setDataSource(tmp.getPath());
+            mp.prepare();
+            int dur = mp.getDuration();
+            mp.release();
+            return dur;
+        } catch (Throwable t) {
+            Log.e(TAG, "MediaPlayer decode failed", t);
+            return -1;
+        }
+    }
+
+    private String testArm64NativeLib() {
+        try {
+            int h = AfwArm64.loadLibrary("arm64_jni");
+            if (h <= 0) return "LOAD_ERR:" + h;
+            try {
+                int sum = AfwArm64.callInt2(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Checksum", 10, 32);
+                String tag = AfwArm64.callString0(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Tag");
+                long mixed = AfwArm64.callPrimitive(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Mixed", "(IFDJIIIII)D",
+                        PlayerActivity.class, new long[] {1, Float.floatToRawIntBits(1.5f),
+                            Double.doubleToRawLongBits(2.25), 2, 3, 4, 5, 6, 7});
+                long f = AfwArm64.callPrimitive(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Float", "(F)F",
+                        PlayerActivity.class, new long[] {0x80000000L});
+                if (mixed != Double.doubleToRawLongBits(10.75) || f != 0x80000000L)
+                    return "RAW_ABI_ERR";
+                boolean invalidRejected = false;
+                try {
+                    AfwArm64.callPrimitive(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Float",
+                            "(Ljava/lang/Object;)F", PlayerActivity.class, new long[] {0});
+                } catch (IllegalArgumentException expected) {
+                    invalidRejected = true;
+                }
+                if (!invalidRejected) return "RAW_SIGNATURE_ERR";
+                Log.i(TAG, "ARM64 primitive ABI: mixed stack/FP and raw float PASS");
+                int[] array = {10, 20};
+                String original = new String("input");
+                String returned = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Reference",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {int[].class, String.class, int.class},
+                        new Object[] {array, original, 42});
+                String created = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64NewReference",
+                        PlayerActivity.class, String.class, new Class<?>[0], new Object[0]);
+                if (returned != original || array[0] != 10 || array[1] != 42 ||
+                        !"ARM64-REFERENCE-OK".equals(created)) {
+                    Log.e(TAG, "ARM64 reference mismatch: identity=" + (returned == original)
+                            + " returnedNull=" + (returned == null)
+                            + " array0=" + array[0] + " array1=" + array[1]
+                            + " created=" + created);
+                    return "RAW_REFERENCE_ERR";
+                }
+                boolean badReferenceRejected = false;
+                try {
+                    AfwArm64.callReference(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64BadReference",
+                            PlayerActivity.class, Object.class, new Class<?>[0], new Object[0]);
+                } catch (IllegalStateException expected) {
+                    badReferenceRejected = true;
+                }
+                if (!badReferenceRejected) return "RAW_BAD_REFERENCE_ERR";
+                Log.i(TAG, "ARM64 reference ABI: identity, array mutation, new string, invalid handle PASS");
+                Object length = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64ArrayLength",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {int[].class, int.class}, new Object[] {array, -5});
+                Object fractional = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64StringDouble",
+                        PlayerActivity.class, double.class,
+                        new Class<?>[] {String.class, double.class}, new Object[] {original, 0.25});
+                Object nothing = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64SetInt",
+                        PlayerActivity.class, void.class,
+                        new Class<?>[] {int[].class, int.class}, new Object[] {array, -17});
+                String absent = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Nullable",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {String.class}, new Object[] {null});
+                if (!Integer.valueOf(-3).equals(length) || !Double.valueOf(5.25).equals(fractional) ||
+                        nothing != null || array[0] != -17 || array[1] != 42 || absent != null) {
+                    Log.e(TAG, "ARM64 typed ABI mismatch: length=" + length + " double=" + fractional
+                            + " void=" + nothing + " array0=" + array[0] + " array1=" + array[1]
+                            + " null=" + (absent == null));
+                    return "RAW_TYPED_ERR";
+                }
+                boolean wrongTypeRejected = false;
+                try {
+                    AfwArm64.callTyped(h, "Java_com_afw_sample_PlayerActivity_nativeArm64ArrayLength",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {int[].class, int.class}, new Object[] {"wrong", 1});
+                } catch (IllegalArgumentException expected) {
+                    wrongTypeRejected = true;
+                }
+                if (!wrongTypeRejected) return "RAW_TYPED_ARG_ERR";
+                Log.i(TAG, "ARM64 typed ABI: mixed reference/scalar returns, void and null PASS");
+                String[] objects = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64ObjectArray",
+                        PlayerActivity.class, String[].class,
+                        new Class<?>[] {Object[].class, Object.class},
+                        new Object[] {new String[] {original}, original});
+                byte[] bytes = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Bytes",
+                        PlayerActivity.class, byte[].class,
+                        new Class<?>[] {byte[].class}, new Object[] {new byte[] {1, 2, -3}});
+                String utf16 = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Utf16",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {String.class}, new Object[] {"ab"});
+                if (objects == null || objects.length != 2 || objects[0] != original ||
+                        objects[1] != null || bytes == null || bytes.length != 3 ||
+                        bytes[0] != 1 || bytes[1] != -7 || bytes[2] != -3 ||
+                        utf16 == null || utf16.length() != 3 || utf16.charAt(0) != 0x05d0 ||
+                        utf16.charAt(1) != 0x05d1 || utf16.charAt(2) != 0) {
+                    Log.e(TAG, "ARM64 expanded JNI slot result mismatch");
+                    return "RAW_SLOT_ERR";
+                }
+                boolean wrongArrayRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64WrongArray",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {Object.class}, new Object[] {original});
+                } catch (IllegalStateException expected) {
+                    wrongArrayRejected = true;
+                }
+                if (!wrongArrayRejected) return "RAW_SLOT_TYPE_ERR";
+                Log.i(TAG, "ARM64 JNI slots: class, identity, object arrays, bytes, UTF16, wrong type PASS");
+                String slice = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64MethodA",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {String.class}, new Object[] {original});
+                Object fpMethod = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64MethodDouble",
+                        PlayerActivity.class, double.class,
+                        new Class<?>[] {Object.class}, new Object[] {Double.valueOf(-2.75)});
+                StringBuilder builder = new StringBuilder("abcdef");
+                Object voidMethod = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64MethodVoid",
+                        PlayerActivity.class, void.class,
+                        new Class<?>[] {Object.class}, new Object[] {builder});
+                if (!"npu".equals(slice) || !Double.valueOf(-2.75).equals(fpMethod) ||
+                        voidMethod != null || !"ab".contentEquals(builder))
+                    return "RAW_METHOD_ERR";
+                boolean badMethodRejected = false;
+                try {
+                    AfwArm64.callTyped(h, "Java_com_afw_sample_PlayerActivity_nativeArm64MethodWrong",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {String.class}, new Object[] {original});
+                } catch (IllegalStateException expected) {
+                    badMethodRejected = true;
+                }
+                boolean methodExceptionPropagated = false;
+                try {
+                    AfwArm64.callTyped(h, "Java_com_afw_sample_PlayerActivity_nativeArm64MethodThrows",
+                            PlayerActivity.class, char.class,
+                            new Class<?>[] {String.class}, new Object[] {original});
+                } catch (IndexOutOfBoundsException expected) {
+                    methodExceptionPropagated = true;
+                }
+                if (!badMethodRejected || !methodExceptionPropagated) return "RAW_METHOD_ERROR_ERR";
+                Log.i(TAG, "ARM64 JNI MethodA: object, int, double, void, bad ABI and Java exception PASS");
+                Object parsed = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64StaticParse",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {Class.class, String.class}, new Object[] {Integer.class, "-123"});
+                String concatenated = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Concat",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {String.class, Object.class}, new Object[] {original, "-suffix"});
+                String staticString = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64StaticString",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {Class.class, int.class}, new Object[] {String.class, 42});
+                Object equalsNull = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64EqualsNull",
+                        PlayerActivity.class, boolean.class,
+                        new Class<?>[] {String.class}, new Object[] {original});
+                if (!Integer.valueOf(-123).equals(parsed) || !"input-suffix".equals(concatenated) ||
+                        !"42".equals(staticString) || !Boolean.FALSE.equals(equalsNull))
+                    return "RAW_STATIC_METHOD_ERR";
+                boolean badArgumentRejected = false;
+                try {
+                    AfwArm64.callReference(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64Concat",
+                            PlayerActivity.class, String.class,
+                            new Class<?>[] {String.class, Object.class},
+                            new Object[] {original, Integer.valueOf(1)});
+                } catch (IllegalStateException expected) {
+                    badArgumentRejected = true;
+                }
+                boolean wrongStaticRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64WrongStatic",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {Class.class, String.class},
+                            new Object[] {Integer.class, "7"});
+                } catch (IllegalStateException expected) {
+                    wrongStaticRejected = true;
+                }
+                if (!badArgumentRejected || !wrongStaticRejected) return "RAW_STATIC_ABI_ERR";
+                Log.i(TAG, "ARM64 JNI MethodA: static, reference arguments, null and type rejection PASS");
+                StringBuilder constructed = (StringBuilder) AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Construct",
+                        PlayerActivity.class, StringBuilder.class,
+                        new Class<?>[] {Class.class, Object.class},
+                        new Object[] {StringBuilder.class, "constructed"});
+                if (constructed == null || !"constructed".equals(constructed.toString()))
+                    return "RAW_CONSTRUCTOR_ERR";
+                boolean wrongCtorArgRejected = false;
+                try {
+                    AfwArm64.callReference(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64Construct",
+                            PlayerActivity.class, StringBuilder.class,
+                            new Class<?>[] {Class.class, Object.class},
+                            new Object[] {StringBuilder.class, Integer.valueOf(7)});
+                } catch (IllegalStateException expected) {
+                    wrongCtorArgRejected = true;
+                }
+                boolean wrongCtorAbiRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64WrongConstructor",
+                            PlayerActivity.class, void.class,
+                            new Class<?>[] {Class.class, Object.class, String.class},
+                            new Object[] {StringBuilder.class, constructed, "wrong"});
+                } catch (IllegalStateException expected) {
+                    wrongCtorAbiRejected = true;
+                }
+                if (!wrongCtorArgRejected || !wrongCtorAbiRejected ||
+                        !"constructed".equals(constructed.toString()))
+                    return "RAW_CONSTRUCTOR_ABI_ERR";
+                Log.i(TAG, "ARM64 JNI NewObjectA: constructor, reference type and ABI rejection PASS");
+                Arm64Derived derived = new Arm64Derived();
+                Object nonvirtual = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Nonvirtual",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {Class.class, Object.class, int.class},
+                        new Object[] {Arm64Base.class, derived, 3});
+                if (!Integer.valueOf(2313).equals(nonvirtual))
+                    return "RAW_NONVIRTUAL_ERR";
+                boolean wrongNonvirtualRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64WrongNonvirtual",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {Class.class, Class.class, Object.class},
+                            new Object[] {Arm64Base.class, Arm64Derived.class, derived});
+                } catch (IllegalStateException expected) {
+                    wrongNonvirtualRejected = true;
+                }
+                if (!wrongNonvirtualRejected) return "RAW_NONVIRTUAL_ABI_ERR";
+                Log.i(TAG, "ARM64 JNI NonvirtualA: override bypass and wrong-class rejection PASS");
+                Object variadic = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Variadic",
+                        PlayerActivity.class, double.class,
+                        new Class<?>[] {String.class}, new Object[] {"input"});
+                if (!Double.valueOf(385.0).equals(variadic))
+                    return "RAW_VARIADIC_ERR";
+                Log.i(TAG, "ARM64 JNI variadic/V: mixed registers, promotions and stack spills PASS");
+                Object localRefs = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64LocalRefs",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {Object.class}, new Object[] {original});
+                if (!Integer.valueOf(600).equals(localRefs))
+                    return "RAW_LOCAL_REF_ERR";
+                boolean staleRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64DeletedRef",
+                            PlayerActivity.class, boolean.class,
+                            new Class<?>[] {Object.class}, new Object[] {original});
+                } catch (IllegalStateException expected) {
+                    staleRejected = true;
+                }
+                if (!staleRejected) return "RAW_STALE_REF_ERR";
+                Log.i(TAG, "ARM64 JNI local refs: 600 create/delete cycles and stale rejection PASS");
+                Object foundClasses = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64FindClass",
+                        PlayerActivity.class, boolean.class,
+                        new Class<?>[] {Class.class}, new Object[] {PlayerActivity[].class});
+                if (!Boolean.TRUE.equals(foundClasses))
+                    return "RAW_FIND_CLASS_ERR";
+                boolean missingClassRejected = false;
+                try {
+                    AfwArm64.callReference(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64MissingClass",
+                            PlayerActivity.class, Class.class,
+                            new Class<?>[0], new Object[0]);
+                } catch (NoClassDefFoundError expected) {
+                    missingClassRejected = true;
+                }
+                if (!missingClassRejected) return "RAW_MISSING_CLASS_ERR";
+                Log.i(TAG, "ARM64 JNI FindClass: app, array, bootstrap and missing class PASS");
+                return (tag != null ? tag : "NULL") + ":" + sum;
+            } finally {
+                AfwArm64.unload(h);
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "ARM64 test failed", t);
+            return "ERR:" + t.getClass().getSimpleName();
+        }
+    }
+
+    private String testBinderParcel() {
+        Binder echo = new Binder("com.afw.IEcho") {
+            @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+                if (code == IBinder.FIRST_CALL_TRANSACTION) {
+                    String s = data.readString();
+                    int n = data.readInt();
+                    reply.writeString(s + ":" + (n * 2));
+                    return true;
+                }
+                return false;
+            }
+        };
+        Parcel req = Parcel.obtain();
+        Parcel rep = Parcel.obtain();
+        req.writeString("IPC");
+        req.writeInt(21);
+        boolean ok = echo.transact(IBinder.FIRST_CALL_TRANSACTION, req, rep, 0);
+        String out = rep.readString();
+        req.recycle();
+        rep.recycle();
+        return (ok && "IPC:42".equals(out)) ? "OK" : ("FAIL:" + out);
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        mMainHandler = new Handler(Looper.getMainLooper());
+        mDspVersion = nativeDspVersion();
+
+        // 1. AssetManager text + WIC PNG decode
+        try (InputStream in = getAssets().open("info.txt");
+             BufferedReader br = new BufferedReader(new InputStreamReader(in))) {
+            String line = br.readLine();
+            if (line != null && !line.isEmpty()) mAssetInfo = line.trim();
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed reading assets/info.txt", t);
+        }
+        try (InputStream in = getAssets().open("cover.png")) {
+            mCoverBmp = BitmapFactory.decodeStream(in);
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed decoding assets/cover.png", t);
+        }
+
+        // 2. Real Winsock2 TCP/HTTP loopback inside ART
+        mNetStatus = runLoopbackHttpSelfTest();
+
+        // 3. Real Media Foundation audio decode via MediaPlayer
+        mMfDurationMs = testMediaFoundationDecode();
+
+        // 4. Genuine ARM64 (arm64-v8a) JNI library executed in-process
+        mArm64Status = testArm64NativeLib();
+
+        // 5. Win32 ClipboardManager, Binder/Parcel, LiveData, microG/GMS
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("test", "AFW-CLIP-OK"));
+            ClipData cd = cm.getPrimaryClip();
+            mClipStatus = (cd != null && cd.getItemCount() > 0) ? String.valueOf(cd.getItemAt(0).getText()) : "EMPTY";
+        }
+        mParcelStatus = testBinderParcel();
+        mGmsStatus = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(this);
+        MutableLiveData<String> live = new MutableLiveData<>();
+        live.observe(this, new Observer<String>() {
+            @Override public void onChanged(String v) { mLiveStatus = v; }
+        });
+        live.setValue("OK");
+
+        // 6. SQLiteDatabase + ContentResolver/MediaStore
+        SynthDb helper = new SynthDb(this);
+        SQLiteDatabase db = helper.getWritableDatabase();
+        ContentValues cv = new ContentValues();
+        cv.put("name", "AFW Demo Track");
+        db.insert("tracks", null, cv);
+        try (Cursor c = db.query("tracks", null, null, null, null, null, null)) {
+            mDbRows = c.getCount();
+        }
+        try (Cursor mc = getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, null, null, null, null)) {
+            mMediaStoreCount = mc != null ? mc.getCount() : 0;
+        }
+
+        SharedPreferences prefs = getSharedPreferences("synth_prefs", Context.MODE_PRIVATE);
+        mNoteIdx = prefs.getInt("note_idx", 0) % NOTE_NAMES.length;
+        int prevLaunches = prefs.getInt("launch_count", 0);
+        prefs.edit().putInt("launch_count", prevLaunches + 1).apply();
+
+        String multiDexBadge = MultiDexHelper.badge();
+        android.net.ConnectivityManager connMgr = (android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        boolean wifiUp = (connMgr != null && connMgr.getActiveNetworkInfo() != null && connMgr.getActiveNetworkInfo().isConnected());
+
+        int pngW = mCoverBmp != null ? mCoverBmp.getWidth() : 0;
+        int pngH = mCoverBmp != null ? mCoverBmp.getHeight() : 0;
+        Log.i(TAG, "[SAMPLE_APK] BOOT dsp=" + mDspVersion +
+                   " asset=\"" + mAssetInfo + "\"" +
+                   " png=" + pngW + "x" + pngH +
+                   " http=" + mNetStatus +
+                   " mf_ms=" + mMfDurationMs +
+                   " arm64=" + mArm64Status +
+                   " clip=" + mClipStatus +
+                   " parcel=" + mParcelStatus +
+                   " live=" + mLiveStatus +
+                   " gms=" + mGmsStatus +
+                   " multidex=" + multiDexBadge +
+                   " wifi=" + wifiUp +
+                   " db_rows=" + mDbRows +
+                   " music_files=" + mMediaStoreCount +
+                   " launches=" + (prevLaunches + 1));
+
+        // Build modern dark-themed Android View hierarchy (TrueType Hebrew+English + Waveform + GLES2 3D)
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(0xFF0F172A);
+        root.setPadding(20, 18, 20, 18);
+
+        TextView title = new TextView(this);
+        title.setText("AFW Music Synth | \u05E0\u05D2\u05DF \u05DE\u05D5\u05D6\u05D9\u05E7\u05D4");
+        title.setTextSize(22f);
+        title.setTextColor(0xFFF8FAFC);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setGravity(Gravity.CENTER_HORIZONTAL);
+        root.addView(title, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView sub = new TextView(this);
+        sub.setText("ARM64:" + mArm64Status + " | HTTP:" + mNetStatus + " | PNG:" + pngW + "x" + pngH);
+        sub.setTextSize(12f);
+        sub.setTextColor(0xFF94A3B8);
+        sub.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.setMargins(0, 4, 0, 12);
+        root.addView(sub, subLp);
+
+        WaveformView wave = new WaveformView(this, this);
+        LinearLayout.LayoutParams waveLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 145);
+        waveLp.setMargins(0, 0, 0, 10);
+        root.addView(wave, waveLp);
+
+        GLSurfaceView glView = new GLSurfaceView(this);
+        glView.setEGLContextClientVersion(2);
+        glView.setRenderer(new TriangleRenderer());
+        LinearLayout.LayoutParams glLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 110);
+        glLp.setMargins(0, 0, 0, 12);
+        root.addView(glView, glLp);
+
+        mStatusText = new TextView(this);
+        mStatusText.setTextSize(16f);
+        mStatusText.setTextColor(0xFF38BDF8);
+        mStatusText.setTypeface(Typeface.DEFAULT_BOLD);
+        mStatusText.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stLp.setMargins(0, 0, 0, 12);
+        root.addView(mStatusText, stLp);
+
+        mNextNoteBtn = new Button(this);
+        mNextNoteBtn.setId(1001);
+        mNextNoteBtn.setText("Next Note (C4 -> E4)");
+        mNextNoteBtn.setBackgroundColor(0xFF3B82F6);
+        mNextNoteBtn.setTextSize(16f);
+        mNextNoteBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                mTapCount++;
+                mNoteIdx = (mNoteIdx + 1) % NOTE_NAMES.length;
+                getSharedPreferences("synth_prefs", Context.MODE_PRIVATE)
+                    .edit().putInt("note_idx", mNoteIdx).putInt("taps", mTapCount).apply();
+                updateLabels();
+                Log.i(TAG, "[SAMPLE_APK] BUTTON_CLICKED taps=" + mTapCount +
+                           " note=" + NOTE_NAMES[mNoteIdx]);
+            }
+        });
+        LinearLayout.LayoutParams btn1Lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 54);
+        btn1Lp.setMargins(0, 0, 0, 10);
+        root.addView(mNextNoteBtn, btn1Lp);
+
+        mPlayPauseBtn = new Button(this);
+        mPlayPauseBtn.setId(1002);
+        mPlayPauseBtn.setText("Pause Audio");
+        mPlayPauseBtn.setBackgroundColor(0xFF10B981);
+        mPlayPauseBtn.setTextSize(16f);
+        mPlayPauseBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                mPlaying = !mPlaying;
+                updateLabels();
+            }
+        });
+        LinearLayout.LayoutParams btn2Lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 50);
+        btn2Lp.setMargins(0, 0, 0, 14);
+        root.addView(mPlayPauseBtn, btn2Lp);
+
+        TextView volLbl = new TextView(this);
+        volLbl.setText("Volume");
+        volLbl.setTextSize(14f);
+        volLbl.setTextColor(0xFFCBD5E1);
+        root.addView(volLbl, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        SeekBar volBar = new SeekBar(this);
+        volBar.setMax(100);
+        volBar.setProgress(80);
+        volBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                mVolume = p / 100f;
+                if (mTrack != null) mTrack.setVolume(mVolume);
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {}
+        });
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 38);
+        sbLp.setMargins(0, 4, 0, 10);
+        root.addView(volBar, sbLp);
+
+        TextView footer = new TextView(this);
+        footer.setText("Android 14 ART | GLES2 | ARM64 | Winsock2 | Zero VM");
+        footer.setTextSize(12f);
+        footer.setTextColor(0xFF64748B);
+        footer.setGravity(Gravity.CENTER_HORIZONTAL);
+        root.addView(footer, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        updateLabels();
+        setContentView(root);
+        startAudioEngine();
+    }
+
+    private void updateLabels() {
+        int nextIdx = (mNoteIdx + 1) % NOTE_NAMES.length;
+        mStatusText.setText("Note: " + NOTE_NAMES[mNoteIdx] + " (" + NOTE_FREQS[mNoteIdx] +
+                            " Hz) | Taps: " + mTapCount);
+        mNextNoteBtn.setText("Next Note (" + NOTE_NAMES[mNoteIdx] + " -> " + NOTE_NAMES[nextIdx] + ")");
+        mPlayPauseBtn.setText(mPlaying ? "Pause Audio" : "Play Audio");
+        mPlayPauseBtn.setBackgroundColor(mPlaying ? 0xFF10B981 : 0xFFF59E0B);
+    }
+
+    private void startAudioEngine() {
+        final int rate = 44100;
+        int minBuf = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        mTrack = new AudioTrack(AudioManager.STREAM_MUSIC, rate, AudioFormat.CHANNEL_OUT_MONO,
+                                AudioFormat.ENCODING_PCM_16BIT, minBuf, AudioTrack.MODE_STREAM);
+        mTrack.setVolume(mVolume);
+        mTrack.play();
+
+        mAudioThread = new Thread(new Runnable() {
+            @Override public void run() {
+                short[] chunk = new short[1024];
+                double phase = 0.0;
+                while (mAlive) {
+                    if (mPlaying) {
+                        phase = nativeSynthWave(chunk, NOTE_FREQS[mNoteIdx], phase, rate);
+                        short[] vis = new short[256];
+                        System.arraycopy(chunk, 0, vis, 0, vis.length);
+                        mLastWave = vis;
+                        int w = mTrack.write(chunk, 0, chunk.length);
+                        if (w > 0) mPcmSamplesWritten += w;
+                    }
+                    try { Thread.sleep(20); } catch (InterruptedException ignored) {}
+                }
+            }
+        }, "AFW-SynthAudio");
+        mAudioThread.start();
+    }
+
+    @Override
+    protected void onDestroy() {
+        mAlive = false;
+        if (mAudioThread != null) {
+            try { mAudioThread.join(500); } catch (InterruptedException ignored) {}
+        }
+        if (mTrack != null) {
+            mTrack.stop();
+            mTrack.release();
+            mTrack = null;
+        }
+        SharedPreferences prefs = getSharedPreferences("synth_prefs", Context.MODE_PRIVATE);
+        int savedTaps = prefs.getInt("taps", -1);
+        Log.i(TAG, "[SAMPLE_APK] SUMMARY dsp=" + mDspVersion +
+                   " asset=" + mAssetInfo +
+                   " taps=" + mTapCount +
+                   " saved_taps=" + savedTaps +
+                   " http=" + mNetStatus +
+                   " mf_ms=" + mMfDurationMs +
+                   " arm64=" + mArm64Status +
+                   " gles=" + (mGlFrames > 0 ? "OK" : "NONE") +
+                   " gl_frames=" + mGlFrames +
+                   " clip=" + mClipStatus +
+                   " parcel=" + mParcelStatus +
+                   " live=" + mLiveStatus +
+                   " gms=" + mGmsStatus +
+                   " db_rows=" + mDbRows +
+                   " pcm_samples=" + mPcmSamplesWritten);
+        super.onDestroy();
+    }
+}
