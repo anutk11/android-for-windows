@@ -81,6 +81,7 @@ public class PlayerActivity extends AppCompatActivity {
     public static class Arm64Registered {
         public int value = 40;
         public static int flag;
+        public static int unloadCount;
         public static native int zero();
         public native int plus(int n);
         public static native double mixed(int n, double d);
@@ -364,7 +365,7 @@ public class PlayerActivity extends AppCompatActivity {
                         Arm64Registered.mixed(7, 0.25) != 7.25 ||
                         Arm64Registered.identity(identity) != identity ||
                         Arm64Registered.identity(null) != null || Arm64Registered.flag != 99 ||
-                        AfwArm64.unload(h) >= 0 || registered.plus(3) != 43)
+                        AfwArm64.unload(h) >= 0 || Arm64Registered.unloadCount != 0 || registered.plus(3) != 43)
                     return "RAW_REGISTERED_NATIVE_ERR";
                 Log.i(TAG, "ARM64 JNI RegisterNatives: actual Java calls, mixed ABI and unload guard PASS");
                 int[] registeredArray = {1, 2, 3};
@@ -798,17 +799,18 @@ public class PlayerActivity extends AppCompatActivity {
                 } catch (UnsatisfiedLinkError expected) {
                     retiredRejected = true;
                 }
-                if (!retiredRejected || AfwArm64.unload(h) != 0)
+                if (!retiredRejected || AfwArm64.unload(h) != 0 || Arm64Registered.unloadCount != 1)
                     return "RAW_UNREGISTER_UNLOAD_ERR";
                 h = -1;
                 int again = AfwArm64.loadLibrary("arm64_jni", PlayerActivity.class);
                 if (again <= 0) return "RAW_UNREGISTER_RELOAD_ERR";
                 h = again;
                 if (Arm64Registered.zero() != 314 || Arm64Registered.retire() != 1234 ||
-                        AfwArm64.unload(h) != 0)
+                        AfwArm64.unload(h) != 0 || Arm64Registered.unloadCount != 2)
                     return "RAW_UNREGISTER_REBIND_ERR";
                 h = -1;
                 Log.i(TAG, "ARM64 JNI UnregisterNatives: ownership, active retirement, unload and rebind PASS");
+                Log.i(TAG, "ARM64 JNI OnUnload: busy refusal, persistent state cleanup and exactly once per load PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 if (h > 0) AfwArm64.unload(h);
