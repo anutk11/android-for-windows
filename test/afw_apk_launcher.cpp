@@ -1082,6 +1082,12 @@ struct Arm64ReferenceCall {
     std::vector<Arm64NativeBatch> registration_batches;
     size_t registration_total;
     bool named_exports;
+    // Copy-based byte array leases scoped to this guest invocation.
+    struct ByteLease { jbyteArray array; std::vector<jbyte> bytes; jsize length; };
+    std::vector<ByteLease> byte_leases;
+    ~Arm64ReferenceCall() {
+        for (auto &lease : byte_leases) env->DeleteLocalRef(lease.array);
+    }
 };
 
 /* VM-wide strong references use opaque, never-recycled guest tokens.
@@ -2216,6 +2222,47 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         return 0;
     case AFW_JNI_SLOT(NewByteArray):
         return track(env->NewByteArray(static_cast<jsize>(x[1])));
+    case AFW_JNI_SLOT(GetByteArrayElements): {
+        if (!arm64_ref_is(ctx, x[1], "[B") || (x[2] && x[2] < 4096)) return -1;
+        auto array = static_cast<jbyteArray>(object(x[1]));
+        jsize length = env->GetArrayLength(array);
+        if (env->ExceptionCheck() || length < 0) return -1;
+        if (ctx->byte_leases.size() >= 128 || length > 64 * 1024 * 1024) return -1;
+        // Always use an independent copy, even on ART versions that pin.
+        // This guarantees JNI_ABORT and automatic failure cleanup semantics.
+        auto pin = static_cast<jbyteArray>(env->NewLocalRef(array));
+        if (!pin || env->ExceptionCheck()) return -1;
+        try {
+            Arm64ReferenceCall::ByteLease lease{pin, {}, length};
+            lease.bytes.resize(length ? static_cast<size_t>(length) : 1u);
+            if (length) env->GetByteArrayRegion(pin, 0, length, lease.bytes.data());
+            if (env->ExceptionCheck()) { env->DeleteLocalRef(pin); return -1; }
+            ctx->byte_leases.push_back(std::move(lease));
+        } catch (...) {
+            env->DeleteLocalRef(pin);
+            return -1;
+        }
+        if (x[2]) *reinterpret_cast<jboolean *>(static_cast<uintptr_t>(x[2])) = JNI_TRUE;
+        result->x[0] = reinterpret_cast<uintptr_t>(ctx->byte_leases.back().bytes.data());
+        return 0;
+    }
+    case AFW_JNI_SLOT(ReleaseByteArrayElements): {
+        if (!arm64_ref_is(ctx, x[1], "[B") || !x[2]) return -1;
+        jint mode = static_cast<jint>(x[3]);
+        if (mode != 0 && mode != JNI_COMMIT && mode != JNI_ABORT) return -1;
+        for (auto it = ctx->byte_leases.begin(); it != ctx->byte_leases.end(); ++it) {
+            if (reinterpret_cast<uintptr_t>(it->bytes.data()) != x[2] ||
+                !env->IsSameObject(it->array, object(x[1]))) continue;
+            if (mode != JNI_ABORT && it->length)
+                env->SetByteArrayRegion(it->array, 0, it->length, it->bytes.data());
+            if (mode != JNI_COMMIT) {
+                env->DeleteLocalRef(it->array);
+                ctx->byte_leases.erase(it);
+            }
+            return env->ExceptionCheck() ? -1 : 0;
+        }
+        return -1;
+    }
     case AFW_JNI_SLOT(GetByteArrayRegion):
     case AFW_JNI_SLOT(SetByteArrayRegion): {
         if (!arm64_ref_is(ctx, x[1], "[B")) return -1;
