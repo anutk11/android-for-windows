@@ -507,6 +507,27 @@ def main():
                         entry["arm64_diagnostic"] = {"functional_ok": False, "reasons": ["timeout 60s"]}
                     print("[probe] independent AntennaPod ARM64 diagnostic: " +
                           json.dumps(entry["arm64_diagnostic"]), flush=True)
+                    # Compare an independent interpreter-only run against
+                    # the unchanged default/JIT result. Do not change scores.
+                    shutil.rmtree(os.path.join(work, ".afw_data"), ignore_errors=True)
+                    interpreter_env = dict(env, AFW_ARM64_INTERPRETER_ONLY="1")
+                    try:
+                        interp = run_probe_cmd("antennapod_arm64_interpreter",
+                            base_cmd + ["--auto-exit=3000"], bmp,
+                            os.path.join(shots, "antennapod_arm64_interpreter.png"),
+                            env=interpreter_env)
+                        ok, why = evaluate_functional(name, [interp], {})
+                        entry["arm64_interpreter_diagnostic"] = {
+                            "rc": interp["rc"], "ui_functional_ok": ok,
+                            "reasons": why,
+                            "native_evidence": native_evidence(interp["stdout"], interp["stderr"]),
+                        }
+                    except subprocess.TimeoutExpired:
+                        entry["arm64_interpreter_diagnostic"] = {"ui_functional_ok": False,
+                            "reasons": ["timeout 60s"]}
+                    print("[probe] independent AntennaPod interpreter diagnostic: " +
+                          json.dumps(entry["arm64_interpreter_diagnostic"]), flush=True)
+
             except subprocess.TimeoutExpired as te:
                 print(f"[probe] {name} TIMEOUT (60s)", flush=True)
                 if te.stdout:
