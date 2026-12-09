@@ -1279,7 +1279,9 @@ static uint64_t fcvtzu_sat(double dv, int sf) {
     }
 }
 
-static int handle_import_call(arm64_cpu *c, uint64_t idx) {
+static int handle_import_call(arm64_cpu *c, uint64_t idx,
+                              afw_arm64_jni_raw_cb raw_cb, void *ud,
+                              uint64_t guest_env) {
     char nm[96];
     nm[0] = '\0';
     afw_libs_rdlock();
@@ -1289,6 +1291,20 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx) {
     }
     afw_libs_rdunlock();
     if (!nm[0]) return -1;
+    int32_t bitmap_slot = -1;
+    if (!strcmp(nm, "AndroidBitmap_getInfo")) bitmap_slot = AFW_ARM64_BITMAP_GET_INFO;
+    else if (!strcmp(nm, "AndroidBitmap_lockPixels")) bitmap_slot = AFW_ARM64_BITMAP_LOCK;
+    else if (!strcmp(nm, "AndroidBitmap_unlockPixels")) bitmap_slot = AFW_ARM64_BITMAP_UNLOCK;
+    if (bitmap_slot >= 0) {
+        if (!raw_cb || !guest_env || c->x[0] != guest_env) return -1;
+        afw_arm64_call_args frame = {0};
+        afw_arm64_call_result result = {0};
+        memcpy(frame.x, c->x, sizeof frame.x);
+        if (raw_cb(bitmap_slot, &frame, &result, ud)) return -1;
+        c->x[0] = result.x[0];
+        return 0;
+    }
+
 
     /* Bionic FORTIFY supplies object sizes, not guest-memory permissions.
      * Check its contract before invoking a host routine. SIZE_MAX means
@@ -1602,7 +1618,8 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
         }
         if (cpu.pc >= ARM64_IMPORT_BASE && cpu.pc < ARM64_IMPORT_END) {
             if ((cpu.pc & 3u) != 0 ||
-                handle_import_call(&cpu, (cpu.pc - ARM64_IMPORT_BASE) / 4ULL) != 0) {
+                handle_import_call(&cpu, (cpu.pc - ARM64_IMPORT_BASE) / 4ULL,
+                                   raw_cb, jni_ud, (uint64_t)(uintptr_t)&jni_env_ptr) != 0) {
                 ret_code = -12; /* guest import failed; not a normal RET */
                 goto done;
             }
