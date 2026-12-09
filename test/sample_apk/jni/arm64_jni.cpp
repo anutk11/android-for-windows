@@ -261,3 +261,19 @@ Java_com_afw_sample_PlayerActivity_nativeArm64WrongNonvirtual(JNIEnv *env, jclas
     jvalue arg = {};
     return env->CallNonvirtualIntMethodA(receiver, wrong, method, &arg);
 }
+
+/* Both direct ellipsis and the C++ JNI wrapper's va_list path must
+ * preserve register classes, stack spills and C default promotions. */
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Variadic(JNIEnv *env, jclass cls, jstring input) {
+    jmethodID method = env->GetStaticMethodID(cls, "arm64VariadicTarget",
+            "(IIIIIIDDDDDDDDDFLjava/lang/String;)D");
+    if (!method) return -1.0;
+    jdouble direct = env->functions->CallStaticDoubleMethod(env, cls, method,
+            1, 2, 3, 4, 5, 6,
+            1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 0.5, input);
+    if (direct != 385.0) return -2.0;
+    return env->CallStaticDoubleMethod(cls, method,
+            1, 2, 3, 4, 5, 6,
+            1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 0.5, input);
+}
