@@ -1764,6 +1764,43 @@ int main(void) {
         }
     }
 
+    /* SIMD shift instructions assembled and disassembled using Clang/LLVM.
+     * Exercise full-width shifts, rounding, modular accumulation and aliasing. */
+    {
+        static const struct {
+            const char *name;
+            uint32_t code[5];
+            uint8_t expected[16];
+        } cases[] = {
+            {"ARM64 USHR exact APK opcode", {0x3DC00015u, 0xD503201Fu, 0x6F0D06B5u, 0x3D800055u, 0xD65F03C0u}, {16,16,16,16,16,16,16,16,15,15,15,15,15,15,15,15}},
+            {"ARM64 SSHR Q=0", {0x3DC00001u, 0x3DC00020u, 0xF0F0420u, 0x3D800040u, 0xD65F03C0u}, {192,192,192,192,192,192,192,192,0,0,0,0,0,0,0,0}},
+            {"ARM64 USHR full byte width", {0x3DC00001u, 0x3DC00020u, 0x6F080420u, 0x3D800040u, 0xD65F03C0u}, {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}},
+            {"ARM64 SRSHR signed round", {0x3DC00001u, 0x3DC00020u, 0x4F082420u, 0x3D800040u, 0xD65F03C0u}, {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}},
+            {"ARM64 URSHR unsigned round", {0x3DC00001u, 0x3DC00020u, 0x6F082420u, 0x3D800040u, 0xD65F03C0u}, {1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0}},
+            {"ARM64 SSRA signed accumulate", {0x3DC00001u, 0x3DC00020u, 0x4F081420u, 0x3D800040u, 0xD65F03C0u}, {254,254,254,254,254,254,254,254,255,255,255,255,255,255,255,255}},
+            {"ARM64 USRA unsigned accumulate", {0x3DC00001u, 0x3DC00020u, 0x6F081420u, 0x3D800040u, 0xD65F03C0u}, {255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255}},
+            {"ARM64 SRSRA signed rounded accumulate", {0x3DC00001u, 0x3DC00020u, 0x4F083420u, 0x3D800040u, 0xD65F03C0u}, {255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255}},
+            {"ARM64 URSRA unsigned rounded wrap", {0x3DC00001u, 0x3DC00020u, 0x6F083420u, 0x3D800040u, 0xD65F03C0u}, {0,0,0,0,0,0,0,0,255,255,255,255,255,255,255,255}},
+            {"ARM64 USHR full doubleword width", {0x3DC00001u, 0x3DC00020u, 0x6F400420u, 0x3D800040u, 0xD65F03C0u}, {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}},
+            {"ARM64 URSHR full doubleword width", {0x3DC00001u, 0x3DC00020u, 0x6F402420u, 0x3D800040u, 0xD65F03C0u}, {1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}},
+            {"ARM64 SSHR full doubleword width", {0x3DC00001u, 0x3DC00020u, 0x4F400420u, 0x3D800040u, 0xD65F03C0u}, {255,255,255,255,255,255,255,255,0,0,0,0,0,0,0,0}},
+            {"ARM64 SRSHR full doubleword width", {0x3DC00001u, 0x3DC00020u, 0x4F402420u, 0x3D800040u, 0xD65F03C0u}, {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}},
+        };
+        uint8_t a[16], b[16], out[16];
+        uint64_t args[8] = {(uint64_t)(uintptr_t)a, (uint64_t)(uintptr_t)b, (uint64_t)(uintptr_t)out};
+        for (int i = 0; i < 16; i++) { a[i] = i < 8 ? 128 : 127; b[i] = 255; }
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            for (int jit = 0; jit <= 1; jit++) {
+                uint64_t r = 0;
+                memset(out, 0xAA, sizeof(out));
+                afw_arm64_set_jit(jit);
+                check(cases[i].name,
+                    afw_arm64_exec((uint64_t)(uintptr_t)cases[i].code, args, NULL, NULL, NULL, &r, NULL) == 0 &&
+                    memcmp(out, cases[i].expected, sizeof(out)) == 0);
+            }
+        }
+    }
+
     /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
     {
         static const uint64_t ro_val = 100ULL;
