@@ -738,6 +738,60 @@ static void test_raw_call_abi(void) {
 }
 
 
+static SYSV int32_t test_vm_jni_cb(int32_t slot, const afw_arm64_call_args *frame,
+                                   afw_arm64_call_result *out, void *ud) {
+    (void)ud;
+    if (slot != 219 || !frame->x[0] || !frame->x[1]) return -1;
+    out->x[0] = 0;
+    return 0;
+}
+
+static void test_guest_vm(void) {
+    static const uint32_t ret[] = {0xd65f03c0u};
+    static const uint32_t getenv_code[] = {
+        0xf9400008u, /* ldr x8,[x0] */
+        0xf9401908u, /* ldr x8,[x8,#48] */
+        0xd61f0100u  /* br x8 */
+    };
+    static const uint32_t detach_code[] = {
+        0xf9400008u, 0xf9401508u, 0xd61f0100u
+    };
+    uint64_t vm = 0, env = 0;
+    afw_arm64_call_args args = {0};
+    afw_arm64_call_result out;
+    for (int mode = 0; mode <= 1; ++mode) {
+        afw_arm64_set_jit(mode);
+        args.x[0] = 0;
+        args.x[1] = (uint64_t)(uintptr_t)&vm;
+        check("JNI GetJavaVM returns stable guest handle",
+              afw_arm64_exec_raw(UINT64_C(0xffff200000000000) + 219u * 4u,
+                                &args, test_vm_jni_cb, NULL, &out) == 0 &&
+              out.x[0] == 0 && vm != 0);
+        args.x[0] = AFW_ARM64_RAW_VM_ENTRY;
+        check("raw VM entry receives same JavaVM",
+              afw_arm64_exec_raw((uint64_t)(uintptr_t)ret, &args,
+                                test_vm_jni_cb, NULL, &out) == 0 && out.x[0] == vm);
+        args.x[1] = (uint64_t)(uintptr_t)&env;
+        args.x[2] = 0x00010006u;
+        env = 0;
+        check("guest JavaVM GetEnv succeeds on attached thread",
+              afw_arm64_exec_raw((uint64_t)(uintptr_t)getenv_code, &args,
+                                test_vm_jni_cb, NULL, &out) == 0 &&
+              out.x[0] == 0 && env != 0 && env != vm);
+        args.x[2] = 0x7fff0000u;
+        env = 123;
+        check("guest JavaVM rejects unsupported version and clears output",
+              afw_arm64_exec_raw((uint64_t)(uintptr_t)getenv_code, &args,
+                                test_vm_jni_cb, NULL, &out) == 0 &&
+              (uint32_t)out.x[0] == (uint32_t)-3 && env == 0);
+        check("guest JavaVM cannot detach host thread",
+              afw_arm64_exec_raw((uint64_t)(uintptr_t)detach_code, &args,
+                                test_vm_jni_cb, NULL, &out) == 0 &&
+              (uint32_t)out.x[0] == (uint32_t)-1);
+    }
+    afw_arm64_set_jit(1);
+}
+
 static void test_jni_descriptor_packing(void) {
     afw_arm64_call_args args;
     afw_arm64_call_result out;
@@ -980,6 +1034,7 @@ int main(void) {
     test_exclusive_reservations();
     test_jit_source_identity();
     test_raw_call_abi();
+    test_guest_vm();
     test_jni_descriptor_packing();
     test_reference_callback_sequence();
     test_elf_page_bias();
