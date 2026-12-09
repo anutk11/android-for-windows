@@ -2440,7 +2440,7 @@ static bool arm64_publish_batch(Arm64ReferenceCall *ctx, Arm64NativeBatch &batch
         }
     };
     if (!success) { release_pins(); return false; }
-    std::lock_guard<std::mutex> serial(g_arm64_registration_lock);
+    // Caller serializes the entire publication transaction.
     {
         std::lock_guard<std::mutex> lock(g_arm64_native_lock);
         for (size_t i = 0; i < g_arm64_native_used; ++i) {
@@ -2515,7 +2515,7 @@ static bool arm64_publish_batch(Arm64ReferenceCall *ctx, Arm64NativeBatch &batch
  * Unpublished batches release their pins. No stale thunk is recycled. */
 static bool arm64_publish_registration(Arm64ReferenceCall *ctx, bool success) {
     // Serialize the complete transaction against other publishers/retirement.
-    // Individual batch helper takes the same lock; no outer lock is held.
+    std::lock_guard<std::mutex> serial(g_arm64_registration_lock);
     size_t first;
     {
         std::lock_guard<std::mutex> lock(g_arm64_native_lock);
