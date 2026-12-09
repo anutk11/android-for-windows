@@ -618,8 +618,15 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     char names[288][16];
     JNINativeMethod many[288];
     for (int i = 0; i < 288; ++i) {
-        snprintf(names[i], sizeof names[i], "probe%d", i);
-        many[i] = {names[i], "(I)I", reinterpret_cast<void *>(registered_large)};
+        // Fixed-width decimal names avoid adding a printf import to this
+        // ABI test. All table pointers remain valid until registration returns.
+        char *name = names[i];
+        name[0] = 'p'; name[1] = 'r'; name[2] = 'o'; name[3] = 'b'; name[4] = 'e';
+        name[5] = static_cast<char>('0' + i / 100);
+        name[6] = static_cast<char>('0' + (i / 10) % 10);
+        name[7] = static_cast<char>('0' + i % 10);
+        name[8] = 0;
+        many[i] = {name, "(I)I", reinterpret_cast<void *>(registered_large)};
     }
     if (env->RegisterNatives(large, many, 288) != JNI_OK) return JNI_ERR;
     env->DeleteLocalRef(large);
