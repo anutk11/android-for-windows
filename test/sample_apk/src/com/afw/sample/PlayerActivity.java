@@ -78,6 +78,29 @@ public class PlayerActivity extends AppCompatActivity {
                 8*p + q.length();
     }
 
+    public static class Arm64ManyExports {
+        public static native int probe0();
+        public static native int probe1();
+        public static native int probe2();
+        public static native int probe3();
+        public static native int probe4();
+        public static native int probe5();
+        public static native int probe6();
+        public static native int probe7();
+        public static native int probe8();
+        public static native int probe9();
+        public static native int probe10();
+        public static native int probe11();
+        public static native int probe12();
+        public static native int probe13();
+        public static native int probe14();
+        public static native int probe15();
+        public static native int probe16();
+        public static native int probe17();
+        public static native int probe18();
+        public static native int probe19();
+    }
+
     public static class Arm64Exports {
         public static native int add_one(int n);
         public static native int overloaded(int n);
@@ -843,6 +866,28 @@ public class PlayerActivity extends AppCompatActivity {
                         new Arm64Exports().arrayLength(new int[7]) != 7)
                     return "RAW_AUTOMATIC_EXPORT_ERR";
                 Log.i(TAG, "ARM64 named JNI exports: nested class, underscore, overloads and array descriptor PASS");
+                if (Arm64ManyExports.probe0() != 1000 ||
+                        Arm64ManyExports.probe1() != 1001 ||
+                        Arm64ManyExports.probe2() != 1002 ||
+                        Arm64ManyExports.probe3() != 1003 ||
+                        Arm64ManyExports.probe4() != 1004 ||
+                        Arm64ManyExports.probe5() != 1005 ||
+                        Arm64ManyExports.probe6() != 1006 ||
+                        Arm64ManyExports.probe7() != 1007 ||
+                        Arm64ManyExports.probe8() != 1008 ||
+                        Arm64ManyExports.probe9() != 1009 ||
+                        Arm64ManyExports.probe10() != 1010 ||
+                        Arm64ManyExports.probe11() != 1011 ||
+                        Arm64ManyExports.probe12() != 1012 ||
+                        Arm64ManyExports.probe13() != 1013 ||
+                        Arm64ManyExports.probe14() != 1014 ||
+                        Arm64ManyExports.probe15() != 1015 ||
+                        Arm64ManyExports.probe16() != 1016 ||
+                        Arm64ManyExports.probe17() != 1017 ||
+                        Arm64ManyExports.probe18() != 1018 ||
+                        Arm64ManyExports.probe19() != 1019)
+                    return "RAW_AUTOMATIC_MANY_EXPORTS_ERR";
+                Log.i(TAG, "ARM64 named JNI exports: 20-method class PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 if (h > 0) AfwArm64.unload(h);
