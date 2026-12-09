@@ -79,3 +79,42 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_afw_sample_PlayerActivity_nativeArm64Nullable(JNIEnv *, jclass, jstring input) {
     return input;
 }
+
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64ObjectArray(JNIEnv *env, jclass,
+        jobjectArray input, jobject value) {
+    jobject first = env->GetObjectArrayElement(input, 0);
+    if (!env->IsSameObject(first, value)) return nullptr;
+    jclass cls = env->GetObjectClass(value);
+    if (!env->IsInstanceOf(first, cls)) return nullptr;
+    jobjectArray result = env->NewObjectArray(2, cls, first);
+    if (!result) return nullptr;
+    env->SetObjectArrayElement(result, 1, nullptr);
+    return result;
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Bytes(JNIEnv *env, jclass,
+        jbyteArray input) {
+    jbyte bytes[3];
+    env->GetByteArrayRegion(input, 0, 3, bytes);
+    bytes[1] = -7;
+    jbyteArray result = env->NewByteArray(3);
+    if (!result) return nullptr;
+    env->SetByteArrayRegion(result, 0, 3, bytes);
+    return result;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Utf16(JNIEnv *env, jclass, jstring input) {
+    if (env->GetStringLength(input) != 2) return nullptr;
+    const jchar text[] = {0x05d0, 0x05d1, 0x0000};
+    return env->NewString(text, 3);
+}
+
+/* Wrong JNI type even though this reference is a known, real Java object. */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64WrongArray(JNIEnv *env, jclass, jobject input) {
+    return env->GetArrayLength(reinterpret_cast<jarray>(input));
+}

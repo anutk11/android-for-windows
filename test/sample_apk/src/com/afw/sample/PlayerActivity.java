@@ -378,6 +378,38 @@ public class PlayerActivity extends AppCompatActivity {
                 }
                 if (!wrongTypeRejected) return "RAW_TYPED_ARG_ERR";
                 Log.i(TAG, "ARM64 typed ABI: mixed reference/scalar returns, void and null PASS");
+                String[] objects = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64ObjectArray",
+                        PlayerActivity.class, String[].class,
+                        new Class<?>[] {Object[].class, Object.class},
+                        new Object[] {new String[] {original}, original});
+                byte[] bytes = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Bytes",
+                        PlayerActivity.class, byte[].class,
+                        new Class<?>[] {byte[].class}, new Object[] {new byte[] {1, 2, -3}});
+                String utf16 = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Utf16",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {String.class}, new Object[] {"ab"});
+                if (objects == null || objects.length != 2 || objects[0] != original ||
+                        objects[1] != null || bytes == null || bytes.length != 3 ||
+                        bytes[0] != 1 || bytes[1] != -7 || bytes[2] != -3 ||
+                        utf16 == null || utf16.length() != 3 || utf16.charAt(0) != 0x05d0 ||
+                        utf16.charAt(1) != 0x05d1 || utf16.charAt(2) != 0) {
+                    Log.e(TAG, "ARM64 expanded JNI slot result mismatch");
+                    return "RAW_SLOT_ERR";
+                }
+                boolean wrongArrayRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64WrongArray",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {Object.class}, new Object[] {original});
+                } catch (IllegalStateException expected) {
+                    wrongArrayRejected = true;
+                }
+                if (!wrongArrayRejected) return "RAW_SLOT_TYPE_ERR";
+                Log.i(TAG, "ARM64 JNI slots: class, identity, object arrays, bytes, UTF16, wrong type PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 AfwArm64.unload(h);

@@ -1043,22 +1043,130 @@ static bool arm64_track_ref(Arm64ReferenceCall *ctx, uint64_t ref) {
     return true;
 }
 
+/* Standard bootstrap classes only; no app class-loader lookup is implied.
+ * A known local handle can still have the wrong JNI type. Check before
+ * passing it to ART's typed string/array/Class entry points. */
+static bool arm64_ref_is(Arm64ReferenceCall *ctx, uint64_t bits, const char *name) {
+    if (!bits || !arm64_known_ref(ctx, bits)) return false;
+    jclass cls = ctx->env->FindClass(name);
+    if (!cls) return false;
+    bool yes = ctx->env->IsInstanceOf(
+        reinterpret_cast<jobject>(static_cast<uintptr_t>(bits)), cls) == JNI_TRUE;
+    ctx->env->DeleteLocalRef(cls);
+    return yes && !ctx->env->ExceptionCheck();
+}
+
+static bool arm64_ref_is_array(Arm64ReferenceCall *ctx, uint64_t bits) {
+    static const char *const types[] = {
+        "[Ljava/lang/Object;", "[Z", "[B", "[C", "[S", "[I", "[J", "[F", "[D"
+    };
+    for (const char *type : types) {
+        if (arm64_ref_is(ctx, bits, type)) return true;
+        if (ctx->env->ExceptionCheck()) return false;
+    }
+    return false;
+}
+
 static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args *frame,
                                         afw_arm64_call_result *result, void *ud) {
     auto *ctx = static_cast<Arm64ReferenceCall *>(ud);
-    using JniTable = std::remove_const_t<std::remove_pointer_t<decltype(ctx->env->functions)>>;
-    constexpr int32_t version = offsetof(JniTable, GetVersion) / sizeof(void *);
-    constexpr int32_t new_string = offsetof(JniTable, NewStringUTF) / sizeof(void *);
-    constexpr int32_t new_array = offsetof(JniTable, NewIntArray) / sizeof(void *);
-    bool creates = slot == new_string || slot == new_array;
-    /* All other slots supported by the legacy implementation take a
-     * reference in X1. Reject fabricated handles before passing to ART. */
-    if (!creates && slot != version && !arm64_known_ref(ctx, frame->x[1]))
+    JNIEnv *env = ctx->env;
+    const uint64_t *x = frame->x;
+    using JniTable = std::remove_const_t<std::remove_pointer_t<decltype(env->functions)>>;
+#define AFW_JNI_SLOT(name) static_cast<int32_t>(offsetof(JniTable, name) / sizeof(void *))
+    auto object = [](uint64_t bits) -> jobject {
+        return reinterpret_cast<jobject>(static_cast<uintptr_t>(bits));
+    };
+    auto track = [&](jobject ref) -> int32_t {
+        result->x[0] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ref));
+        if (env->ExceptionCheck()) return -1;
+        return arm64_track_ref(ctx, result->x[0]) ? 0 : -1;
+    };
+    if (env->ExceptionCheck()) return -1;
+    switch (slot) {
+    case AFW_JNI_SLOT(GetObjectClass):
+        if (!x[1] || !arm64_known_ref(ctx, x[1])) return -1;
+        return track(env->GetObjectClass(object(x[1])));
+    case AFW_JNI_SLOT(IsSameObject):
+        if (!arm64_known_ref(ctx, x[1]) || !arm64_known_ref(ctx, x[2])) return -1;
+        result->x[0] = env->IsSameObject(object(x[1]), object(x[2]));
+        return env->ExceptionCheck() ? -1 : 0;
+    case AFW_JNI_SLOT(IsInstanceOf):
+        if (!arm64_known_ref(ctx, x[1]) ||
+            !arm64_ref_is(ctx, x[2], "java/lang/Class")) return -1;
+        result->x[0] = env->IsInstanceOf(object(x[1]), static_cast<jclass>(object(x[2])));
+        return env->ExceptionCheck() ? -1 : 0;
+    case AFW_JNI_SLOT(NewObjectArray):
+        if (!arm64_ref_is(ctx, x[2], "java/lang/Class") ||
+            !arm64_known_ref(ctx, x[3])) return -1;
+        return track(env->NewObjectArray(static_cast<jsize>(x[1]),
+                     static_cast<jclass>(object(x[2])), object(x[3])));
+    case AFW_JNI_SLOT(GetObjectArrayElement):
+        if (!arm64_ref_is(ctx, x[1], "[Ljava/lang/Object;")) return -1;
+        return track(env->GetObjectArrayElement(static_cast<jobjectArray>(object(x[1])),
+                                                static_cast<jsize>(x[2])));
+    case AFW_JNI_SLOT(SetObjectArrayElement):
+        if (!arm64_ref_is(ctx, x[1], "[Ljava/lang/Object;") ||
+            !arm64_known_ref(ctx, x[3])) return -1;
+        env->SetObjectArrayElement(static_cast<jobjectArray>(object(x[1])),
+                                   static_cast<jsize>(x[2]), object(x[3]));
+        return env->ExceptionCheck() ? -1 : 0;
+    case AFW_JNI_SLOT(NewByteArray):
+        return track(env->NewByteArray(static_cast<jsize>(x[1])));
+    case AFW_JNI_SLOT(GetByteArrayRegion):
+    case AFW_JNI_SLOT(SetByteArrayRegion): {
+        if (!arm64_ref_is(ctx, x[1], "[B")) return -1;
+        jsize length = static_cast<jsize>(x[3]);
+        if (length < 0 || (length && !x[4])) return -1;
+        auto *buffer = reinterpret_cast<jbyte *>(static_cast<uintptr_t>(x[4]));
+        if (slot == AFW_JNI_SLOT(GetByteArrayRegion))
+            env->GetByteArrayRegion(static_cast<jbyteArray>(object(x[1])),
+                                    static_cast<jsize>(x[2]), length, buffer);
+        else
+            env->SetByteArrayRegion(static_cast<jbyteArray>(object(x[1])),
+                                    static_cast<jsize>(x[2]), length, buffer);
+        return env->ExceptionCheck() ? -1 : 0;
+    }
+    case AFW_JNI_SLOT(GetStringLength):
+        if (!arm64_ref_is(ctx, x[1], "java/lang/String")) return -1;
+        result->x[0] = static_cast<uint64_t>(env->GetStringLength(static_cast<jstring>(object(x[1]))));
+        return env->ExceptionCheck() ? -1 : 0;
+    case AFW_JNI_SLOT(NewString):
+        if (static_cast<jsize>(x[2]) < 0 || (static_cast<jsize>(x[2]) && !x[1])) return -1;
+        return track(env->NewString(reinterpret_cast<const jchar *>(static_cast<uintptr_t>(x[1])),
+                                    static_cast<jsize>(x[2])));
+    default: break;
+    }
+
+    /* Existing slots have a smaller, known set of reference types. */
+    bool creates = slot == AFW_JNI_SLOT(NewStringUTF) || slot == AFW_JNI_SLOT(NewIntArray);
+    switch (slot) {
+    case AFW_JNI_SLOT(GetStringUTFLength):
+    case AFW_JNI_SLOT(GetStringUTFChars):
+    case AFW_JNI_SLOT(ReleaseStringUTFChars):
+        if (!arm64_ref_is(ctx, x[1], "java/lang/String")) return -1;
+        break;
+    case AFW_JNI_SLOT(GetArrayLength):
+        if (!arm64_ref_is_array(ctx, x[1])) return -1;
+        break;
+    case AFW_JNI_SLOT(GetIntArrayElements):
+    case AFW_JNI_SLOT(ReleaseIntArrayElements):
+    case AFW_JNI_SLOT(SetIntArrayRegion):
+        if (!arm64_ref_is(ctx, x[1], "[I")) return -1;
+        break;
+    case AFW_JNI_SLOT(GetShortArrayElements):
+    case AFW_JNI_SLOT(ReleaseShortArrayElements):
+        if (!arm64_ref_is(ctx, x[1], "[S")) return -1;
+        break;
+    default: break;
+    }
+    if (!creates && slot != AFW_JNI_SLOT(GetVersion) && !arm64_known_ref(ctx, x[1]))
         return -1;
     bool supported = false;
-    result->x[0] = arm64_jni_dispatch_impl(slot, frame->x, ctx->env, &supported);
-    if (!supported || ctx->env->ExceptionCheck()) return -1;
+    result->x[0] = arm64_jni_dispatch_impl(slot, x, env, &supported);
+    if (!supported || env->ExceptionCheck()) return -1;
     if (creates && !arm64_track_ref(ctx, result->x[0])) return -1;
+#undef AFW_JNI_SLOT
     return 0;
 }
 
