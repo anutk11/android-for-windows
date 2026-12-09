@@ -1545,6 +1545,25 @@ int main(void) {
         run_both_modes("ARM64 INS preserves upper vector lanes", code, NULL, NULL, 0x000A000AULL, 0, 0.0);
     }
 
+    /* Base SIMD modified-immediate coverage; encodings checked with AArch64 assembler. */
+    {
+        static const struct {
+            const char *name;
+            uint32_t code[4];
+            uint64_t expected;
+        } cases[] = {
+            { "ARM64 MOVI MSL #8", {0x4F00C640u, 0x0E043C00u, 0xD65F03C0u, 0}, 0x000012FFULL },
+            { "ARM64 MVNI MSL #16", {0x6F00D640u, 0x0E043C00u, 0xD65F03C0u, 0}, 0xFFED0000ULL },
+            { "ARM64 ORR immediate preserves other bits", {0x4F00E620u, 0x4F043400u, 0x0E1C3C00u, 0xD65F03C0u}, 0x11119111ULL },
+            { "ARM64 BIC halfword immediate", {0x4F00E620u, 0x6F00B600u, 0x0E1C3C00u, 0xD65F03C0u}, 0x01110111ULL },
+            { "ARM64 ORR Q=0 clears upper lanes", {0x4F00E620u, 0x0F043400u, 0x0E1C3C00u, 0xD65F03C0u}, 0 },
+            { "ARM64 FMOV .4S #1.0", {0x4F03F600u, 0x0E1C3C00u, 0xD65F03C0u, 0}, 0x3F800000ULL },
+            { "ARM64 FMOV .2D #-2.0", {0x6F04F400u, 0x4E183C00u, 0xD65F03C0u, 0}, 0xC000000000000000ULL },
+        };
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+            run_both_modes(cases[i].name, cases[i].code, NULL, NULL, cases[i].expected, 0, 0.0);
+    }
+
     /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
     {
         static const uint64_t ro_val = 100ULL;
