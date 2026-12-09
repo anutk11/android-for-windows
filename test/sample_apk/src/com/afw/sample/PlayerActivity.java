@@ -851,6 +851,15 @@ public class PlayerActivity extends AppCompatActivity {
                 if (!wrongLeaseRejected || wrongLeaseInput[0] != 3 || otherLeaseInput[0] != 4)
                     return "RAW_BYTE_LEASE_WRONG_OWNER_ERR";
                 Log.i(TAG, "ARM64 JNI byte lease lifecycle PASS");
+                String[] primitiveKinds = {"Boolean", "Char", "Short", "Int", "Long", "Float", "Double"};
+                for (String kind : primitiveKinds) {
+                    Object result = AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64" + kind + "Leases",
+                            PlayerActivity.class, int.class, new Class<?>[0], new Object[0]);
+                    if (!Integer.valueOf(42).equals(result))
+                        return "RAW_PRIMITIVE_LEASE_ERR:" + kind + ":" + result;
+                }
+                Log.i(TAG, "ARM64 JNI all primitive array leases PASS");
                 Bitmap nativeBitmap = Bitmap.createBitmap(2, 1, Bitmap.Config.ARGB_8888);
                 nativeBitmap.setPixel(0, 0, 0x80402010);
                 int nativeBitmapGen = nativeBitmap.getGenerationId();

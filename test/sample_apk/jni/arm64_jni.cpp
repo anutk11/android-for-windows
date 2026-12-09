@@ -154,6 +154,195 @@ Java_com_afw_sample_PlayerActivity_nativeArm64WrongByteLease(JNIEnv *env, jclass
     return 0;
 }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64BooleanLeases(JNIEnv *env, jclass) {
+    jboolean initial = JNI_TRUE, committed = JNI_FALSE, final_value = JNI_TRUE, observed = {};
+    jbooleanArray array = env->NewBooleanArray(1);
+    if (!array) return -1;
+    env->SetBooleanArrayRegion(array, 0, 1, &initial);
+    jboolean copy = JNI_FALSE;
+    jboolean *p = env->GetBooleanArrayElements(array, &copy);
+    if (!p || copy != JNI_TRUE || p[0] != initial) return -2;
+    p[0] = committed;
+    env->ReleaseBooleanArrayElements(array, p, JNI_COMMIT);
+    env->GetBooleanArrayRegion(array, 0, 1, &observed);
+    if (observed != committed) return -3;
+    p[0] = final_value;
+    env->ReleaseBooleanArrayElements(array, p, JNI_ABORT);
+    env->GetBooleanArrayRegion(array, 0, 1, &observed);
+    if (observed != committed) return -4;
+    p = env->GetBooleanArrayElements(array, nullptr);
+    if (!p || p[0] != committed) return -5;
+    p[0] = final_value;
+    env->ReleaseBooleanArrayElements(array, p, 0);
+    env->GetBooleanArrayRegion(array, 0, 1, &observed);
+    if (observed != final_value) return -6;
+    env->DeleteLocalRef(array);
+    return 42;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64CharLeases(JNIEnv *env, jclass) {
+    jchar initial = 0x1234, committed = 0xabcd, final_value = 0x4321, observed = {};
+    jcharArray array = env->NewCharArray(1);
+    if (!array) return -1;
+    env->SetCharArrayRegion(array, 0, 1, &initial);
+    jboolean copy = JNI_FALSE;
+    jchar *p = env->GetCharArrayElements(array, &copy);
+    if (!p || copy != JNI_TRUE || p[0] != initial) return -2;
+    p[0] = committed;
+    env->ReleaseCharArrayElements(array, p, JNI_COMMIT);
+    env->GetCharArrayRegion(array, 0, 1, &observed);
+    if (observed != committed) return -3;
+    p[0] = final_value;
+    env->ReleaseCharArrayElements(array, p, JNI_ABORT);
+    env->GetCharArrayRegion(array, 0, 1, &observed);
+    if (observed != committed) return -4;
+    p = env->GetCharArrayElements(array, nullptr);
+    if (!p || p[0] != committed) return -5;
+    p[0] = final_value;
+    env->ReleaseCharArrayElements(array, p, 0);
+    env->GetCharArrayRegion(array, 0, 1, &observed);
+    if (observed != final_value) return -6;
+    env->DeleteLocalRef(array);
+    return 42;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64ShortLeases(JNIEnv *env, jclass) {
+    jshort initial = -1234, committed = -2345, final_value = 2345, observed = {};
+    jshortArray array = env->NewShortArray(1);
+    if (!array) return -1;
+    env->SetShortArrayRegion(array, 0, 1, &initial);
+    jboolean copy = JNI_FALSE;
+    jshort *p = env->GetShortArrayElements(array, &copy);
+    if (!p || copy != JNI_TRUE || p[0] != initial) return -2;
+    p[0] = committed;
+    env->ReleaseShortArrayElements(array, p, JNI_COMMIT);
+    env->GetShortArrayRegion(array, 0, 1, &observed);
+    if (observed != committed) return -3;
+    p[0] = final_value;
+    env->ReleaseShortArrayElements(array, p, JNI_ABORT);
+    env->GetShortArrayRegion(array, 0, 1, &observed);
+    if (observed != committed) return -4;
+    p = env->GetShortArrayElements(array, nullptr);
+    if (!p || p[0] != committed) return -5;
+    p[0] = final_value;
+    env->ReleaseShortArrayElements(array, p, 0);
+    env->GetShortArrayRegion(array, 0, 1, &observed);
+    if (observed != final_value) return -6;
+    env->DeleteLocalRef(array);
+    return 42;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64IntLeases(JNIEnv *env, jclass) {
+    jint initial = 0x12345678, committed = -1234567, final_value = 8765432, observed = {};
+    jintArray array = env->NewIntArray(1);
+    if (!array) return -1;
+    env->SetIntArrayRegion(array, 0, 1, &initial);
+    jboolean copy = JNI_FALSE;
+    jint *p = env->GetIntArrayElements(array, &copy);
+    if (!p || copy != JNI_TRUE || p[0] != initial) return -2;
+    p[0] = committed;
+    env->ReleaseIntArrayElements(array, p, JNI_COMMIT);
+    env->GetIntArrayRegion(array, 0, 1, &observed);
+    if (observed != committed) return -3;
+    p[0] = final_value;
+    env->ReleaseIntArrayElements(array, p, JNI_ABORT);
+    env->GetIntArrayRegion(array, 0, 1, &observed);
+    if (observed != committed) return -4;
+    p = env->GetIntArrayElements(array, nullptr);
+    if (!p || p[0] != committed) return -5;
+    p[0] = final_value;
+    env->ReleaseIntArrayElements(array, p, 0);
+    env->GetIntArrayRegion(array, 0, 1, &observed);
+    if (observed != final_value) return -6;
+    env->DeleteLocalRef(array);
+    return 42;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64LongLeases(JNIEnv *env, jclass) {
+    jlong initial = 0x123456789abcdefLL, committed = -0x123456789abLL, final_value = 0x56789abcdefLL, observed = {};
+    jlongArray array = env->NewLongArray(1);
+    if (!array) return -1;
+    env->SetLongArrayRegion(array, 0, 1, &initial);
+    jboolean copy = JNI_FALSE;
+    jlong *p = env->GetLongArrayElements(array, &copy);
+    if (!p || copy != JNI_TRUE || p[0] != initial) return -2;
+    p[0] = committed;
+    env->ReleaseLongArrayElements(array, p, JNI_COMMIT);
+    env->GetLongArrayRegion(array, 0, 1, &observed);
+    if (observed != committed) return -3;
+    p[0] = final_value;
+    env->ReleaseLongArrayElements(array, p, JNI_ABORT);
+    env->GetLongArrayRegion(array, 0, 1, &observed);
+    if (observed != committed) return -4;
+    p = env->GetLongArrayElements(array, nullptr);
+    if (!p || p[0] != committed) return -5;
+    p[0] = final_value;
+    env->ReleaseLongArrayElements(array, p, 0);
+    env->GetLongArrayRegion(array, 0, 1, &observed);
+    if (observed != final_value) return -6;
+    env->DeleteLocalRef(array);
+    return 42;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64FloatLeases(JNIEnv *env, jclass) {
+    jfloat initial = 1.25f, committed = -2.5f, final_value = 3.75f, observed = {};
+    jfloatArray array = env->NewFloatArray(1);
+    if (!array) return -1;
+    env->SetFloatArrayRegion(array, 0, 1, &initial);
+    jboolean copy = JNI_FALSE;
+    jfloat *p = env->GetFloatArrayElements(array, &copy);
+    if (!p || copy != JNI_TRUE || p[0] != initial) return -2;
+    p[0] = committed;
+    env->ReleaseFloatArrayElements(array, p, JNI_COMMIT);
+    env->GetFloatArrayRegion(array, 0, 1, &observed);
+    if (observed != committed) return -3;
+    p[0] = final_value;
+    env->ReleaseFloatArrayElements(array, p, JNI_ABORT);
+    env->GetFloatArrayRegion(array, 0, 1, &observed);
+    if (observed != committed) return -4;
+    p = env->GetFloatArrayElements(array, nullptr);
+    if (!p || p[0] != committed) return -5;
+    p[0] = final_value;
+    env->ReleaseFloatArrayElements(array, p, 0);
+    env->GetFloatArrayRegion(array, 0, 1, &observed);
+    if (observed != final_value) return -6;
+    env->DeleteLocalRef(array);
+    return 42;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64DoubleLeases(JNIEnv *env, jclass) {
+    jdouble initial = -1.25, committed = 2.5, final_value = -3.75, observed = {};
+    jdoubleArray array = env->NewDoubleArray(1);
+    if (!array) return -1;
+    env->SetDoubleArrayRegion(array, 0, 1, &initial);
+    jboolean copy = JNI_FALSE;
+    jdouble *p = env->GetDoubleArrayElements(array, &copy);
+    if (!p || copy != JNI_TRUE || p[0] != initial) return -2;
+    p[0] = committed;
+    env->ReleaseDoubleArrayElements(array, p, JNI_COMMIT);
+    env->GetDoubleArrayRegion(array, 0, 1, &observed);
+    if (observed != committed) return -3;
+    p[0] = final_value;
+    env->ReleaseDoubleArrayElements(array, p, JNI_ABORT);
+    env->GetDoubleArrayRegion(array, 0, 1, &observed);
+    if (observed != committed) return -4;
+    p = env->GetDoubleArrayElements(array, nullptr);
+    if (!p || p[0] != committed) return -5;
+    p[0] = final_value;
+    env->ReleaseDoubleArrayElements(array, p, 0);
+    env->GetDoubleArrayRegion(array, 0, 1, &observed);
+    if (observed != final_value) return -6;
+    env->DeleteLocalRef(array);
+    return 42;
+}
+
 /* Use the real NDK libjnigraphics ABI and DT_NEEDED, not mock selectors. */
 extern "C" JNIEXPORT jint JNICALL
 Java_com_afw_sample_PlayerActivity_nativeArm64BitmapPixels(JNIEnv *env, jclass,

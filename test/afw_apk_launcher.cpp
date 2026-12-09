@@ -1107,9 +1107,10 @@ struct Arm64ReferenceCall {
     std::vector<Arm64NativeBatch> registration_batches;
     size_t registration_total;
     bool named_exports;
-    // Copy-based byte array leases scoped to this guest invocation.
-    struct ByteLease { jbyteArray array; jbyte *bytes; jsize length; };
-    ByteLease byte_leases[128] = {};
+    // Copy-based primitive array leases scoped to this guest invocation.
+    // One shared slot and byte budget across all eight primitive kinds.
+    struct ArrayLease { jarray array; void *buffer; jsize length; size_t bytes; char kind; };
+    ArrayLease array_leases[128] = {};
     struct BitmapLease {
         jobject bitmap; // global pin owned by registry until unlock/cleanup
         jintArray array;
@@ -1122,9 +1123,9 @@ struct Arm64ReferenceCall {
     };
     BitmapLease bitmap_leases[8] = {};
     ~Arm64ReferenceCall() {
-        for (auto &lease : byte_leases) {
+        for (auto &lease : array_leases) {
             if (lease.array) env->DeleteLocalRef(lease.array);
-            std::free(lease.bytes);
+            std::free(lease.buffer);
         }
         for (auto &lease : bitmap_leases) {
             if (lease.array) env->DeleteLocalRef(lease.array);
@@ -1810,6 +1811,70 @@ static int32_t arm64_bitmap_unlock_pixels(Arm64ReferenceCall *ctx, const uint64_
     return 0;
 }
 
+enum class Arm64ArrayOp { Acquire, Release, Read, Write };
+
+template<class Array, class Element, class Read, class Write>
+static int32_t arm64_primitive_array(Arm64ReferenceCall *ctx, Array array, char kind,
+                                    Arm64ArrayOp op, const uint64_t *x,
+                                    afw_arm64_call_result *result, Read read, Write write) {
+    JNIEnv *env = ctx->env;
+    if (op == Arm64ArrayOp::Read || op == Arm64ArrayOp::Write) {
+        jsize length = static_cast<jsize>(x[3]);
+        if (length < 0 || (length && x[4] < 4096)) return -1;
+        Element *buffer = reinterpret_cast<Element *>(static_cast<uintptr_t>(x[4]));
+        Element empty{};
+        if (!length && !buffer) buffer = &empty;
+        if (op == Arm64ArrayOp::Read) read(array, static_cast<jsize>(x[2]), length, buffer);
+        else write(array, static_cast<jsize>(x[2]), length, buffer);
+        return 0; // preserve pending Java exceptions from region bounds checks
+    }
+    if (op == Arm64ArrayOp::Acquire) {
+        if (x[2] && x[2] < 4096) return -1;
+        jsize length = env->GetArrayLength(array);
+        if (env->ExceptionCheck() || length < 0) return -1;
+        constexpr size_t limit = 64u * 1024u * 1024u;
+        size_t count = length ? static_cast<size_t>(length) : 1u;
+        if (count > limit / sizeof(Element)) return -1;
+        size_t bytes = count * sizeof(Element), used = 0;
+        Arm64ReferenceCall::ArrayLease *available = nullptr;
+        for (auto &entry : ctx->array_leases) {
+            if (!entry.array && !available) available = &entry;
+            if (entry.array) used += entry.bytes;
+        }
+        if (!available || used > limit || bytes > limit - used) return -1;
+        auto pin = static_cast<Array>(env->NewLocalRef(array));
+        if (!pin || env->ExceptionCheck()) return -1;
+        auto *buffer = static_cast<Element *>(std::malloc(bytes));
+        if (!buffer) { env->DeleteLocalRef(pin); return -1; }
+        if (length) read(pin, 0, length, buffer);
+        if (env->ExceptionCheck()) {
+            std::free(buffer);
+            env->DeleteLocalRef(pin);
+            return -1;
+        }
+        *available = {pin, buffer, length, bytes, kind};
+        if (x[2]) *reinterpret_cast<jboolean *>(static_cast<uintptr_t>(x[2])) = JNI_TRUE;
+        result->x[0] = reinterpret_cast<uintptr_t>(buffer);
+        return 0;
+    }
+    jint mode = static_cast<jint>(x[3]);
+    if (!x[2] || (mode != 0 && mode != JNI_COMMIT && mode != JNI_ABORT)) return -1;
+    for (auto &entry : ctx->array_leases) {
+        if (!entry.array || entry.kind != kind ||
+            reinterpret_cast<uintptr_t>(entry.buffer) != x[2] ||
+            !env->IsSameObject(entry.array, array)) continue;
+        if (mode != JNI_ABORT && entry.length)
+            write(static_cast<Array>(entry.array), 0, entry.length, static_cast<Element *>(entry.buffer));
+        if (mode != JNI_COMMIT) {
+            env->DeleteLocalRef(entry.array);
+            std::free(entry.buffer);
+            entry = {};
+        }
+        return env->ExceptionCheck() ? -1 : 0;
+    }
+    return -1;
+}
+
 static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args *frame,
                                         afw_arm64_call_result *result, void *ud) {
     auto *ctx = static_cast<Arm64ReferenceCall *>(ud);
@@ -2383,71 +2448,31 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         env->SetObjectArrayElement(static_cast<jobjectArray>(object(x[1])),
                                    static_cast<jsize>(x[2]), object(x[3]));
         return 0;
-    case AFW_JNI_SLOT(NewByteArray):
-        return track(env->NewByteArray(static_cast<jsize>(x[1])));
-    case AFW_JNI_SLOT(GetByteArrayElements): {
-        if (!arm64_ref_is(ctx, x[1], "[B") || (x[2] && x[2] < 4096)) return -1;
-        auto array = static_cast<jbyteArray>(object(x[1]));
-        jsize length = env->GetArrayLength(array);
-        if (env->ExceptionCheck() || length < 0) return -1;
-        Arm64ReferenceCall::ByteLease *available = nullptr;
-        size_t used = 0;
-        for (auto &entry : ctx->byte_leases) {
-            if (!entry.array && !available) available = &entry;
-            if (entry.array) used += entry.length ? static_cast<size_t>(entry.length) : 1u;
-        }
-        size_t bytes = length ? static_cast<size_t>(length) : 1u;
-        if (!available || bytes > 64u * 1024u * 1024u - used) return -1;
-        // Always use an independent copy, even on ART versions that pin.
-        // This guarantees JNI_ABORT and automatic failure cleanup semantics.
-        auto pin = static_cast<jbyteArray>(env->NewLocalRef(array));
-        if (!pin || env->ExceptionCheck()) return -1;
-        auto *buffer = static_cast<jbyte *>(std::malloc(bytes));
-        if (!buffer) { env->DeleteLocalRef(pin); return -1; }
-        if (length) env->GetByteArrayRegion(pin, 0, length, buffer);
-        if (env->ExceptionCheck()) {
-            std::free(buffer);
-            env->DeleteLocalRef(pin);
-            return -1;
-        }
-        *available = {pin, buffer, length};
-        if (x[2]) *reinterpret_cast<jboolean *>(static_cast<uintptr_t>(x[2])) = JNI_TRUE;
-        result->x[0] = reinterpret_cast<uintptr_t>(buffer);
-        return 0;
+#define AFW_ARRAY_CASE(Name, Type, Sig) \
+    case AFW_JNI_SLOT(New##Name##Array): \
+        return track(env->New##Name##Array(static_cast<jsize>(x[1]))); \
+    case AFW_JNI_SLOT(Get##Name##ArrayElements): \
+    case AFW_JNI_SLOT(Release##Name##ArrayElements): \
+    case AFW_JNI_SLOT(Get##Name##ArrayRegion): \
+    case AFW_JNI_SLOT(Set##Name##ArrayRegion): { \
+        if (!arm64_ref_is(ctx, x[1], "[" Sig)) return -1; \
+        auto array = static_cast<Type##Array>(object(x[1])); \
+        auto op = slot == AFW_JNI_SLOT(Get##Name##ArrayElements) ? Arm64ArrayOp::Acquire : \
+                  slot == AFW_JNI_SLOT(Release##Name##ArrayElements) ? Arm64ArrayOp::Release : \
+                  slot == AFW_JNI_SLOT(Get##Name##ArrayRegion) ? Arm64ArrayOp::Read : Arm64ArrayOp::Write; \
+        return arm64_primitive_array<Type##Array, Type>(ctx, array, Sig[0], op, x, result, \
+            [&](Type##Array a, jsize o, jsize n, Type *p) { env->Get##Name##ArrayRegion(a, o, n, p); }, \
+            [&](Type##Array a, jsize o, jsize n, const Type *p) { env->Set##Name##ArrayRegion(a, o, n, p); }); \
     }
-    case AFW_JNI_SLOT(ReleaseByteArrayElements): {
-        if (!arm64_ref_is(ctx, x[1], "[B") || !x[2]) return -1;
-        jint mode = static_cast<jint>(x[3]);
-        if (mode != 0 && mode != JNI_COMMIT && mode != JNI_ABORT) return -1;
-        for (auto &entry : ctx->byte_leases) {
-            auto *it = &entry;
-            if (!it->array || reinterpret_cast<uintptr_t>(it->bytes) != x[2] ||
-                !env->IsSameObject(it->array, object(x[1]))) continue;
-            if (mode != JNI_ABORT && it->length)
-                env->SetByteArrayRegion(it->array, 0, it->length, it->bytes);
-            if (mode != JNI_COMMIT) {
-                env->DeleteLocalRef(it->array);
-                std::free(it->bytes);
-                *it = {};
-            }
-            return env->ExceptionCheck() ? -1 : 0;
-        }
-        return -1;
-    }
-    case AFW_JNI_SLOT(GetByteArrayRegion):
-    case AFW_JNI_SLOT(SetByteArrayRegion): {
-        if (!arm64_ref_is(ctx, x[1], "[B")) return -1;
-        jsize length = static_cast<jsize>(x[3]);
-        if (length < 0 || (length && !x[4])) return -1;
-        auto *buffer = reinterpret_cast<jbyte *>(static_cast<uintptr_t>(x[4]));
-        if (slot == AFW_JNI_SLOT(GetByteArrayRegion))
-            env->GetByteArrayRegion(static_cast<jbyteArray>(object(x[1])),
-                                    static_cast<jsize>(x[2]), length, buffer);
-        else
-            env->SetByteArrayRegion(static_cast<jbyteArray>(object(x[1])),
-                                    static_cast<jsize>(x[2]), length, buffer);
-        return 0;
-    }
+    AFW_ARRAY_CASE(Boolean, jboolean, "Z")
+    AFW_ARRAY_CASE(Byte, jbyte, "B")
+    AFW_ARRAY_CASE(Char, jchar, "C")
+    AFW_ARRAY_CASE(Short, jshort, "S")
+    AFW_ARRAY_CASE(Int, jint, "I")
+    AFW_ARRAY_CASE(Long, jlong, "J")
+    AFW_ARRAY_CASE(Float, jfloat, "F")
+    AFW_ARRAY_CASE(Double, jdouble, "D")
+#undef AFW_ARRAY_CASE
     case AFW_JNI_SLOT(GetStringLength):
         if (!arm64_ref_is(ctx, x[1], "java/lang/String")) return -1;
         result->x[0] = static_cast<uint64_t>(env->GetStringLength(static_cast<jstring>(object(x[1]))));
@@ -2460,7 +2485,7 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     }
 
     /* Existing slots have a smaller, known set of reference types. */
-    bool creates = slot == AFW_JNI_SLOT(NewStringUTF) || slot == AFW_JNI_SLOT(NewIntArray);
+    bool creates = slot == AFW_JNI_SLOT(NewStringUTF);
     switch (slot) {
     case AFW_JNI_SLOT(GetStringUTFLength):
     case AFW_JNI_SLOT(GetStringUTFChars):
@@ -2469,15 +2494,6 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         break;
     case AFW_JNI_SLOT(GetArrayLength):
         if (!arm64_ref_is_array(ctx, x[1])) return -1;
-        break;
-    case AFW_JNI_SLOT(GetIntArrayElements):
-    case AFW_JNI_SLOT(ReleaseIntArrayElements):
-    case AFW_JNI_SLOT(SetIntArrayRegion):
-        if (!arm64_ref_is(ctx, x[1], "[I")) return -1;
-        break;
-    case AFW_JNI_SLOT(GetShortArrayElements):
-    case AFW_JNI_SLOT(ReleaseShortArrayElements):
-        if (!arm64_ref_is(ctx, x[1], "[S")) return -1;
         break;
     default: break;
     }
