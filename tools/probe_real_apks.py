@@ -186,17 +186,19 @@ def native_evidence(stdout: str, stderr: str) -> dict:
         "arm64_calls": [l.strip() for l in lines if "[afw] ARM64 native first return:" in l],
         "arm64_faults": [l.strip() for l in lines if "[arm64]" in l and any(
             k in l.lower() for k in ("unsupported", "unresolved", "failed", "malformed", "fault"))][:40],
+        "activity_lifecycle": [l.strip() for l in lines if any(k in l for k in ("[afw] activity create", "[afw] activity finish:", "[afw] implicit activity request:"))][:30],
+        "abi_preference": [l.strip() for l in lines if "[afw] native ABI preference:" in l],
         "native_errors": [l.strip() for l in lines if
                           "UnsatisfiedLinkError" in l or "refusing to run" in l][:20],
     }
 
 
-def run_probe_cmd(label: str, cmd: list, bmp: str, png_dest: str, timeout: int = 60) -> dict:
+def run_probe_cmd(label: str, cmd: list, bmp: str, png_dest: str, timeout: int = 60, env=None) -> dict:
     try:
         os.remove(bmp)
     except OSError:
         pass
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
     print(f"[probe] {label} exit={r.returncode}", flush=True)
     if r.stdout:
         print("--- stdout ---\n" + r.stdout[-3500:], flush=True)
@@ -416,6 +418,27 @@ def main():
                 report_apps.append(entry)
                 if name in ("mupdf_viewer", "antennapod"):
                     print(f"[probe] native evidence {name}: " + json.dumps(entry["native_evidence"]), flush=True)
+                if name == "antennapod" and inventory.get("arm64-v8a"):
+                    # Independent process, original unmodified APK, separate
+                    # results: never replace or inflate the default score.
+                    shutil.rmtree(os.path.join(work, ".afw_data"), ignore_errors=True)
+                    env = dict(os.environ, AFW_PREFER_ARM64="1")
+                    try:
+                        diag = run_probe_cmd("antennapod_arm64_first", base_cmd + ["--auto-exit=3000"],
+                                             bmp, os.path.join(shots, "antennapod_arm64_first.png"), env=env)
+                        ok, why = evaluate_functional(name, [diag], {})
+                        evidence = native_evidence(diag["stdout"], diag["stderr"])
+                        selected = any("arm64-v8a first" in line for line in evidence["abi_preference"])
+                        entry["arm64_diagnostic"] = {
+                            "rc": diag["rc"], "functional_ok": ok and selected,
+                            "preference_confirmed": selected,
+                            "reasons": why + ([] if selected else ["ARM64 preference not confirmed"]),
+                            "native_evidence": evidence,
+                        }
+                    except subprocess.TimeoutExpired:
+                        entry["arm64_diagnostic"] = {"functional_ok": False, "reasons": ["timeout 60s"]}
+                    print("[probe] independent AntennaPod ARM64 diagnostic: " +
+                          json.dumps(entry["arm64_diagnostic"]), flush=True)
             except subprocess.TimeoutExpired as te:
                 print(f"[probe] {name} TIMEOUT (60s)", flush=True)
                 if te.stdout:
