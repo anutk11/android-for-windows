@@ -1533,7 +1533,10 @@ static bool arm64_stage_registration(Arm64ReferenceCall *ctx, jclass owner,
         const char *sig = reinterpret_cast<const char *>(static_cast<uintptr_t>(entry.sig));
         Arm64MethodEntry signature{};
         if (!*name || *name == '<' || std::strlen(name) > 255 ||
-            !arm64_method_signature(sig, &signature)) return false;
+            !arm64_method_signature(sig, &signature)) {
+            std::fprintf(stderr, "[afw] ARM64 RegisterNatives: invalid descriptor at entry %d\n", i);
+            return false;
+        }
         for (const auto &old : staged)
             if (old.name == name && old.descriptor == sig) return false;
         if (existing) for (const auto &old : existing->methods)
@@ -1552,7 +1555,10 @@ static bool arm64_stage_registration(Arm64ReferenceCall *ctx, jclass owner,
             env->CallStaticObjectMethodA(ctx->bridge_class, resolve, argv));
         env->DeleteLocalRef(jname);
         env->DeleteLocalRef(jsig);
-        if (!return_type || env->ExceptionCheck()) return false;
+        if (!return_type || env->ExceptionCheck()) {
+            std::fprintf(stderr, "[afw] ARM64 RegisterNatives: reflection rejected method %s%s\n", name, sig);
+            return false;
+        }
         staged.push_back({name, sig, entry.target, signature, return_type});
     }
     jclass saved = static_cast<jclass>(ctx->env->NewLocalRef(owner));
@@ -1626,6 +1632,9 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         if (!arm64_ref_is(ctx, x[1], "java/lang/Class")) return -1;
         bool ok = arm64_stage_registration(ctx, static_cast<jclass>(object(x[1])),
                                            x[2], static_cast<jint>(x[3]));
+        std::fprintf(stderr, "[afw] ARM64 RegisterNatives: count=%d result=%s staged=%zu classes=%zu\n",
+                     static_cast<jint>(x[3]), ok ? "ok" : "rejected",
+                     ctx->registration_total, ctx->registration_batches.size());
         result->x[0] = static_cast<uint32_t>(ok ? JNI_OK : JNI_ERR);
         return 0;
     }
