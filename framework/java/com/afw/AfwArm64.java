@@ -8,6 +8,7 @@ public final class AfwArm64 {
     private AfwArm64() {}
 
     public static native int load(String path);
+    private static native int loadInitialized(String path, Class<?> declaringClass);
     public static native int unload(int handle);
     public static native int callInt2(int handle, String symbol, int a, int b);
     public static native String callString0(int handle, String symbol);
@@ -126,6 +127,14 @@ public final class AfwArm64 {
         if (resultType == float.class) return Float.intBitsToFloat((int) raw);
         if (resultType == double.class) return Double.longBitsToDouble(raw);
         throw new IllegalArgumentException("Unknown result type");
+    }
+
+    /** Explicit load with JNI_OnLoad and the application's class loader.
+     * Native registration and automatic System.loadLibrary are separate work. */
+    public static int loadLibrary(String libName, Class<?> declaringClass) {
+        if (declaringClass == null) throw new IllegalArgumentException("Declaring class required");
+        String path = AfwLauncher.getArm64LibPath(libName);
+        return path == null ? -1 : loadInitialized(path, declaringClass);
     }
 
     /** Load an extracted APK ARM64 library by short name (e.g. "arm64_jni" -> libarm64_jni.so). */
