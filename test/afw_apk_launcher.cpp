@@ -1083,16 +1083,60 @@ static bool arm64_delete_ref(Arm64ReferenceCall *ctx, uint64_t ref) {
     return false;
 }
 
-/* Standard bootstrap classes only; no app class-loader lookup is implied.
- * A known local handle can still have the wrong JNI type. Check before
- * passing it to ART's typed string/array/Class entry points. */
+/* Bootstrap identities are VM-wide. Initialize once on the launcher
+ * thread before any app runs, publish only a complete immutable cache.
+ * The launcher owns one VM and exits the process at shutdown; these
+ * twelve global references live for that VM's lifetime. Never expose
+ * cache handles to guest code or mix them with app class-loader lookup. */
+static struct {
+    const char *name;
+    jclass ref;
+} g_arm64_bootstrap[] = {
+    {"java/lang/Class", nullptr}, {"java/lang/String", nullptr},
+    {"java/lang/Throwable", nullptr}, {"[Ljava/lang/Object;", nullptr},
+    {"[Z", nullptr}, {"[B", nullptr}, {"[C", nullptr}, {"[S", nullptr},
+    {"[I", nullptr}, {"[J", nullptr}, {"[F", nullptr}, {"[D", nullptr}
+};
+
+static bool arm64_init_bootstrap(JNIEnv *env) {
+    for (auto &entry : g_arm64_bootstrap) {
+        jclass local = env->FindClass(entry.name);
+        if (local && !env->ExceptionCheck())
+            entry.ref = static_cast<jclass>(env->NewGlobalRef(local));
+        if (local) env->DeleteLocalRef(local);
+        if (!entry.ref || env->ExceptionCheck()) {
+            // Roll back every partial entry; the optional cache must not
+            // prevent startup. The caller clears/reports the init exception.
+            for (auto &old : g_arm64_bootstrap) {
+                if (old.ref) env->DeleteGlobalRef(old.ref);
+                old.ref = nullptr;
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+static jclass arm64_bootstrap_class(JNIEnv *env, const char *name, bool *local) {
+    for (const auto &entry : g_arm64_bootstrap) {
+        if (entry.ref && std::strcmp(entry.name, name) == 0) {
+            *local = false;
+            return entry.ref;
+        }
+    }
+    *local = true;
+    return env->FindClass(name);
+}
+
+/* A known local handle can still have the wrong JNI type. */
 static bool arm64_ref_is(Arm64ReferenceCall *ctx, uint64_t bits, const char *name) {
     if (!bits || !arm64_known_ref(ctx, bits)) return false;
-    jclass cls = ctx->env->FindClass(name);
-    if (!cls) return false;
+    bool local = false;
+    jclass cls = arm64_bootstrap_class(ctx->env, name, &local);
+    if (!cls || ctx->env->ExceptionCheck()) return false;
     bool yes = ctx->env->IsInstanceOf(
         reinterpret_cast<jobject>(static_cast<uintptr_t>(bits)), cls) == JNI_TRUE;
-    ctx->env->DeleteLocalRef(cls);
+    if (local) ctx->env->DeleteLocalRef(cls);
     return yes && !ctx->env->ExceptionCheck();
 }
 
@@ -1287,10 +1331,11 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     if (slot == AFW_JNI_SLOT(ThrowNew)) {
         if (!arm64_ref_is(ctx, x[1], "java/lang/Class")) return -1;
         jclass cls = static_cast<jclass>(object(x[1]));
-        jclass throwable = env->FindClass("java/lang/Throwable");
+        bool local = false;
+        jclass throwable = arm64_bootstrap_class(env, "java/lang/Throwable", &local);
         if (!throwable || env->ExceptionCheck()) return -1;
         bool valid = env->IsAssignableFrom(cls, throwable) == JNI_TRUE;
-        env->DeleteLocalRef(throwable);
+        if (local) env->DeleteLocalRef(throwable);
         if (!valid || env->ExceptionCheck()) return -1;
         result->x[0] = static_cast<uint32_t>(env->ThrowNew(cls,
             reinterpret_cast<const char *>(static_cast<uintptr_t>(x[2]))));
@@ -2344,6 +2389,11 @@ int main(int argc, char **argv) {
                                  static_cast<jint>(sizeof(arm64_methods) / sizeof(arm64_methods[0]))) != 0) {
             if (env->ExceptionCheck()) env->ExceptionDescribe();
             env->ExceptionClear();
+        } else if (!arm64_init_bootstrap(env)) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            std::fprintf(stderr, "[afw] WARN: ARM64 bootstrap cache unavailable; using local lookup\n");
+        } else {
+            std::printf("[afw] ARM64 bootstrap cache: 12 classes\n");
         }
     } else {
         env->ExceptionClear();
