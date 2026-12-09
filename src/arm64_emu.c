@@ -426,6 +426,7 @@ SYSV int32_t afw_arm64_load(const char *path) {
     uint8_t *lib_mem = NULL;
     size_t lib_memsz = 0;
     uint64_t lib_min_vaddr = 0;
+    uint64_t load_align = 4096;
 
     if (!path) return -1;
 
@@ -481,6 +482,9 @@ SYSV int32_t afw_arm64_load(const char *path) {
             }
         }
         if (ph.p_type == PT_LOAD && ph.p_memsz > 0) {
+            /* Bound supported alignment rather than silently under-aligning. */
+            if (ph.p_align > 65536u) { free(filebuf); return -8; }
+            if (ph.p_align > load_align) load_align = ph.p_align;
             if (ph.p_vaddr < min_va) min_va = ph.p_vaddr;
             if (ph.p_vaddr + ph.p_memsz > max_va) max_va = ph.p_vaddr + ph.p_memsz;
         } else if (ph.p_type == PT_DYNAMIC) {
@@ -513,17 +517,17 @@ SYSV int32_t afw_arm64_load(const char *path) {
     }
 
     memset(&tmp, 0, sizeof tmp);
-    tmp.min_vaddr = min_va & ~0xFFFULL;
-    if (max_va - tmp.min_vaddr > 256ULL * 1024ULL * 1024ULL + 0xFFFULL) {
+    const uint64_t align_mask = load_align - 1;
+    tmp.min_vaddr = min_va & ~align_mask;
+    if (max_va - tmp.min_vaddr > 256ULL * 1024ULL * 1024ULL + align_mask) {
         free(filebuf);
         return -8;
     }
-    tmp.memsz = (size_t)((max_va - tmp.min_vaddr + 0xFFFULL) & ~0xFFFULL);
-    /* AArch64 ADRP derives a 4 KiB page address from the actual PC.
-     * Since guest addresses are host addresses, a page-aligned virtual
-     * base requires a page-aligned host allocation too. calloc does not
-     * provide that guarantee and can silently misaddress constant data. */
-    tmp.mem = (uint8_t *)afw_os_aligned_alloc_zero(4096u, tmp.memsz);
+    tmp.memsz = (size_t)((max_va - tmp.min_vaddr + align_mask) & ~align_mask);
+    /* Preserve the load bias modulo every PT_LOAD alignment, including
+     * AArch64 ADRP's fixed 4 KiB pages. Both the virtual base and the host
+     * allocation must be aligned, even when the first segment is not. */
+    tmp.mem = (uint8_t *)afw_os_aligned_alloc_zero((size_t)load_align, tmp.memsz);
     if (!tmp.mem) { free(filebuf); return -9; }
     tmp.bias = (uint64_t)(uintptr_t)tmp.mem - tmp.min_vaddr;
 
