@@ -890,6 +890,7 @@ jobs:
           findstr /c:"[SAMPLE_APK] BOOT dsp=AFW-Native-DSP-1.0 asset=\"AFW-Asset-Ready\" png=32x32 http=AFW-HTTP-OK mf_ms=100 arm64=AFW-ARM64-OK:42 clip=AFW-CLIP-OK parcel=OK live=OK gms=0 multidex=DEX2-OK wifi=true db_rows=1" out\g4-apk-gate.txt >nul || (echo missing BOOT subsystem check & exit /b 1)
           findstr /c:"[SAMPLE_APK] BUTTON_CLICKED taps=1 note=E4" out\g4-apk-gate.txt >nul || (echo injected click did not fire OnClickListener & exit /b 1)
           findstr /c:"[SAMPLE_APK] SUMMARY dsp=AFW-Native-DSP-1.0 asset=AFW-Asset-Ready taps=1 saved_taps=1 http=AFW-HTTP-OK mf_ms=100 arm64=AFW-ARM64-OK:42 gles=OK" out\g4-apk-gate.txt >nul || (echo summary/GLES2/ARM64/SharedPreferences mismatch & exit /b 1)
+          findstr /c:"ARM64 JNI byte lease lifecycle PASS" out\g4-apk-gate.txt >nul || (echo missing JNI byte lease lifecycle check & exit /b 1)
           findstr /c:"[afw] clean shutdown" out\g4-apk-gate.txt >nul || (echo missing clean shutdown & exit /b 1)
           python -I tools\build_sample_apk.py verify-bmp out\sample_screen.bmp
           if errorlevel 1 exit /b 1

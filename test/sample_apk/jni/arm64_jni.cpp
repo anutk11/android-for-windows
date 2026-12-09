@@ -106,6 +106,53 @@ Java_com_afw_sample_PlayerActivity_nativeArm64Bytes(JNIEnv *env, jclass,
     return result;
 }
 
+/* Exercise actual guest JNI calls, not a mock of the host dispatch. */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64ByteLeases(JNIEnv *env, jclass,
+        jbyteArray input, jbyteArray empty) {
+    jboolean copied = JNI_FALSE;
+    jbyte *p = env->GetByteArrayElements(input, &copied);
+    if (!p || copied != JNI_TRUE || p[0] != 1 || p[1] != 2) return -1;
+    p[0] = 11;
+    env->ReleaseByteArrayElements(input, p, JNI_COMMIT);
+    jbyte observed = 0;
+    env->GetByteArrayRegion(input, 0, 1, &observed);
+    if (observed != 11) return -2;
+    p[0] = 22;
+    env->ReleaseByteArrayElements(input, p, JNI_ABORT);
+    env->GetByteArrayRegion(input, 0, 1, &observed);
+    if (observed != 11) return -3;
+    p = env->GetByteArrayElements(input, nullptr);
+    if (!p || p[0] != 11) return -4;
+    p[1] = -9;
+    env->ReleaseByteArrayElements(input, p, 0);
+    p = env->GetByteArrayElements(empty, nullptr);
+    if (!p) return -5;
+    env->ReleaseByteArrayElements(empty, p, JNI_ABORT);
+    // More than the slot limit across sequential, properly released leases.
+    for (int i = 0; i < 130; ++i) {
+        p = env->GetByteArrayElements(input, nullptr);
+        if (!p || p[1] != -9) return -6;
+        env->ReleaseByteArrayElements(input, p, JNI_ABORT);
+    }
+    // AFW's invocation-scoped cleanup must discard an outstanding copy.
+    p = env->GetByteArrayElements(input, nullptr);
+    if (!p) return -7;
+    p[0] = 99;
+    return 42;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64WrongByteLease(JNIEnv *env, jclass,
+        jbyteArray input, jbyteArray other) {
+    jbyte *p = env->GetByteArrayElements(input, nullptr);
+    if (!p) return -1;
+    p[0] = 77;
+    // Deliberate invalid release: pointer belongs to input, not other.
+    env->ReleaseByteArrayElements(other, p, 0);
+    return 0;
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_afw_sample_PlayerActivity_nativeArm64Utf16(JNIEnv *env, jclass, jstring input) {
     if (env->GetStringLength(input) != 2) return nullptr;

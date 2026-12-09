@@ -828,6 +828,29 @@ public class PlayerActivity extends AppCompatActivity {
                 }
                 if (!wrongArrayRejected) return "RAW_SLOT_TYPE_ERR";
                 Log.i(TAG, "ARM64 JNI slots: class, identity, object arrays, bytes, UTF16, wrong type PASS");
+                byte[] leaseInput = {1, 2};
+                Object leaseResult = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64ByteLeases",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {byte[].class, byte[].class},
+                        new Object[] {leaseInput, new byte[0]});
+                if (!Integer.valueOf(42).equals(leaseResult) ||
+                        leaseInput[0] != 11 || leaseInput[1] != -9)
+                    return "RAW_BYTE_LEASE_ERR:" + leaseResult;
+                byte[] wrongLeaseInput = {3}, otherLeaseInput = {4};
+                boolean wrongLeaseRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64WrongByteLease",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {byte[].class, byte[].class},
+                            new Object[] {wrongLeaseInput, otherLeaseInput});
+                } catch (IllegalStateException expected) {
+                    wrongLeaseRejected = true;
+                }
+                if (!wrongLeaseRejected || wrongLeaseInput[0] != 3 || otherLeaseInput[0] != 4)
+                    return "RAW_BYTE_LEASE_WRONG_OWNER_ERR";
+                Log.i(TAG, "ARM64 JNI byte lease lifecycle PASS");
                 String slice = AfwArm64.callReference(h,
                         "Java_com_afw_sample_PlayerActivity_nativeArm64MethodA",
                         PlayerActivity.class, String.class,
