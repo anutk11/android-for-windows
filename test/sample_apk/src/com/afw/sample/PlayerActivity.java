@@ -485,6 +485,37 @@ public class PlayerActivity extends AppCompatActivity {
                 }
                 if (!badArgumentRejected || !wrongStaticRejected) return "RAW_STATIC_ABI_ERR";
                 Log.i(TAG, "ARM64 JNI MethodA: static, reference arguments, null and type rejection PASS");
+                StringBuilder constructed = (StringBuilder) AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Construct",
+                        PlayerActivity.class, StringBuilder.class,
+                        new Class<?>[] {Class.class, Object.class},
+                        new Object[] {StringBuilder.class, "constructed"});
+                if (constructed == null || !"constructed".equals(constructed.toString()))
+                    return "RAW_CONSTRUCTOR_ERR";
+                boolean wrongCtorArgRejected = false;
+                try {
+                    AfwArm64.callReference(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64Construct",
+                            PlayerActivity.class, StringBuilder.class,
+                            new Class<?>[] {Class.class, Object.class},
+                            new Object[] {StringBuilder.class, Integer.valueOf(7)});
+                } catch (IllegalStateException expected) {
+                    wrongCtorArgRejected = true;
+                }
+                boolean wrongCtorAbiRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64WrongConstructor",
+                            PlayerActivity.class, void.class,
+                            new Class<?>[] {Class.class, Object.class, String.class},
+                            new Object[] {StringBuilder.class, constructed, "wrong"});
+                } catch (IllegalStateException expected) {
+                    wrongCtorAbiRejected = true;
+                }
+                if (!wrongCtorArgRejected || !wrongCtorAbiRejected ||
+                        !"constructed".equals(constructed.toString()))
+                    return "RAW_CONSTRUCTOR_ABI_ERR";
+                Log.i(TAG, "ARM64 JNI NewObjectA: constructor, reference type and ABI rejection PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 AfwArm64.unload(h);
