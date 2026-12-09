@@ -412,3 +412,53 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_com_afw_sample_PlayerActivity_nativeArm64GlobalStale(JNIEnv *env, jclass, jobject expected) {
     return env->IsSameObject(arm64_deleted_global, expected);
 }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Fields(JNIEnv *env, jclass,
+        jobject input, jstring text) {
+    jclass cls = env->GetObjectClass(input);
+    if (!cls) return -1;
+    int count = 0;
+#define AFW_FIELD_TEST(Name, Sig, Value) do { \
+    jfieldID f = env->GetFieldID(cls, "v" #Name, Sig); \
+    jfieldID s = env->GetStaticFieldID(cls, "s" #Name, Sig); \
+    if (!f || !s) return -2; \
+    env->Set##Name##Field(input, f, Value); \
+    env->SetStatic##Name##Field(cls, s, Value); \
+    if (env->Get##Name##Field(input, f) != Value || \
+        env->GetStatic##Name##Field(cls, s) != Value) return -3; \
+    count += 2; \
+} while (0)
+    AFW_FIELD_TEST(Boolean, "Z", JNI_TRUE);
+    AFW_FIELD_TEST(Byte, "B", static_cast<jbyte>(-17));
+    AFW_FIELD_TEST(Char, "C", static_cast<jchar>(0x1234));
+    AFW_FIELD_TEST(Short, "S", static_cast<jshort>(-1234));
+    AFW_FIELD_TEST(Int, "I", -987654);
+    AFW_FIELD_TEST(Long, "J", INT64_C(0x123456789abcdef));
+    AFW_FIELD_TEST(Float, "F", -1.25f);
+    AFW_FIELD_TEST(Double, "D", 3.125);
+#undef AFW_FIELD_TEST
+    jfieldID f = env->GetFieldID(cls, "vObject", "Ljava/lang/String;");
+    jfieldID s = env->GetStaticFieldID(cls, "sObject", "Ljava/lang/String;");
+    if (!f || !s) return -4;
+    env->SetObjectField(input, f, text);
+    env->SetStaticObjectField(cls, s, text);
+    if (!env->IsSameObject(env->GetObjectField(input, f), text) ||
+        !env->IsSameObject(env->GetStaticObjectField(cls, s), text)) return -5;
+    return count + 2;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64WrongField(JNIEnv *env, jclass, jobject input) {
+    jclass cls = env->GetObjectClass(input);
+    jfieldID field = env->GetFieldID(cls, "vInt", "I");
+    if (field) env->SetLongField(input, field, 123);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64WrongFieldObject(JNIEnv *env, jclass,
+        jobject input, jobject value) {
+    jclass cls = env->GetObjectClass(input);
+    jfieldID field = env->GetFieldID(cls, "vObject", "Ljava/lang/String;");
+    if (field) env->SetObjectField(input, field, value);
+}
