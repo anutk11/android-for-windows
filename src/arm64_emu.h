@@ -67,6 +67,14 @@ typedef int32_t (SYSV *afw_arm64_jni_raw_cb)(
     int32_t slot, const afw_arm64_call_args *frame,
     afw_arm64_call_result *result, void *user_data);
 
+/* With a non-null raw JNI callback, X0 normally receives the temporary
+ * guest JNIEnv. Set args.x[0] to this reserved entry selector to receive
+ * the stable guest JavaVM instead (JNI_OnLoad-style entry). The guest VM
+ * currently implements GetEnv on the calling, already-attached thread;
+ * it does not create/detach threads or destroy the host VM. Never retain
+ * the temporary guest JNIEnv across executions. */
+#define AFW_ARM64_RAW_VM_ENTRY UINT64_C(0xffff300000000001)
+
 SYSV int32_t afw_arm64_exec_raw(uint64_t fn_addr,
                                 const afw_arm64_call_args *args,
                                 afw_arm64_jni_raw_cb jni_cb, void *jni_ud,
