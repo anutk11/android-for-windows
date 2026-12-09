@@ -78,6 +78,13 @@ public class PlayerActivity extends AppCompatActivity {
                 8*p + q.length();
     }
 
+    public static class Arm64Exports {
+        public static native int add_one(int n);
+        public static native int overloaded(int n);
+        public static native long overloaded(long n);
+        public native int arrayLength(int[] array);
+    }
+
     public static class Arm64Registered {
         public int value = 40;
         public static int flag;
@@ -830,6 +837,12 @@ public class PlayerActivity extends AppCompatActivity {
                 }
                 if (!missingRejected) return "RAW_AUTOMATIC_MISSING_ERR";
                 Log.i(TAG, "ARM64 System.loadLibrary: direct registered calls, duplicate load and missing rejection PASS");
+                if (Arm64Exports.add_one(41) != 42 ||
+                        Arm64Exports.overloaded(42) != 142 ||
+                        Arm64Exports.overloaded(0x100000000L) != 0x1000000c8L ||
+                        new Arm64Exports().arrayLength(new int[7]) != 7)
+                    return "RAW_AUTOMATIC_EXPORT_ERR";
+                Log.i(TAG, "ARM64 named JNI exports: nested class, underscore, overloads and array descriptor PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 if (h > 0) AfwArm64.unload(h);
