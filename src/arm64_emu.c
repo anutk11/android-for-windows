@@ -16,6 +16,7 @@
 #define PT_LOAD              1
 #define PT_DYNAMIC           2
 #define DT_NULL              0
+#define DT_NEEDED            1
 #define DT_PLTRELSZ          2
 #define DT_HASH              4
 #define DT_STRTAB            5
@@ -107,6 +108,9 @@ typedef struct {
     size_t           nsyms;
     uint32_t         dependencies; /* bit per directly referenced library slot */
     uint32_t         native_pins;
+    uint32_t         graph_members; /* root owns its entire private graph */
+    int              graph_member;
+    int              scoped_imports;
     size_t           exec_count;
     struct { uint64_t va, size; } exec_ranges[64];
 } arm64_lib;
@@ -246,12 +250,13 @@ static const char *lib_sym_name(const arm64_lib *lib, uint32_t st_name) {
 }
 
 /* Caller must hold afw_libs_rdlock or afw_libs_wrlock */
-static uint64_t find_global_arm64_sym_locked(const char *name, int *provider) {
+static uint64_t find_global_arm64_sym_locked(const char *name, int *provider, uint32_t scope) {
     int i;
     if (!name || !name[0]) return 0;
     for (i = 0; i < MAX_ARM64_LIBS; i++) {
         size_t j;
-        if (g_libs[i].used != 1 || !g_libs[i].symtab || !g_libs[i].strtab) continue;
+        if (!(scope & (UINT32_C(1) << (unsigned)i)) ||
+            g_libs[i].used != 1 || !g_libs[i].symtab || !g_libs[i].strtab) continue;
         for (j = 0; j < g_libs[i].nsyms; j++) {
             elf64_sym s;
             const char *nm;
@@ -273,7 +278,8 @@ static uint64_t register_import_locked(arm64_lib *consumer, const char *name,
     int i, provider = -1;
     uint64_t cross;
     if (!name || !name[0]) return 0;
-    cross = find_global_arm64_sym_locked(name, &provider);
+    cross = find_global_arm64_sym_locked(name, &provider,
+        consumer->scoped_imports ? consumer->dependencies : UINT32_MAX);
     if (cross) {
         /* Real ELF S + A; keep the provider alive as long as this consumer
          * contains direct references. Both operations are under the write lock. */
@@ -428,7 +434,117 @@ finish:
     return result;
 }
 
-SYSV int32_t afw_arm64_load(const char *path) {
+/* A private graph transaction: identical sibling paths within one graph
+ * share a mapping; separate root loads retain independent instances.
+ * Restrict dependency names to a single basename, never a path. */
+typedef struct {
+    struct { char path[1024]; int32_t handle; uint32_t closure; } nodes[MAX_ARM64_LIBS];
+    size_t count;
+    uint32_t loaded;
+} arm64_load_graph;
+
+static int32_t arm64_load_impl(const char *path, arm64_load_graph *graph, size_t node);
+
+static int32_t arm64_graph_visit(arm64_load_graph *graph, const char *path,
+                                  uint32_t *closure) {
+    for (size_t i = 0; i < graph->count; ++i) {
+        if (strcmp(graph->nodes[i].path, path) != 0) continue;
+        if (graph->nodes[i].handle <= 0) return -13; /* cycle */
+        *closure = graph->nodes[i].closure;
+        return graph->nodes[i].handle;
+    }
+    if (graph->count == MAX_ARM64_LIBS ||
+        strlen(path) >= sizeof graph->nodes[0].path) return -13;
+    size_t node = graph->count++;
+    strcpy(graph->nodes[node].path, path);
+    int32_t h = arm64_load_impl(path, graph, node);
+    if (h > 0) {
+        graph->nodes[node].handle = h;
+        graph->loaded |= UINT32_C(1) << (unsigned)(h - 1);
+        graph->nodes[node].closure |= UINT32_C(1) << (unsigned)(h - 1);
+        *closure = graph->nodes[node].closure;
+    }
+    return h;
+}
+
+static int arm64_platform_needed(const char *name) {
+    /* These are serviced by the existing host-import bridge, not loaded
+     * as x86-64 Android ELF files into the ARM64 interpreter. */
+    return !strcmp(name, "libc.so") || !strcmp(name, "libm.so") ||
+           !strcmp(name, "libdl.so") || !strcmp(name, "liblog.so");
+}
+
+static int arm64_sibling_path(const char *parent, const char *name,
+                              char *out, size_t cap) {
+    size_t prefix = 0, len = strlen(name);
+    if (!len || !strcmp(name, ".") || !strcmp(name, "..")) return -1;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)name[i];
+        if (c < 32 || c == '/' || c == '\\' || c == ':') return -1;
+    }
+    for (size_t i = 0; parent[i]; ++i)
+        if (parent[i] == '/' || parent[i] == '\\') prefix = i + 1;
+    if (prefix >= cap || len >= cap - prefix) return -1;
+    memcpy(out, parent, prefix);
+    memcpy(out + prefix, name, len + 1);
+    return 0;
+}
+
+/* Resolve DT_NEEDED before relocation while the graph's current image
+ * is private. Dynamic string addresses must be in a file-backed PT_LOAD
+ * (validated against the original headers, not zero-filled padding). */
+static int arm64_load_needed(arm64_lib *lib, const uint8_t *filebuf,
+        const elf64_ehdr *eh, uint64_t dyn_va, uint64_t dyn_sz,
+        const char *path, arm64_load_graph *graph, size_t node) {
+    if (!dyn_sz) return 0;
+    const uint8_t *dyn = lib->mem + (dyn_va - lib->min_vaddr);
+    uint64_t str = 0, size = 0;
+    int have_str = 0, have_size = 0, terminated = 0, needed = 0;
+    for (size_t k = 0; k < dyn_sz / sizeof(elf64_dyn); ++k) {
+        elf64_dyn d;
+        memcpy(&d, dyn + k * sizeof d, sizeof d);
+        if (d.d_tag == DT_NULL) { terminated = 1; break; }
+        if (d.d_tag == DT_STRTAB) { str = d.d_val; have_str = 1; }
+        if (d.d_tag == DT_STRSZ) { size = d.d_val; have_size = 1; }
+        if (d.d_tag == DT_NEEDED) needed = 1;
+    }
+    if (!terminated) return -1;
+    if (!needed) return 0;
+    if (!have_str || !have_size || !size ||
+        !in_range_u64(lib->min_vaddr, lib->memsz, str, size)) return -1;
+    int covered = 0;
+    for (size_t i = 0; i < eh->e_phnum; ++i) {
+        elf64_phdr ph;
+        memcpy(&ph, filebuf + eh->e_phoff + i * eh->e_phentsize, sizeof ph);
+        if (ph.p_type == PT_LOAD && str >= ph.p_vaddr &&
+            str - ph.p_vaddr <= ph.p_filesz &&
+            size <= ph.p_filesz - (str - ph.p_vaddr)) { covered = 1; break; }
+    }
+    if (!covered) return -1;
+    const char *strings = (const char *)(lib->mem + (str - lib->min_vaddr));
+    for (size_t k = 0; k < dyn_sz / sizeof(elf64_dyn); ++k) {
+        elf64_dyn d;
+        memcpy(&d, dyn + k * sizeof d, sizeof d);
+        if (d.d_tag == DT_NULL) break;
+        if (d.d_tag != DT_NEEDED) continue;
+        if (d.d_val >= size ||
+            !memchr(strings + d.d_val, 0, (size_t)(size - d.d_val))) return -1;
+        const char *name = strings + d.d_val;
+        char sibling[1024];
+        uint32_t closure = 0;
+        if (arm64_sibling_path(path, name, sibling, sizeof sibling)) return -1;
+        if (arm64_platform_needed(name)) continue;
+        if (arm64_graph_visit(graph, sibling, &closure) <= 0) {
+            fprintf(stderr, "[arm64] unresolved/cyclic DT_NEEDED: %s\n", name);
+            return -1;
+        }
+        lib->dependencies |= closure;
+        graph->nodes[node].closure |= closure;
+    }
+    return 0;
+}
+
+static int32_t arm64_load_impl(const char *path, arm64_load_graph *graph, size_t node) {
     FILE *f;
     long fsz;
     uint8_t *filebuf = NULL;
@@ -563,6 +679,15 @@ SYSV int32_t afw_arm64_load(const char *path) {
                 memcpy(tmp.mem + (ph.p_vaddr - tmp.min_vaddr),
                        filebuf + ph.p_offset, (size_t)ph.p_filesz);
             }
+        }
+    }
+    if (graph) {
+        tmp.graph_member = 1;
+        tmp.scoped_imports = 1;
+        if (arm64_load_needed(&tmp, filebuf, &eh, dyn_va, dyn_sz, path, graph, node)) {
+            free(filebuf);
+            afw_os_aligned_free(tmp.mem);
+            return -13;
         }
     }
     free(filebuf);
@@ -738,33 +863,72 @@ invalid_dynamic:
     return -10;
 }
 
-SYSV int32_t afw_arm64_unload(int32_t handle) {
-    uint8_t *mem_to_free = NULL;
-    if (handle <= 0 || handle > MAX_ARM64_LIBS) return -1;
+/* Remove an entire graph atomically with respect to the library registry.
+ * A separately loaded consumer or registered JNI target can keep it live.
+ * Caller holds the recursive load/unload serialization lock. */
+static int32_t arm64_unload_mask(uint32_t mask) {
+    uint8_t *mem[MAX_ARM64_LIBS] = {0};
+    if (!mask) return -1;
     afw_libs_wrlock();
-    if (!g_libs[handle - 1].used) {
-        afw_libs_wrunlock();
-        return -1;
-    }
-    if (g_libs[handle - 1].native_pins || afw_os_atomic_load_i32(&g_exec_active) > 0) {
-        afw_libs_wrunlock();
-        return -2; /* EBUSY: guest execution active */
-    }
-    /* Other loaded libraries may contain relocated pointers into this one. */
+    if (afw_os_atomic_load_i32(&g_exec_active) > 0) goto busy;
     for (int i = 0; i < MAX_ARM64_LIBS; ++i) {
-        if (g_libs[i].used &&
-            (g_libs[i].dependencies & (UINT32_C(1) << (unsigned)(handle - 1)))) {
-            afw_libs_wrunlock();
-            return -2; /* EBUSY: live dependent library */
-        }
+        uint32_t bit = UINT32_C(1) << (unsigned)i;
+        if (mask & bit) {
+            if (!g_libs[i].used || g_libs[i].native_pins) goto busy;
+        } else if (g_libs[i].used && (g_libs[i].dependencies & mask)) goto busy;
     }
-    mem_to_free = g_libs[handle - 1].mem;
-    memset(&g_libs[handle - 1], 0, sizeof g_libs[handle - 1]);
+    for (int i = 0; i < MAX_ARM64_LIBS; ++i) {
+        if (!(mask & (UINT32_C(1) << (unsigned)i))) continue;
+        mem[i] = g_libs[i].mem;
+        memset(&g_libs[i], 0, sizeof g_libs[i]);
+    }
     afw_libs_wrunlock();
-
     afw_arm64_jit_flush_all();
-    afw_os_aligned_free(mem_to_free);
+    for (int i = 0; i < MAX_ARM64_LIBS; ++i)
+        if (mem[i]) afw_os_aligned_free(mem[i]);
     return 0;
+busy:
+    afw_libs_wrunlock();
+    return -2;
+}
+
+SYSV int32_t afw_arm64_load(const char *path) {
+    afw_dlopen_lock();
+    int32_t h = arm64_load_impl(path, NULL, 0);
+    afw_dlopen_unlock();
+    return h;
+}
+
+SYSV int32_t afw_arm64_load_with_needed(const char *path) {
+    if (!path || !*path) return -1;
+    arm64_load_graph *graph = (arm64_load_graph *)calloc(1, sizeof *graph);
+    if (!graph) return -9;
+    afw_dlopen_lock();
+    uint32_t closure = 0;
+    int32_t h = arm64_graph_visit(graph, path, &closure);
+    if (h > 0) {
+        afw_libs_wrlock();
+        g_libs[h - 1].graph_members = graph->loaded;
+        afw_libs_wrunlock();
+    } else if (graph->loaded && arm64_unload_mask(graph->loaded) != 0) {
+        fprintf(stderr, "[arm64] failed DT_NEEDED graph retained (busy)\n");
+    }
+    afw_dlopen_unlock();
+    free(graph);
+    return h;
+}
+
+SYSV int32_t afw_arm64_unload(int32_t handle) {
+    if (handle <= 0 || handle > MAX_ARM64_LIBS) return -1;
+    afw_dlopen_lock();
+    afw_libs_rdlock();
+    const arm64_lib *lib = &g_libs[handle - 1];
+    uint32_t mask = !lib->used ? 0 : lib->graph_member ? lib->graph_members :
+                    (UINT32_C(1) << (unsigned)(handle - 1));
+    afw_libs_rdunlock();
+    int32_t rc = mask ? arm64_unload_mask(mask) : -1;
+    afw_dlopen_unlock();
+    return rc;
 }
 
 /* Validate and pin an instruction address before publishing a native
