@@ -1089,6 +1089,56 @@ static int write_graph_fixture(const char *path, const uint8_t b[1024]) {
     if (fclose(f) != 0) ok = 0;
     return ok;
 }
+/* Internal bitmap import selectors must be distinguishable from real JNI
+ * slots and must not route through the legacy, untyped callback. */
+static SYSV int32_t mock_bitmap_import(int32_t slot, const afw_arm64_call_args *frame,
+                                     afw_arm64_call_result *result, void *ud) {
+    int *seen = (int *)ud;
+    if (!frame->x[0] || frame->x[1] != 0x1234u || frame->x[2] != 0x5678u)
+        return -1;
+    *seen = slot;
+    result->x[0] = 0x42u;
+    return 0;
+}
+static void test_bitmap_import_routes(void) {
+    static const char *const imports[] = {
+        "AndroidBitmap_getInfo", "AndroidBitmap_lockPixels", "AndroidBitmap_unlockPixels"
+    };
+    static const int slots[] = {
+        AFW_ARM64_BITMAP_GET_INFO, AFW_ARM64_BITMAP_LOCK, AFW_ARM64_BITMAP_UNLOCK
+    };
+    const char *path = "afw-arm64-bitmap-import.tmp";
+    for (size_t i = 0; i < sizeof(imports)/sizeof(imports[0]); ++i) {
+        uint8_t b[1024];
+        size_t len = strlen(imports[i]);
+        graph_fixture(b, 1, "libjnigraphics.so");
+        elf_put(b + 0x160, 0, 8); /* ABS64 addend */
+        memset(b + 0x200, 0, 128);
+        memcpy(b + 0x201, imports[i], len);
+        memcpy(b + 0x202 + len, "fake", 5);
+        memcpy(b + 0x207 + len, "libjnigraphics.so", sizeof "libjnigraphics.so");
+        elf_put(b + 0x138, len + 7, 8); /* DT_NEEDED name offset */
+        elf_put(b + 0x1b0, len + 2, 4); /* exported relocation slot name */
+        if (!write_graph_fixture(path, b)) { check("write bitmap import fixture", 0); continue; }
+        int h = afw_arm64_load_with_needed(path);
+        remove(path);
+        check("system libjnigraphics dependency resolved through bridge", h > 0);
+        if (h <= 0) continue;
+        uint64_t sym = afw_arm64_sym(h, "fake"), target = 0, r = 0;
+        if (sym) memcpy(&target, (const void *)(uintptr_t)sym, sizeof target);
+        afw_arm64_call_args args = {0};
+        afw_arm64_call_result result = {0};
+        int seen = -1;
+        args.x[1] = 0x1234;
+        args.x[2] = 0x5678;
+        check("bitmap import dispatches matching internal callback",
+              target && afw_arm64_exec_raw(target, &args, mock_bitmap_import, &seen, &result) == 0 &&
+              seen == slots[i] && result.x[0] == 0x42);
+        check("bitmap import rejects execution without raw JNI context",
+              target && afw_arm64_exec(target, NULL, NULL, NULL, NULL, &r, NULL) == -12);
+        check("bitmap import fixture unload", afw_arm64_unload(h) == 0);
+    }
+}
 static void test_needed_graph(void) {
     const char *root = "afw-arm64-graph-root.tmp";
     const char *dep = "afw-arm64-graph-dep.tmp";
@@ -2007,6 +2057,8 @@ int main(void) {
             }
         }
     }
+
+    test_bitmap_import_routes();
 
     /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
     {
