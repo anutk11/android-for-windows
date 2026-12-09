@@ -1053,7 +1053,95 @@ static void test_native_pin(void) {
     }
 }
 
+/* Move dynstr into a larger file-backed area to fit actual sibling names. */
+static void graph_fixture(uint8_t b[1024], int consumer, const char *needed) {
+    memset(b, 0, 1024);
+    if (consumer) elf_dependency_fixture(b, 8);
+    else elf_symbol_fixture(b, 0);
+    elf_put(b + 96, 1024, 8);
+    elf_put(b + 104, 1024, 8);
+    uint64_t dynamic = consumer ? 0xb0 : 0x100;
+    elf_put(b + dynamic + 24, 0x200, 8);
+    elf_put(b + dynamic + 40, 128, 8);
+    memcpy(b + 0x200, "\0real\0fake\0", 11);
+    if (needed) {
+        size_t null_at = consumer ? 0x130 : 0x150;
+        size_t dyn_size = consumer ? 160 : 112;
+        /* Provider uses the slot at 0x150 for DT_NEEDED and 0x160 for
+         * DT_NULL, both before its symbol table at 0x180. */
+        elf_put(b + 152, dyn_size, 8);
+        elf_put(b + 160, dyn_size, 8);
+        elf_put(b + null_at, 1, 8);
+        elf_put(b + null_at + 8, 11, 8);
+        memset(b + null_at + 16, 0, 16);
+        memcpy(b + 0x20b, needed, strlen(needed) + 1);
+    }
+    if (!consumer) {
+        elf_put(b + 0x1a0, 0x170, 8);
+        elf_put(b + 0x178, UINT64_C(0x1122334455667788), 8);
+    }
+}
+static int write_graph_fixture(const char *path, const uint8_t b[1024]) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    int ok = fwrite(b, 1, 1024, f) == 1024;
+    if (fclose(f) != 0) ok = 0;
+    return ok;
+}
+static void test_needed_graph(void) {
+    const char *root = "afw-arm64-graph-root.tmp";
+    const char *dep = "afw-arm64-graph-dep.tmp";
+    uint8_t b[1024];
+    remove(root); remove(dep);
+    graph_fixture(b, 1, dep);
+    if (!write_graph_fixture(root, b)) { check("write graph root", 0); return; }
+    check("missing DT_NEEDED rejects root", afw_arm64_load_with_needed(root) < 0);
+    graph_fixture(b, 0, root);
+    if (!write_graph_fixture(dep, b)) { check("write graph dependency", 0); goto done; }
+    check("DT_NEEDED cycle rejected", afw_arm64_load_with_needed(root) < 0);
+    graph_fixture(b, 0, NULL);
+    if (!write_graph_fixture(dep, b)) { check("write graph provider", 0); goto done; }
+
+    /* A legacy provider with the same exported name must not shadow the
+     * root's declared sibling dependency. */
+    uint8_t unrelated_bytes[512];
+    elf_symbol_fixture(unrelated_bytes, 0);
+    int unrelated = load_dependency_fixture(unrelated_bytes);
+    check("unrelated provider loads", unrelated > 0);
+    int h = afw_arm64_load_with_needed(root);
+    check("DT_NEEDED graph loads provider before consumer", h > 0);
+    if (h > 0) {
+        uint64_t slot = afw_arm64_sym(h, "fake"), ptr = 0, value = 0;
+        if (slot) memcpy(&ptr, (const void *)(uintptr_t)slot, 8);
+        /* Avoid dereferencing an unexpected sentinel in a failing test. */
+        if (ptr && (ptr >> 48) == 0)
+            memcpy(&value, (const void *)(uintptr_t)ptr, 8);
+        check("graph relocation uses declared sibling, not global symbol",
+              value == UINT64_C(0x1122334455667788));
+        check("unload releases entire private graph", afw_arm64_unload(h) == 0);
+    }
+    if (unrelated > 0)
+        check("unrelated provider remains independent", afw_arm64_unload(unrelated) == 0);
+    /* Repeated loads detect leaked dependency slots after root unload. */
+    int ok = 1;
+    for (int i = 0; i < 40; ++i) {
+        h = afw_arm64_load_with_needed(root);
+        if (h <= 0 || afw_arm64_unload(h) != 0) { ok = 0; break; }
+    }
+    check("40 graph load/unload cycles without slot exhaustion", ok);
+    graph_fixture(b, 1, "../invalid.so");
+    if (!write_graph_fixture(root, b)) { check("write invalid graph", 0); goto done; }
+    check("DT_NEEDED rejects path traversal", afw_arm64_load_with_needed(root) < 0);
+    graph_fixture(b, 1, dep);
+    elf_put(b + 0x138, 128, 8);
+    if (!write_graph_fixture(root, b)) { check("write invalid offset", 0); goto done; }
+    check("DT_NEEDED rejects string offset outside dynstr", afw_arm64_load_with_needed(root) < 0);
+done:
+    remove(root); remove(dep);
+}
+
 int main(void) {
+    test_needed_graph();
     test_native_pin();
     test_elf_large_alignment();
     test_elf_validation();
