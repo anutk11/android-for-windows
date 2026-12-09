@@ -219,3 +219,23 @@ Java_com_afw_sample_PlayerActivity_nativeArm64WrongStatic(JNIEnv *env, jclass, j
     arg.l = input;
     return env->CallIntMethodA(input, method, &arg);
 }
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Construct(JNIEnv *env, jclass,
+        jclass cls, jobject input) {
+    jmethodID ctor = env->GetMethodID(cls, "<init>", "(Ljava/lang/String;)V");
+    if (!ctor) return nullptr;
+    jvalue arg = {};
+    arg.l = input;
+    return env->NewObjectA(cls, ctor, &arg);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64WrongConstructor(JNIEnv *env, jclass,
+        jclass cls, jobject receiver, jstring input) {
+    jmethodID ctor = env->GetMethodID(cls, "<init>", "(Ljava/lang/String;)V");
+    if (!ctor) return;
+    jvalue arg = {};
+    arg.l = input;
+    env->CallVoidMethodA(receiver, ctor, &arg);
+}
