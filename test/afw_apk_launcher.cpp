@@ -2584,7 +2584,29 @@ static jobject JNICALL jni_arm64_call_typed(JNIEnv *env, jclass bridge_class, ji
     return ret;
 }
 
+/* Keep handle-slot lifecycle metadata synchronized with loader reuse.
+ * Reject overlapping/reentrant explicit load/unload without holding a
+ * mutex across Java callbacks or guest code. */
+static std::mutex g_arm64_lifecycle_lock;
+static bool g_arm64_lifecycle_operation;
+struct Arm64LifecycleOperation {
+    bool admitted;
+    Arm64LifecycleOperation() {
+        std::lock_guard<std::mutex> lock(g_arm64_lifecycle_lock);
+        admitted = !g_arm64_lifecycle_operation;
+        if (admitted) g_arm64_lifecycle_operation = true;
+    }
+    ~Arm64LifecycleOperation() {
+        if (admitted) {
+            std::lock_guard<std::mutex> lock(g_arm64_lifecycle_lock);
+            g_arm64_lifecycle_operation = false;
+        }
+    }
+};
+
 static jint JNICALL jni_arm64_load(JNIEnv *env, jclass, jstring jpath) {
+    Arm64LifecycleOperation operation;
+    if (!operation.admitted) return -2;
     if (!g_arm64_load || !jpath) return -1;
     const char *p = env->GetStringUTFChars(jpath, nullptr);
     int32_t h = p ? g_arm64_load(p) : -1;
@@ -2598,7 +2620,6 @@ static jint JNICALL jni_arm64_load(JNIEnv *env, jclass, jstring jpath) {
  * optional JNI_OnUnload hook. Keep metadata alive until unloading succeeds.
  * The callback runs in an attached Java thread with bootstrap FindClass
  * semantics (JNI_OnUnload has no application declaring class). */
-static std::mutex g_arm64_lifecycle_lock;
 static struct Arm64Lifecycle {
     jclass bridge;
     jclass bootstrap;
@@ -2621,6 +2642,8 @@ static int32_t SYSV arm64_run_unload_hook(int32_t handle, void *ud) {
 
 static jint JNICALL jni_arm64_load_initialized(JNIEnv *env, jclass bridge_class,
                                                jstring path, jclass declaring_class) {
+    Arm64LifecycleOperation operation;
+    if (!operation.admitted) return -2;
     if (!path || !declaring_class || !g_arm64_load_with_needed || !g_arm64_unload ||
         !g_arm64_unload_with_hook || !g_arm64_sym || !g_arm64_exec_raw || !g_arm64_pack_jni_args) {
         arm64_throw(env, "java/lang/IllegalArgumentException", "Missing ARM64 load context");
@@ -2683,6 +2706,8 @@ static jint JNICALL jni_arm64_load_initialized(JNIEnv *env, jclass bridge_class,
 }
 
 static jint JNICALL jni_arm64_unload(JNIEnv *env, jclass, jint handle) {
+    Arm64LifecycleOperation operation;
+    if (!operation.admitted) return -2;
     if (!g_arm64_unload || handle <= 0 || handle > 32) return -1;
     Arm64Lifecycle lifecycle{};
     {
