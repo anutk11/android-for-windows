@@ -19,6 +19,8 @@ typedef uint64_t (SYSV *afw_arm64_jni_cb)(int32_t slot, const uint64_t *xargs,
  * RELA, JMPREL, cross-library imports, and DT_INIT_ARRAY constructors).
  * Returns positive handle (> 0) on success, or negative error code. */
 SYSV int32_t afw_arm64_load(const char *path);
+/* Private, bounded sibling DT_NEEDED graph. Unload the root to release it. */
+SYSV int32_t afw_arm64_load_with_needed(const char *path);
 
 /* Unload a loaded ARM64 library handle and flush JIT code cache. */
 SYSV int32_t afw_arm64_unload(int32_t handle);
