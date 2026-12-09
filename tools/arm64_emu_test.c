@@ -1986,12 +1986,15 @@ int main(void) {
             size_t len = strlen(hooks[i]);
             for (int weak = 0; weak <= 1; ++weak) {
                 elf_dependency_fixture(b, 0);
-                /* Move dynstr to the free region before PT_DYNAMIC. */
-                elf_put(b + 0xc8, 0x80, 8);
+                /* Keep dynstr and hash disjoint from program headers and RELA. */
+                elf_put(b + 0xc8, 0x1d0, 8);
                 elf_put(b + 0xd8, len + 7, 8);
-                memset(b + 0x80, 0, 48);
-                memcpy(b + 0x81, hooks[i], len);
-                memcpy(b + 0x82 + len, "fake", 5);
+                /* Move the SysV hash into 0x168..0x17f (six words). */
+                memmove(b + 0x168, b + 0x1e0, 24);
+                elf_put(b + 0xf8, 0x168, 8);
+                memset(b + 0x1d0, 0, 48);
+                memcpy(b + 0x1d1, hooks[i], len);
+                memcpy(b + 0x1d2 + len, "fake", 5);
                 elf_put(b + 0x1b0, len + 2, 4);
                 b[0x19c] = weak ? 0x22 : 0x12;
                 int h = load_dependency_fixture(b);
