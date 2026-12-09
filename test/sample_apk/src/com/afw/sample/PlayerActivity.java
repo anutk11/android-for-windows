@@ -78,6 +78,18 @@ public class PlayerActivity extends AppCompatActivity {
                 8*p + q.length();
     }
 
+    public static class Arm64Fields {
+        public boolean vBoolean; public static boolean sBoolean;
+        public byte vByte; public static byte sByte;
+        public char vChar; public static char sChar;
+        public short vShort; public static short sShort;
+        public int vInt; public static int sInt;
+        public long vLong; public static long sLong;
+        public float vFloat; public static float sFloat;
+        public double vDouble; public static double sDouble;
+        public String vObject; public static String sObject;
+    }
+
     public static class Arm64Base {
         public int value(int input) { return input + 10; }
     }
@@ -643,6 +655,40 @@ public class PlayerActivity extends AppCompatActivity {
                 }
                 if (!staleGlobalRejected) return "RAW_GLOBAL_STALE_ERR";
                 Log.i(TAG, "ARM64 JNI GlobalRef: cross-call identity, argument, return and deletion PASS");
+                Arm64Fields fieldProbe = new Arm64Fields();
+                Object fieldChecks = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Fields",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {Object.class, String.class},
+                        new Object[] {fieldProbe, original});
+                if (!Integer.valueOf(18).equals(fieldChecks) ||
+                        fieldProbe.vInt != -987654 || Arm64Fields.sInt != -987654 ||
+                        fieldProbe.vObject != original || Arm64Fields.sObject != original ||
+                        fieldProbe.vFloat != -1.25f || Arm64Fields.sDouble != 3.125)
+                    return "RAW_FIELD_ERR";
+                boolean wrongFieldRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64WrongField",
+                            PlayerActivity.class, void.class,
+                            new Class<?>[] {Object.class}, new Object[] {fieldProbe});
+                } catch (IllegalStateException expected) {
+                    wrongFieldRejected = true;
+                }
+                boolean wrongFieldObjectRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64WrongFieldObject",
+                            PlayerActivity.class, void.class,
+                            new Class<?>[] {Object.class, Object.class},
+                            new Object[] {fieldProbe, Integer.valueOf(9)});
+                } catch (IllegalStateException expected) {
+                    wrongFieldObjectRejected = true;
+                }
+                if (!wrongFieldRejected || !wrongFieldObjectRejected ||
+                        fieldProbe.vInt != -987654 || fieldProbe.vObject != original)
+                    return "RAW_FIELD_ABI_ERR";
+                Log.i(TAG, "ARM64 JNI fields: 18 static/instance types, wrong ABI and reference rejection PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 AfwArm64.unload(h);
