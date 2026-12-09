@@ -360,3 +360,19 @@ Java_com_afw_sample_PlayerActivity_nativeArm64ThrowNew(JNIEnv *env, jclass) {
     jclass exception = env->FindClass("java/lang/IllegalArgumentException");
     if (exception) env->ThrowNew(exception, "native propagation");
 }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64ArrayTypes(JNIEnv *env, jclass, jobjectArray arrays) {
+    if (env->GetArrayLength(arrays) != 9) return -1;
+    int count = 0;
+    for (int round = 0; round < 16; ++round) {
+        for (jsize i = 0; i < 9; ++i) {
+            jobject item = env->GetObjectArrayElement(arrays, i);
+            if (!item || env->GetArrayLength(static_cast<jarray>(item)) != i + 1)
+                return -2;
+            env->DeleteLocalRef(item);
+            ++count;
+        }
+    }
+    return count;
+}
