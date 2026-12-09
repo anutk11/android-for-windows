@@ -2533,6 +2533,11 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
                 memcpy(out, &pat, 8);
                 if (Q) memcpy(out + 8, &pat, 8);
                 handled = 1;
+            } else if (cmode == 8 || cmode == 10) { /* MOVI / MVNI .4H/.8H with LSL */
+                uint16_t v = (uint16_t)((uint16_t)imm8 << ((cmode == 10) ? 8 : 0));
+                if (op) v = (uint16_t)~v;
+                for (int l = 0; l < (Q ? 8 : 4); l++) memcpy(out + l * 2, &v, 2);
+                handled = 1;
             } else if ((cmode & 9) == 0) { /* MOVI (op=0) / MVNI (op=1) .2S/.4S with LSL */
                 uint32_t v = (uint32_t)imm8 << (((cmode >> 1) & 3) * 8);
                 int lanes = Q ? 4 : 2;
