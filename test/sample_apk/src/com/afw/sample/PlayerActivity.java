@@ -108,6 +108,11 @@ public class PlayerActivity extends AppCompatActivity {
         public native int arrayLength(int[] array);
     }
 
+    public static class Arm64SecondRegistered {
+        public static native int secondA();
+        public static native int secondB(int value);
+    }
+
     public static class Arm64Registered {
         public int value = 40;
         public static int flag;
@@ -822,6 +827,10 @@ public class PlayerActivity extends AppCompatActivity {
                         PlayerActivity.class, int.class, new Class<?>[0], new Object[0]);
                 if (!Integer.valueOf(-1).equals(wrongOwner) || Arm64Registered.zero() != 314)
                     return "RAW_UNREGISTER_OWNER_ERR";
+                if (Arm64SecondRegistered.secondA() != 765 ||
+                        Arm64SecondRegistered.secondB(10) != 442)
+                    return "RAW_MULTI_REGISTER_ERR";
+                Log.i(TAG, "ARM64 JNI RegisterNatives: three batches across two classes PASS");
                 if (Arm64Registered.retire() != 1234) return "RAW_UNREGISTER_ACTIVE_ERR";
                 boolean retiredRejected = false;
                 try {
@@ -829,7 +838,13 @@ public class PlayerActivity extends AppCompatActivity {
                 } catch (UnsatisfiedLinkError expected) {
                     retiredRejected = true;
                 }
-                if (!retiredRejected || AfwArm64.unload(h) != 0 || Arm64Registered.unloadCount != 1)
+                boolean secondRetired = false;
+                try {
+                    Arm64SecondRegistered.secondA();
+                } catch (UnsatisfiedLinkError expected) {
+                    secondRetired = true;
+                }
+                if (!secondRetired || !retiredRejected || AfwArm64.unload(h) != 0 || Arm64Registered.unloadCount != 1)
                     return "RAW_UNREGISTER_UNLOAD_ERR";
                 h = -1;
                 int again = AfwArm64.loadLibrary("arm64_jni", PlayerActivity.class);
