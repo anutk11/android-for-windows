@@ -167,6 +167,30 @@ def analyze_errors(stdout: str, stderr: str) -> dict:
     }
 
 
+def write_document_fixture(path: str) -> None:
+    """Deterministic single-page PDF with a real content stream and xref."""
+    stream = b"BT /F1 24 Tf 48 300 Td (AFW document probe) Tj ET\n"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 420] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"endstream",
+    ]
+    data = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for i, obj in enumerate(objects, 1):
+        offsets.append(len(data))
+        data.extend(b"%d 0 obj\n" % i + obj + b"\nendobj\n")
+    xref = len(data)
+    data.extend(b"xref\n0 %d\n0000000000 65535 f \n" % len(offsets))
+    for offset in offsets[1:]:
+        data.extend(b"%010d 00000 n \n" % offset)
+    data.extend(b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(offsets), xref))
+    with open(path, "wb") as f:
+        f.write(data)
+
+
 def native_inventory(apk: str) -> dict:
     """Read ABI inventory without changing or repacking the original APK."""
     result = {}
@@ -418,6 +442,38 @@ def main():
                 report_apps.append(entry)
                 if name in ("mupdf_viewer", "antennapod"):
                     print(f"[probe] native evidence {name}: " + json.dumps(entry["native_evidence"]), flush=True)
+                if name == "mupdf_viewer" and inventory.get("arm64-v8a"):
+                    # A headless picker otherwise cancels the viewer's launch.
+                    # Keep the original no-input baseline separate.
+                    shutil.rmtree(os.path.join(work, ".afw_data"), ignore_errors=True)
+                    fixture = os.path.join(work, "afw-probe.pdf")
+                    write_document_fixture(fixture)
+                    env = dict(os.environ, AFW_TEST_PICK_FILE="/__afw_apk__/afw-probe.pdf")
+                    try:
+                        diag = run_probe_cmd("mupdf_document", base_cmd + ["--auto-exit=6000"],
+                                             bmp, os.path.join(shots, "mupdf_document.png"), env=env)
+                        ok, why = evaluate_functional(name, [diag], {})
+                        evidence = native_evidence(diag["stdout"], diag["stderr"])
+                        selected = "[afw] document picker fixture: selected" in diag["stdout"]
+                        load_ok = any("success handle=" in line for line in evidence["arm64_routes"])
+                        native_return = bool(evidence["arm64_calls"])
+                        document_top = "DocumentActivity" in diag["ui"].get("top", "")
+                        checks = [(selected, "document fixture not selected"),
+                                  (load_ok, "no confirmed ARM64 load"),
+                                  (native_return, "no confirmed ARM64 native return"),
+                                  (document_top, "document activity not visible")]
+                        entry["document_diagnostic"] = {
+                            "rc": diag["rc"], "ui_functional_ok": ok,
+                            "functional_ok": ok and all(passed for passed, _ in checks),
+                            "reasons": why + [msg for passed, msg in checks if not passed],
+                            "native_evidence": evidence,
+                        }
+                    except subprocess.TimeoutExpired:
+                        entry["document_diagnostic"] = {"functional_ok": False, "reasons": ["timeout 60s"]}
+                    finally:
+                        os.remove(fixture)
+                    print("[probe] independent MuPDF document diagnostic: " +
+                          json.dumps(entry["document_diagnostic"]), flush=True)
                 if name == "antennapod" and inventory.get("arm64-v8a"):
                     # Independent process, original unmodified APK, separate
                     # results: never replace or inflate the default score.
