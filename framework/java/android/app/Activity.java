@@ -167,14 +167,35 @@ public class Activity extends ContextThemeWrapper
             if ("android.intent.action.OPEN_DOCUMENT".equals(act)
                     || "android.intent.action.GET_CONTENT".equals(act)) {
                 String mime = intent.getType() != null ? intent.getType() : "*/*";
-                String picked = com.afw.AfwHost.pickFile(mime);
-                if (picked != null && !picked.isEmpty()) {
-                    Intent res = new Intent();
-                    res.setData(android.net.Uri.fromFile(new java.io.File(picked)));
-                    onActivityResult(requestCode, RESULT_OK, res);
+                // Host-controlled deterministic document-picker input for
+                // headless compatibility probes. Never supplied by an Intent.
+                String fixture = System.getenv("AFW_TEST_PICK_FILE");
+                String picked;
+                if (fixture != null && !fixture.isEmpty()) {
+                    java.io.File file = new java.io.File(fixture);
+                    picked = file.isAbsolute() && file.isFile() ? file.getPath() : null;
+                    System.out.println("[afw] document picker fixture: " +
+                            (picked != null ? "selected" : "unavailable"));
                 } else {
-                    onActivityResult(requestCode, RESULT_CANCELED, null);
+                    picked = com.afw.AfwHost.pickFile(mime);
                 }
+                final Intent result;
+                if (picked != null && !picked.isEmpty()) {
+                    result = new Intent();
+                    String path = com.afw.AfwLauncher.toUnixAbsPath(picked);
+                    String resultType = path.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf")
+                            ? "application/pdf" : ("*/*".equals(mime) ? null : mime);
+                    result.setDataAndType(android.net.Uri.fromFile(new java.io.File(path)), resultType);
+                } else {
+                    result = null;
+                }
+                // Android delivers the result after startActivityForResult
+                // returns. Avoid reentering onStart before the caller updates
+                // its own selecting-document state.
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                    if (!isFinishing() && !isDestroyed())
+                        onActivityResult(requestCode, result != null ? RESULT_OK : RESULT_CANCELED, result);
+                });
                 return;
             }
         }
