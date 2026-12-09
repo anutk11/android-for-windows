@@ -2525,34 +2525,49 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
             }
             if (!handled) goto unsupported_insn;
         }
-        else if ((insn & 0x9FF80C00u) == 0x0F000400u) { /* SIMD Modified Immediate (MOVI / MVNI) */
+        else if ((insn & 0x9FF80C00u) == 0x0F000400u) { /* SIMD Modified Immediate */
             int Q = (int)((insn >> 30) & 1u), op = (int)((insn >> 29) & 1u);
             int cmode = (int)((insn >> 12) & 0xFu), rd = (int)(insn & 31u);
             uint8_t imm8 = (uint8_t)((((insn >> 16) & 7u) << 5) | ((insn >> 5) & 0x1Fu));
             uint8_t out[16] = {0};
-            int handled = 0;
-            if (cmode == 0xE && op == 0) { /* MOVI .8B/.16B */
-                memset(out, imm8, Q ? 16 : 8);
-                handled = 1;
-            } else if (cmode == 0xE && op == 1) { /* MOVI .2D (bitmask per byte) */
+            int nbytes = Q ? 16 : 8;
+            if (cmode < 12) { /* LSL MOVI/MVNI or ORR/BIC immediate */
+                int esz = cmode < 8 ? 4 : 2;
+                int shift = ((cmode >> 1) & (esz - 1)) * 8;
+                uint32_t v = (uint32_t)imm8 << shift;
+                if (op) v = ~v;
+                for (int l = 0; l < nbytes; l += esz) {
+                    for (int b = 0; b < esz; b++) {
+                        uint8_t byte = (uint8_t)(v >> (8 * b));
+                        if (!(cmode & 1)) out[l + b] = byte;
+                        else if (op) out[l + b] = cpu.v[rd].b[l + b] & byte;
+                        else out[l + b] = cpu.v[rd].b[l + b] | byte;
+                    }
+                }
+            } else if (cmode < 14) { /* MOVI/MVNI .S with MSL */
+                int shift = cmode == 12 ? 8 : 16;
+                uint32_t v = ((uint32_t)imm8 << shift) | ((1u << shift) - 1u);
+                if (op) v = ~v;
+                for (int l = 0; l < nbytes; l += 4) memcpy(out + l, &v, 4);
+            } else if (cmode == 14 && !op) { /* MOVI .8B/.16B */
+                memset(out, imm8, (size_t)nbytes);
+            } else if (cmode == 14) { /* MOVI Dd / .2D (bitmask per byte) */
                 uint64_t pat = 0;
                 for (int b = 0; b < 8; b++) if ((imm8 >> b) & 1u) pat |= 0xFFULL << (b * 8);
                 memcpy(out, &pat, 8);
                 if (Q) memcpy(out + 8, &pat, 8);
-                handled = 1;
-            } else if (cmode == 8 || cmode == 10) { /* MOVI / MVNI .4H/.8H with LSL */
-                uint16_t v = (uint16_t)((uint16_t)imm8 << ((cmode == 10) ? 8 : 0));
-                if (op) v = (uint16_t)~v;
-                for (int l = 0; l < (Q ? 8 : 4); l++) memcpy(out + l * 2, &v, 2);
-                handled = 1;
-            } else if ((cmode & 9) == 0) { /* MOVI (op=0) / MVNI (op=1) .2S/.4S with LSL */
-                uint32_t v = (uint32_t)imm8 << (((cmode >> 1) & 3) * 8);
-                int lanes = Q ? 4 : 2;
-                if (op) v = ~v;
-                for (int l = 0; l < lanes; l++) memcpy(out + l * 4, &v, 4);
-                handled = 1;
-            }
-            if (!handled) goto unsupported_insn;
+            } else if (!op) { /* FMOV .2S/.4S (VFPExpandImm) */
+                uint32_t e = (imm8 >> 4) & 7u;
+                uint32_t exp = (((e >> 2) ^ 1u) << 7) | ((e & 4u ? 0x1Fu : 0u) << 2) | (e & 3u);
+                uint32_t bits = ((uint32_t)(imm8 >> 7) << 31) | (exp << 23) | ((uint32_t)(imm8 & 15u) << 19);
+                for (int l = 0; l < nbytes; l += 4) memcpy(out + l, &bits, 4);
+            } else if (Q) { /* FMOV .2D (VFPExpandImm) */
+                uint64_t e = (imm8 >> 4) & 7u;
+                uint64_t exp = (((e >> 2) ^ 1u) << 10) | ((e & 4u ? 0xFFULL : 0ULL) << 2) | (e & 3u);
+                uint64_t bits = ((uint64_t)(imm8 >> 7) << 63) | (exp << 52) | ((uint64_t)(imm8 & 15u) << 48);
+                memcpy(out, &bits, 8);
+                memcpy(out + 8, &bits, 8);
+            } else goto unsupported_insn; /* reserved Q=0, op=1, cmode=15 */
             memcpy(cpu.v[rd].b, out, 16);
         }
         /* CLREX #imm: clear local reservation, including non-default immediates. */
