@@ -1017,6 +1017,142 @@ static jlong JNICALL jni_arm64_call_primitive(JNIEnv *env, jclass, jint handle,
     return out;
 }
 
+/* Scope reference handles to a single explicit call. This is not a guest
+ * memory sandbox: the native code itself must still be trusted. */
+struct Arm64ReferenceCall {
+    JNIEnv *env;
+    uint64_t known[512];
+    size_t used;
+};
+
+static bool arm64_known_ref(const Arm64ReferenceCall *ctx, uint64_t ref) {
+    if (!ref) return true;
+    for (size_t i = 0; i < ctx->used; ++i)
+        if (ctx->known[i] == ref) return true;
+    return false;
+}
+
+static bool arm64_track_ref(Arm64ReferenceCall *ctx, uint64_t ref) {
+    if (arm64_known_ref(ctx, ref)) return true;
+    if (ctx->used == sizeof ctx->known / sizeof ctx->known[0]) return false;
+    ctx->known[ctx->used++] = ref;
+    return true;
+}
+
+static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args *frame,
+                                        afw_arm64_call_result *result, void *ud) {
+    auto *ctx = static_cast<Arm64ReferenceCall *>(ud);
+    using JniTable = std::remove_const_t<std::remove_pointer_t<decltype(ctx->env->functions)>>;
+    constexpr int32_t version = offsetof(JniTable, GetVersion) / sizeof(void *);
+    constexpr int32_t new_string = offsetof(JniTable, NewStringUTF) / sizeof(void *);
+    constexpr int32_t new_array = offsetof(JniTable, NewIntArray) / sizeof(void *);
+    bool creates = slot == new_string || slot == new_array;
+    /* All other slots supported by the legacy implementation take a
+     * reference in X1. Reject fabricated handles before passing to ART. */
+    if (!creates && slot != version && !arm64_known_ref(ctx, frame->x[1]))
+        return -1;
+    bool supported = false;
+    result->x[0] = arm64_jni_dispatch_impl(slot, frame->x, ctx->env, &supported);
+    if (!supported || ctx->env->ExceptionCheck()) return -1;
+    if (creates && !arm64_track_ref(ctx, result->x[0])) return -1;
+    return 0;
+}
+
+/* Java constructs the descriptor from actual Class objects and validates
+ * argument types. Independently parse it with the existing packer, then
+ * replace reference positions with scoped local JNI handles. */
+static jobject JNICALL jni_arm64_call_reference(JNIEnv *env, jclass, jint handle,
+    jstring jsym, jstring jdesc, jclass receiver, jlongArray jvalues,
+    jobjectArray jrefs, jclass return_class) {
+    if (!g_arm64_sym || !g_arm64_exec_raw || !g_arm64_pack_jni_args) {
+        arm64_throw(env, "java/lang/UnsupportedOperationException", "ARM64 raw bridge unavailable");
+        return nullptr;
+    }
+    if (!jsym || !jdesc || !receiver || !jvalues || !jrefs || !return_class) {
+        arm64_throw(env, "java/lang/IllegalArgumentException", "Missing ARM64 reference argument");
+        return nullptr;
+    }
+    jsize count = env->GetArrayLength(jvalues);
+    if (count < 0 || count > 255 || env->GetArrayLength(jrefs) != count) {
+        arm64_throw(env, "java/lang/IllegalArgumentException", "Invalid ARM64 argument count");
+        return nullptr;
+    }
+    jlong java_values[255] = {};
+    uint64_t values[255] = {}, spill[255] = {};
+    if (count) env->GetLongArrayRegion(jvalues, 0, count, java_values);
+    if (env->ExceptionCheck()) return nullptr;
+    std::memcpy(values, java_values, static_cast<size_t>(count) * sizeof(jlong));
+    const char *desc = env->GetStringUTFChars(jdesc, nullptr);
+    if (!desc) return nullptr;
+    afw_arm64_call_args args{};
+    afw_arm64_call_result result{};
+    char kind = 0;
+    uint64_t cls = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(receiver));
+    int rc = g_arm64_pack_jni_args(desc, cls, values,
+                static_cast<size_t>(count), spill, 255, &args, &kind);
+    if (rc || kind != 'L') {
+        env->ReleaseStringUTFChars(jdesc, desc);
+        arm64_throw(env, "java/lang/IllegalArgumentException", "Invalid reference JNI signature");
+        return nullptr;
+    }
+    if (env->PushLocalFrame(512) < 0) {
+        env->ReleaseStringUTFChars(jdesc, desc);
+        return nullptr;
+    }
+    Arm64ReferenceCall ctx{};
+    ctx.env = env;
+    arm64_track_ref(&ctx, cls);
+    const char *cursor = desc + 1;
+    for (jsize i = 0; i < count; ++i) {
+        /* Syntax/count already validated by packer; consume one field type. */
+        bool is_ref = *cursor == '[' || *cursor == 'L';
+        while (*cursor == '[') ++cursor;
+        if (*cursor == 'L') cursor = std::strchr(cursor, ';') + 1;
+        else ++cursor;
+        if (is_ref) {
+            jobject ref = env->GetObjectArrayElement(jrefs, i);
+            if (env->ExceptionCheck()) { rc = -1; break; }
+            values[i] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ref));
+            if (!arm64_track_ref(&ctx, values[i])) { rc = -1; break; }
+        }
+    }
+    if (!rc) rc = g_arm64_pack_jni_args(desc, cls, values,
+                      static_cast<size_t>(count), spill, 255, &args, &kind);
+    env->ReleaseStringUTFChars(jdesc, desc);
+    uint64_t addr = 0;
+    if (!rc) {
+        const char *sym = env->GetStringUTFChars(jsym, nullptr);
+        if (sym) {
+            addr = g_arm64_sym(handle, sym);
+            env->ReleaseStringUTFChars(jsym, sym);
+        }
+        if (!addr) {
+            arm64_throw(env, "java/lang/UnsatisfiedLinkError", "ARM64 symbol not found");
+            rc = -1;
+        }
+    }
+    if (!rc) rc = g_arm64_exec_raw(addr, &args, arm64_reference_dispatch, &ctx, &result);
+    jobject ret = nullptr;
+    if (!rc && !env->ExceptionCheck()) {
+        if (!arm64_known_ref(&ctx, result.x[0])) {
+            rc = -1; // never hand an untracked guest value to ART
+        } else {
+            ret = reinterpret_cast<jobject>(static_cast<uintptr_t>(result.x[0]));
+            if (ret && !env->IsInstanceOf(ret, return_class)) {
+                ret = nullptr;
+                arm64_throw(env, "java/lang/ClassCastException", "ARM64 result has wrong reference type");
+                rc = -1;
+            }
+        }
+    }
+    if (rc || env->ExceptionCheck()) {
+        env->PopLocalFrame(nullptr);
+        arm64_throw(env, "java/lang/IllegalStateException", "ARM64 reference execution failed");
+        return nullptr;
+    }
+    return env->PopLocalFrame(ret);
+}
+
 static jint JNICALL jni_arm64_load(JNIEnv *env, jclass, jstring jpath) {
     if (!g_arm64_load || !jpath) return -1;
     const char *p = env->GetStringUTFChars(jpath, nullptr);
@@ -1616,6 +1752,7 @@ int main(int argc, char **argv) {
             { const_cast<char *>("callInt2"),    const_cast<char *>("(ILjava/lang/String;II)I"),                 reinterpret_cast<void *>(jni_arm64_call_int2) },
             { const_cast<char *>("callString0"), const_cast<char *>("(ILjava/lang/String;)Ljava/lang/String;"),  reinterpret_cast<void *>(jni_arm64_call_string0) },
             { const_cast<char *>("callPrimitive"), const_cast<char *>("(ILjava/lang/String;Ljava/lang/String;Ljava/lang/Class;[J)J"), reinterpret_cast<void *>(jni_arm64_call_primitive) },
+            { const_cast<char *>("callReferenceRaw"), const_cast<char *>("(ILjava/lang/String;Ljava/lang/String;Ljava/lang/Class;[J[Ljava/lang/Object;Ljava/lang/Class;)Ljava/lang/Object;"), reinterpret_cast<void *>(jni_arm64_call_reference) },
         };
         if (env->RegisterNatives(arm64_cls, arm64_methods,
                                  static_cast<jint>(sizeof(arm64_methods) / sizeof(arm64_methods[0]))) != 0) {

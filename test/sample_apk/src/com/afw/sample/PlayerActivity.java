@@ -317,6 +317,28 @@ public class PlayerActivity extends AppCompatActivity {
                 }
                 if (!invalidRejected) return "RAW_SIGNATURE_ERR";
                 Log.i(TAG, "ARM64 primitive ABI: mixed stack/FP and raw float PASS");
+                int[] array = {10, 20};
+                String original = new String("input");
+                String returned = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Reference",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {int[].class, String.class, int.class},
+                        new Object[] {array, original, 42});
+                String created = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64NewReference",
+                        PlayerActivity.class, String.class, new Class<?>[0], new Object[0]);
+                if (returned != original || array[0] != 10 || array[1] != 42 ||
+                        !"ARM64-REFERENCE-OK".equals(created)) return "RAW_REFERENCE_ERR";
+                boolean badReferenceRejected = false;
+                try {
+                    AfwArm64.callReference(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64BadReference",
+                            PlayerActivity.class, Object.class, new Class<?>[0], new Object[0]);
+                } catch (IllegalStateException expected) {
+                    badReferenceRejected = true;
+                }
+                if (!badReferenceRejected) return "RAW_BAD_REFERENCE_ERR";
+                Log.i(TAG, "ARM64 reference ABI: identity, array mutation, new string, invalid handle PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 AfwArm64.unload(h);

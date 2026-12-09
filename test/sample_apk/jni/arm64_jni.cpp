@@ -35,3 +35,23 @@ extern "C" JNIEXPORT jfloat JNICALL
 Java_com_afw_sample_PlayerActivity_nativeArm64Float(JNIEnv *, jclass, jfloat f) {
     return f;
 }
+
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Reference(JNIEnv *env, jclass,
+        jintArray array, jstring input, jint value) {
+    if (env->GetArrayLength(array) != 2) return nullptr;
+    env->SetIntArrayRegion(array, 1, 1, &value);
+    return input;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64NewReference(JNIEnv *env, jclass) {
+    return env->NewStringUTF("ARM64-REFERENCE-OK");
+}
+
+/* Intentional invalid guest return, to test rejection before ART dereference. */
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64BadReference(JNIEnv *, jclass) {
+    return reinterpret_cast<jobject>(static_cast<uintptr_t>(0x1234));
+}
