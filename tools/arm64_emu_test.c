@@ -1129,6 +1129,31 @@ static void test_needed_graph(void) {
         if (h <= 0 || afw_arm64_unload(h) != 0) { ok = 0; break; }
     }
     check("40 graph load/unload cycles without slot exhaustion", ok);
+    /* First dependency succeeds, second is missing. Repeat beyond the
+     * slot count, then verify that a valid graph can still load. */
+    graph_fixture(b, 1, dep);
+    memcpy(b + 0x300, b + 0xb0, 160);
+    elf_put(b + 128, 0x300, 8);
+    elf_put(b + 136, 0x300, 8);
+    elf_put(b + 152, 176, 8);
+    elf_put(b + 160, 176, 8);
+    elf_put(b + 0x390, 1, 8);
+    elf_put(b + 0x398, 64, 8);
+    memset(b + 0x3a0, 0, 16);
+    memcpy(b + 0x240, "afw-arm64-graph-missing.tmp", sizeof "afw-arm64-graph-missing.tmp");
+    remove("afw-arm64-graph-missing.tmp");
+    if (!write_graph_fixture(root, b)) { check("write failing graph", 0); goto done; }
+    ok = 1;
+    for (int i = 0; i < 40; ++i) {
+        h = afw_arm64_load_with_needed(root);
+        if (h > 0) { afw_arm64_unload(h); ok = 0; break; }
+    }
+    check("late missing dependency always rejects graph", ok);
+    graph_fixture(b, 1, dep);
+    if (!write_graph_fixture(root, b)) { check("restore graph", 0); goto done; }
+    h = afw_arm64_load_with_needed(root);
+    check("failed graphs roll back earlier loaded dependency slots", h > 0);
+    if (h > 0) check("recovered graph unloads", afw_arm64_unload(h) == 0);
     graph_fixture(b, 1, "../invalid.so");
     if (!write_graph_fixture(root, b)) { check("write invalid graph", 0); goto done; }
     check("DT_NEEDED rejects path traversal", afw_arm64_load_with_needed(root) < 0);
