@@ -622,3 +622,22 @@ Java_com_afw_sample_PlayerActivity_nativeArm64LoadedVM(JNIEnv *env, jclass) {
         current != env) return JNI_FALSE;
     return JNI_TRUE;
 }
+
+/* These methods are never passed to RegisterNatives by JNI_OnLoad.
+ * Test nested-class escaping, literal underscore and overload descriptors. */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64Exports_add_1one(JNIEnv *, jclass, jint n) {
+    return n + 1;
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64Exports_overloaded__I(JNIEnv *, jclass, jint n) {
+    return n + 100;
+}
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64Exports_overloaded__J(JNIEnv *, jclass, jlong n) {
+    return n + 200;
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64Exports_arrayLength___3I(JNIEnv *env, jobject, jintArray array) {
+    return env->GetArrayLength(array);
+}
