@@ -24,6 +24,9 @@ SYSV int32_t afw_arm64_load_with_needed(const char *path);
 
 /* Unload a loaded ARM64 library handle and flush JIT code cache. */
 SYSV int32_t afw_arm64_unload(int32_t handle);
+/* Synchronous cleanup callback: runs only after unload preflight; nonzero retains graph. */
+typedef int32_t (SYSV *afw_arm64_unload_cb)(int32_t handle, void *user_data);
+SYSV int32_t afw_arm64_unload_with_hook(int32_t handle, afw_arm64_unload_cb callback, void *ud);
 /* Host native-binding lifetime pins; addresses must be file-backed PF_X. */
 SYSV int32_t afw_arm64_pin_native(int32_t handle, uint64_t addr);
 SYSV int32_t afw_arm64_unpin_native(int32_t handle);
