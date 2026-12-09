@@ -692,6 +692,7 @@ static const shim_entry g_shims[] = {
     S("__afw_arm64_load", afw_arm64_load),
     S("__afw_arm64_load_with_needed", afw_arm64_load_with_needed),
     S("__afw_arm64_unload", afw_arm64_unload),
+    S("__afw_arm64_unload_with_hook", afw_arm64_unload_with_hook),
     S("__afw_arm64_pin_native", afw_arm64_pin_native),
     S("__afw_arm64_unpin_native", afw_arm64_unpin_native),
     S("__afw_arm64_sym", afw_arm64_sym),
