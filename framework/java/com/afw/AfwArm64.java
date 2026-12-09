@@ -22,8 +22,9 @@ public final class AfwArm64 {
     public static native long callPrimitive(int handle, String symbol, String descriptor,
                                             Class<?> declaringClass, long[] argumentBits);
 
-    private static native Object callReferenceRaw(int handle, String symbol, String descriptor,
-            Class<?> declaringClass, long[] argumentBits, Object[] references, Class<?> resultType);
+    private static native Object callTypedRaw(int handle, String symbol, String descriptor,
+            Class<?> declaringClass, long[] argumentBits, Object[] references, Class<?> resultType,
+            long[] resultBits);
 
     private static String descriptor(Class<?> type) {
         if (!type.isPrimitive()) {
@@ -51,10 +52,25 @@ public final class AfwArm64 {
      */
     public static <T> T callReference(int handle, String symbol, Class<?> declaringClass,
             Class<T> resultType, Class<?>[] parameterTypes, Object[] arguments) {
-        if (resultType == null || resultType.isPrimitive() || parameterTypes == null ||
-                arguments == null || parameterTypes.length != arguments.length ||
+        if (resultType == null || resultType.isPrimitive())
+            throw new IllegalArgumentException("Reference result type required");
+        return resultType.cast(callTyped(handle, symbol, declaringClass, resultType,
+                parameterTypes, arguments));
+    }
+
+    /**
+     * Explicit static JNI call with mixed primitive/reference arguments and
+     * any Java result type. Primitive results are boxed; void returns null.
+     * Parameter types and boxed values must match exactly. As with the other
+     * bridge entry points, the supplied symbol must have the declared signature.
+     * This is for trusted native libraries, not a sandbox.
+     */
+    public static Object callTyped(int handle, String symbol, Class<?> declaringClass,
+            Class<?> resultType, Class<?>[] parameterTypes, Object[] arguments) {
+        if (resultType == null || parameterTypes == null || declaringClass == null ||
+                symbol == null || arguments == null || parameterTypes.length != arguments.length ||
                 arguments.length > 255)
-            throw new IllegalArgumentException("Invalid ARM64 reference call types");
+            throw new IllegalArgumentException("Invalid ARM64 typed call types");
         StringBuilder sig = new StringBuilder("(");
         long[] bits = new long[arguments.length];
         Object[] refs = new Object[arguments.length];
@@ -79,8 +95,21 @@ public final class AfwArm64 {
             else throw new IllegalArgumentException("Wrong boxed primitive argument type");
         }
         sig.append(')').append(descriptor(resultType));
-        return resultType.cast(callReferenceRaw(handle, symbol, sig.toString(), declaringClass,
-                bits, refs, resultType));
+        long[] resultBits = new long[1];
+        Object reference = callTypedRaw(handle, symbol, sig.toString(), declaringClass,
+                bits, refs, resultType, resultBits);
+        if (!resultType.isPrimitive()) return resultType.cast(reference);
+        long raw = resultBits[0];
+        if (resultType == void.class) return null;
+        if (resultType == boolean.class) return raw != 0;
+        if (resultType == byte.class) return (byte) raw;
+        if (resultType == char.class) return (char) raw;
+        if (resultType == short.class) return (short) raw;
+        if (resultType == int.class) return (int) raw;
+        if (resultType == long.class) return raw;
+        if (resultType == float.class) return Float.intBitsToFloat((int) raw);
+        if (resultType == double.class) return Double.longBitsToDouble(raw);
+        throw new IllegalArgumentException("Unknown result type");
     }
 
     /** Load an extracted APK ARM64 library by short name (e.g. "arm64_jni" -> libarm64_jni.so). */

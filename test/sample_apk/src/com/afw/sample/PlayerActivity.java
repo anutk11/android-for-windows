@@ -345,6 +345,39 @@ public class PlayerActivity extends AppCompatActivity {
                 }
                 if (!badReferenceRejected) return "RAW_BAD_REFERENCE_ERR";
                 Log.i(TAG, "ARM64 reference ABI: identity, array mutation, new string, invalid handle PASS");
+                Object length = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64ArrayLength",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {int[].class, int.class}, new Object[] {array, -5});
+                Object fractional = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64StringDouble",
+                        PlayerActivity.class, double.class,
+                        new Class<?>[] {String.class, double.class}, new Object[] {original, 0.25});
+                Object nothing = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64SetInt",
+                        PlayerActivity.class, void.class,
+                        new Class<?>[] {int[].class, int.class}, new Object[] {array, -17});
+                String absent = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Nullable",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {String.class}, new Object[] {null});
+                if (!Integer.valueOf(-3).equals(length) || !Double.valueOf(5.25).equals(fractional) ||
+                        nothing != null || array[0] != -17 || array[1] != 42 || absent != null) {
+                    Log.e(TAG, "ARM64 typed ABI mismatch: length=" + length + " double=" + fractional
+                            + " void=" + nothing + " array0=" + array[0] + " array1=" + array[1]
+                            + " null=" + (absent == null));
+                    return "RAW_TYPED_ERR";
+                }
+                boolean wrongTypeRejected = false;
+                try {
+                    AfwArm64.callTyped(h, "Java_com_afw_sample_PlayerActivity_nativeArm64ArrayLength",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {int[].class, int.class}, new Object[] {"wrong", 1});
+                } catch (IllegalArgumentException expected) {
+                    wrongTypeRejected = true;
+                }
+                if (!wrongTypeRejected) return "RAW_TYPED_ARG_ERR";
+                Log.i(TAG, "ARM64 typed ABI: mixed reference/scalar returns, void and null PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 AfwArm64.unload(h);

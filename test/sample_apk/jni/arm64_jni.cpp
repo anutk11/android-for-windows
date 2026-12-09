@@ -55,3 +55,27 @@ extern "C" JNIEXPORT jobject JNICALL
 Java_com_afw_sample_PlayerActivity_nativeArm64BadReference(JNIEnv *, jclass) {
     return reinterpret_cast<jobject>(static_cast<uintptr_t>(0x1234));
 }
+
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64ArrayLength(JNIEnv *env, jclass,
+        jintArray array, jint bias) {
+    return env->GetArrayLength(array) + bias;
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64StringDouble(JNIEnv *env, jclass,
+        jstring input, jdouble value) {
+    return value + static_cast<jdouble>(env->GetStringUTFLength(input));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64SetInt(JNIEnv *env, jclass,
+        jintArray array, jint value) {
+    env->SetIntArrayRegion(array, 0, 1, &value);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Nullable(JNIEnv *, jclass, jstring input) {
+    return input;
+}
