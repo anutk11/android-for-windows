@@ -619,6 +619,30 @@ public class PlayerActivity extends AppCompatActivity {
                 if (!Integer.valueOf(144).equals(arrayChecks))
                     return "RAW_ARRAY_TYPES_ERR";
                 Log.i(TAG, "ARM64 JNI bootstrap array types: 144 checks PASS");
+                Object globalSaved = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64GlobalSave",
+                        PlayerActivity.class, boolean.class,
+                        new Class<?>[] {Object.class}, new Object[] {original});
+                if (!Boolean.TRUE.equals(globalSaved)) return "RAW_GLOBAL_SAVE_ERR";
+                Object globalValue = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64GlobalGet",
+                        PlayerActivity.class, Object.class,
+                        new Class<?>[] {Object.class}, new Object[] {original});
+                if (globalValue != original) return "RAW_GLOBAL_GET_ERR";
+                AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64GlobalDelete",
+                        PlayerActivity.class, void.class, new Class<?>[0], new Object[0]);
+                boolean staleGlobalRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64GlobalStale",
+                            PlayerActivity.class, boolean.class,
+                            new Class<?>[] {Object.class}, new Object[] {original});
+                } catch (IllegalStateException expected) {
+                    staleGlobalRejected = true;
+                }
+                if (!staleGlobalRejected) return "RAW_GLOBAL_STALE_ERR";
+                Log.i(TAG, "ARM64 JNI GlobalRef: cross-call identity, argument, return and deletion PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 AfwArm64.unload(h);
