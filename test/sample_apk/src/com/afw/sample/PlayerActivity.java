@@ -811,6 +811,25 @@ public class PlayerActivity extends AppCompatActivity {
                 h = -1;
                 Log.i(TAG, "ARM64 JNI UnregisterNatives: ownership, active retirement, unload and rebind PASS");
                 Log.i(TAG, "ARM64 JNI OnUnload: busy refusal, persistent state cleanup and exactly once per load PASS");
+                // Use ordinary Android APIs and direct native declarations.
+                // No explicit AfwArm64 load or call is involved in this slice.
+                System.loadLibrary("arm64_jni");
+                if (Arm64Registered.zero() != 314 || registered.plus(2) != 42 ||
+                        Arm64Registered.unloadCount != 2)
+                    return "RAW_AUTOMATIC_NATIVE_ERR";
+                Arm64Registered.flag = 0;
+                Arm64Registered.setFlag();
+                System.loadLibrary("arm64_jni");
+                if (Arm64Registered.flag != 99 || Arm64Registered.zero() != 314)
+                    return "RAW_AUTOMATIC_DUPLICATE_ERR";
+                boolean missingRejected = false;
+                try {
+                    System.loadLibrary("afw_missing_library_probe");
+                } catch (UnsatisfiedLinkError expected) {
+                    missingRejected = true;
+                }
+                if (!missingRejected) return "RAW_AUTOMATIC_MISSING_ERR";
+                Log.i(TAG, "ARM64 System.loadLibrary: direct registered calls, duplicate load and missing rejection PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 if (h > 0) AfwArm64.unload(h);
