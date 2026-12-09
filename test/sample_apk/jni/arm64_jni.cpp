@@ -118,3 +118,54 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_afw_sample_PlayerActivity_nativeArm64WrongArray(JNIEnv *env, jclass, jobject input) {
     return env->GetArrayLength(reinterpret_cast<jarray>(input));
 }
+
+
+/* Explicit A calls (jvalue array), not the variadic/V ABI. */
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64MethodA(JNIEnv *env, jclass, jstring input) {
+    jclass cls = env->GetObjectClass(input);
+    jmethodID length = env->GetMethodID(cls, "length", "()I");
+    if (!length || env->CallIntMethodA(input, length, nullptr) != 5) return nullptr;
+    jmethodID slice = env->GetMethodID(cls, "substring", "(II)Ljava/lang/String;");
+    if (!slice) return nullptr;
+    jvalue args[2] = {};
+    args[0].i = 1;
+    args[1].i = 4;
+    return static_cast<jstring>(env->CallObjectMethodA(input, slice, args));
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64MethodDouble(JNIEnv *env, jclass, jobject input) {
+    jclass cls = env->GetObjectClass(input);
+    jmethodID method = env->GetMethodID(cls, "doubleValue", "()D");
+    if (!method) return 0.0;
+    return env->CallDoubleMethodA(input, method, nullptr);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64MethodVoid(JNIEnv *env, jclass, jobject input) {
+    jclass cls = env->GetObjectClass(input);
+    jmethodID method = env->GetMethodID(cls, "setLength", "(I)V");
+    if (!method) return;
+    jvalue arg = {};
+    arg.i = 2;
+    env->CallVoidMethodA(input, method, &arg);
+}
+
+/* Intentionally request the wrong return ABI for a valid method ID. */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64MethodWrong(JNIEnv *env, jclass, jstring input) {
+    jclass cls = env->GetObjectClass(input);
+    jmethodID method = env->GetMethodID(cls, "length", "()I");
+    return static_cast<jint>(env->CallLongMethodA(input, method, nullptr));
+}
+
+/* A Java exception must leave the translated call as an exception, not 0. */
+extern "C" JNIEXPORT jchar JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64MethodThrows(JNIEnv *env, jclass, jstring input) {
+    jclass cls = env->GetObjectClass(input);
+    jmethodID method = env->GetMethodID(cls, "charAt", "(I)C");
+    jvalue arg = {};
+    arg.i = 999;
+    return env->CallCharMethodA(input, method, &arg);
+}

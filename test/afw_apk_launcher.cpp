@@ -1023,10 +1023,19 @@ static jlong JNICALL jni_arm64_call_primitive(JNIEnv *env, jclass, jint handle,
 
 /* Scope reference handles to a single explicit call. This is not a guest
  * memory sandbox: the native code itself must still be trusted. */
+struct Arm64MethodEntry {
+    jmethodID id;
+    jclass owner;
+    size_t argument_count;
+    char return_kind;
+};
+
 struct Arm64ReferenceCall {
     JNIEnv *env;
     uint64_t known[512];
     size_t used;
+    Arm64MethodEntry methods[128];
+    size_t method_count;
 };
 
 static bool arm64_known_ref(const Arm64ReferenceCall *ctx, uint64_t ref) {
@@ -1067,6 +1076,28 @@ static bool arm64_ref_is_array(Arm64ReferenceCall *ctx, uint64_t bits) {
     return false;
 }
 
+/* Limit the first method-dispatch slice to ordinary instance methods with
+ * primitive parameters. Reuse the engine descriptor validator, and retain
+ * the declaring/lookup class and return kind with each method ID.
+ * AArch64 and x86_64 Android jvalue are both 8-byte little-endian unions.
+ * Raw guest string and argument pointers still require trusted native code. */
+static bool arm64_method_signature(const char *sig, size_t *count, char *kind) {
+    if (!sig || *sig++ != '(') return false;
+    const char *p = sig;
+    size_t n = 0;
+    while (*p && *p != ')') {
+        if (!std::strchr("ZBCSIJFD", *p) || ++n > 255) return false;
+        ++p;
+    }
+    if (*p != ')') return false;
+    uint64_t values[255] = {}, spill[255] = {};
+    afw_arm64_call_args packed{};
+    if (g_arm64_pack_jni_args(sig - 1, 0, values, n, spill, 255, &packed, kind))
+        return false;
+    *count = n;
+    return true;
+}
+
 static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args *frame,
                                         afw_arm64_call_result *result, void *ud) {
     auto *ctx = static_cast<Arm64ReferenceCall *>(ud);
@@ -1084,6 +1115,89 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     };
     if (env->ExceptionCheck()) return -1;
     switch (slot) {
+    case AFW_JNI_SLOT(GetMethodID): {
+        if (!arm64_ref_is(ctx, x[1], "java/lang/Class") || !x[2] || !x[3] ||
+            ctx->method_count >= sizeof ctx->methods / sizeof ctx->methods[0])
+            return -1;
+        const char *name = reinterpret_cast<const char *>(static_cast<uintptr_t>(x[2]));
+        const char *sig = reinterpret_cast<const char *>(static_cast<uintptr_t>(x[3]));
+        size_t count = 0;
+        char kind = 0;
+        if (!*name || *name == '<' || !arm64_method_signature(sig, &count, &kind))
+            return -1;
+        jclass owner = static_cast<jclass>(object(x[1]));
+        jmethodID id = env->GetMethodID(owner, name, sig);
+        if (!id || env->ExceptionCheck()) return -1;
+        ctx->methods[ctx->method_count++] = {id, owner, count, kind};
+        result->x[0] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(id));
+        return 0;
+    }
+    case AFW_JNI_SLOT(CallObjectMethodA):
+    case AFW_JNI_SLOT(CallBooleanMethodA):
+    case AFW_JNI_SLOT(CallByteMethodA):
+    case AFW_JNI_SLOT(CallCharMethodA):
+    case AFW_JNI_SLOT(CallShortMethodA):
+    case AFW_JNI_SLOT(CallIntMethodA):
+    case AFW_JNI_SLOT(CallLongMethodA):
+    case AFW_JNI_SLOT(CallFloatMethodA):
+    case AFW_JNI_SLOT(CallDoubleMethodA):
+    case AFW_JNI_SLOT(CallVoidMethodA): {
+        if (!x[1] || !arm64_known_ref(ctx, x[1]) || !x[2]) return -1;
+        jmethodID id = reinterpret_cast<jmethodID>(static_cast<uintptr_t>(x[2]));
+        jobject receiver = object(x[1]);
+        char kind = 0;
+        switch (slot) {
+        case AFW_JNI_SLOT(CallObjectMethodA): kind = 'L'; break;
+        case AFW_JNI_SLOT(CallBooleanMethodA): kind = 'Z'; break;
+        case AFW_JNI_SLOT(CallByteMethodA): kind = 'B'; break;
+        case AFW_JNI_SLOT(CallCharMethodA): kind = 'C'; break;
+        case AFW_JNI_SLOT(CallShortMethodA): kind = 'S'; break;
+        case AFW_JNI_SLOT(CallIntMethodA): kind = 'I'; break;
+        case AFW_JNI_SLOT(CallLongMethodA): kind = 'J'; break;
+        case AFW_JNI_SLOT(CallFloatMethodA): kind = 'F'; break;
+        case AFW_JNI_SLOT(CallDoubleMethodA): kind = 'D'; break;
+        case AFW_JNI_SLOT(CallVoidMethodA): kind = 'V'; break;
+        default: return -1;
+        }
+        const Arm64MethodEntry *method = nullptr;
+        for (size_t i = 0; i < ctx->method_count; ++i) {
+            const auto &m = ctx->methods[i];
+            if (m.id == id && m.return_kind == kind &&
+                env->IsInstanceOf(receiver, m.owner)) {
+                method = &m;
+                break;
+            }
+        }
+        if (!method || env->ExceptionCheck() || (method->argument_count && !x[3]))
+            return -1;
+        static_assert(sizeof(jvalue) == 8, "JNI A argument layout");
+        jvalue argv[255] = {};
+        if (method->argument_count)
+            std::memcpy(argv, reinterpret_cast<const void *>(static_cast<uintptr_t>(x[3])),
+                        method->argument_count * sizeof(jvalue));
+        switch (kind) {
+        case 'L': return track(env->CallObjectMethodA(receiver, id, argv));
+        case 'Z': result->x[0] = env->CallBooleanMethodA(receiver, id, argv); break;
+        case 'B': result->x[0] = static_cast<uint8_t>(env->CallByteMethodA(receiver, id, argv)); break;
+        case 'C': result->x[0] = env->CallCharMethodA(receiver, id, argv); break;
+        case 'S': result->x[0] = static_cast<uint16_t>(env->CallShortMethodA(receiver, id, argv)); break;
+        case 'I': result->x[0] = static_cast<uint32_t>(env->CallIntMethodA(receiver, id, argv)); break;
+        case 'J': result->x[0] = static_cast<uint64_t>(env->CallLongMethodA(receiver, id, argv)); break;
+        case 'F': {
+            jfloat v = env->CallFloatMethodA(receiver, id, argv);
+            std::memcpy(&result->v[0][0], &v, sizeof v);
+            break;
+        }
+        case 'D': {
+            jdouble v = env->CallDoubleMethodA(receiver, id, argv);
+            std::memcpy(&result->v[0][0], &v, sizeof v);
+            break;
+        }
+        case 'V': env->CallVoidMethodA(receiver, id, argv); break;
+        default: return -1;
+        }
+        return env->ExceptionCheck() ? -1 : 0;
+    }
     case AFW_JNI_SLOT(GetObjectClass):
         if (!x[1] || !arm64_known_ref(ctx, x[1])) return -1;
         return track(env->GetObjectClass(object(x[1])));

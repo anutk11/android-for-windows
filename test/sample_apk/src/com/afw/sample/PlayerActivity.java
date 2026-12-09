@@ -410,6 +410,40 @@ public class PlayerActivity extends AppCompatActivity {
                 }
                 if (!wrongArrayRejected) return "RAW_SLOT_TYPE_ERR";
                 Log.i(TAG, "ARM64 JNI slots: class, identity, object arrays, bytes, UTF16, wrong type PASS");
+                String slice = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64MethodA",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {String.class}, new Object[] {original});
+                Object fpMethod = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64MethodDouble",
+                        PlayerActivity.class, double.class,
+                        new Class<?>[] {Object.class}, new Object[] {Double.valueOf(-2.75)});
+                StringBuilder builder = new StringBuilder("abcdef");
+                Object voidMethod = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64MethodVoid",
+                        PlayerActivity.class, void.class,
+                        new Class<?>[] {Object.class}, new Object[] {builder});
+                if (!"npu".equals(slice) || !Double.valueOf(-2.75).equals(fpMethod) ||
+                        voidMethod != null || !"ab".contentEquals(builder))
+                    return "RAW_METHOD_ERR";
+                boolean badMethodRejected = false;
+                try {
+                    AfwArm64.callTyped(h, "Java_com_afw_sample_PlayerActivity_nativeArm64MethodWrong",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {String.class}, new Object[] {original});
+                } catch (IllegalStateException expected) {
+                    badMethodRejected = true;
+                }
+                boolean methodExceptionPropagated = false;
+                try {
+                    AfwArm64.callTyped(h, "Java_com_afw_sample_PlayerActivity_nativeArm64MethodThrows",
+                            PlayerActivity.class, char.class,
+                            new Class<?>[] {String.class}, new Object[] {original});
+                } catch (IndexOutOfBoundsException expected) {
+                    methodExceptionPropagated = true;
+                }
+                if (!badMethodRejected || !methodExceptionPropagated) return "RAW_METHOD_ERROR_ERR";
+                Log.i(TAG, "ARM64 JNI MethodA: object, int, double, void, bad ABI and Java exception PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 AfwArm64.unload(h);
