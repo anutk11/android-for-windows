@@ -4,6 +4,7 @@
  * executed in-process on x86_64 Windows by src/arm64_emu.c (zero VM).
  */
 #include <jni.h>
+#include <android/bitmap.h>
 #include <stdint.h>
 
 extern "C" JNIEXPORT jint JNICALL
@@ -151,6 +152,49 @@ Java_com_afw_sample_PlayerActivity_nativeArm64WrongByteLease(JNIEnv *env, jclass
     // Deliberate invalid release: pointer belongs to input, not other.
     env->ReleaseByteArrayElements(other, p, 0);
     return 0;
+}
+
+/* Use the real NDK libjnigraphics ABI and DT_NEEDED, not mock selectors. */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64BitmapPixels(JNIEnv *env, jclass,
+        jobject bitmap) {
+    AndroidBitmapInfo info{};
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != 0 ||
+        info.width != 2 || info.height != 1 || info.stride != 8 ||
+        info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
+        (info.flags & ANDROID_BITMAP_FLAGS_ALPHA_MASK) != ANDROID_BITMAP_FLAGS_ALPHA_PREMUL)
+        return -1;
+    void *raw = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &raw) != 0 || !raw) return -2;
+    auto *p = static_cast<uint8_t *>(raw);
+    if (p[0] != 32 || p[1] != 16 || p[2] != 8 || p[3] != 128) return -3;
+    void *duplicate = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &duplicate) == 0) return -4;
+    p[0] = 17; p[1] = 34; p[2] = 51; p[3] = 255;
+    p[4] = 128; p[5] = 0; p[6] = 0; p[7] = 128;
+    if (AndroidBitmap_unlockPixels(env, bitmap) != 0) return -5;
+    if (AndroidBitmap_unlockPixels(env, bitmap) == 0) return -6;
+    return 42;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64BitmapAbandon(JNIEnv *env, jclass,
+        jobject bitmap) {
+    void *raw = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &raw) != 0 || !raw) return -1;
+    static_cast<uint8_t *>(raw)[0] = 99;
+    // AFW scoped invocation cleanup must discard the copy and release the pin.
+    return 42;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64BitmapReject(JNIEnv *env, jclass,
+        jobject bitmap, jint mode) {
+    AndroidBitmapInfo info{};
+    if (mode == 0 && AndroidBitmap_getInfo(env, bitmap, &info) == 0) return -1;
+    void *raw = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &raw) == 0) return -2;
+    return 42;
 }
 
 extern "C" JNIEXPORT jstring JNICALL

@@ -851,6 +851,39 @@ public class PlayerActivity extends AppCompatActivity {
                 if (!wrongLeaseRejected || wrongLeaseInput[0] != 3 || otherLeaseInput[0] != 4)
                     return "RAW_BYTE_LEASE_WRONG_OWNER_ERR";
                 Log.i(TAG, "ARM64 JNI byte lease lifecycle PASS");
+                Bitmap nativeBitmap = Bitmap.createBitmap(2, 1, Bitmap.Config.ARGB_8888);
+                nativeBitmap.setPixel(0, 0, 0x80402010);
+                int nativeBitmapGen = nativeBitmap.getGenerationId();
+                String bitmapSymbol = "Java_com_afw_sample_PlayerActivity_nativeArm64Bitmap";
+                Object abandoned = AfwArm64.callTyped(h, bitmapSymbol + "Abandon",
+                        PlayerActivity.class, int.class, new Class<?>[] {Bitmap.class},
+                        new Object[] {nativeBitmap});
+                if (!Integer.valueOf(42).equals(abandoned) ||
+                        nativeBitmap.getPixel(0, 0) != 0x80402010 ||
+                        nativeBitmap.getGenerationId() != nativeBitmapGen)
+                    return "RAW_BITMAP_ABANDON_ERR:" + abandoned;
+                Object pixelResult = AfwArm64.callTyped(h, bitmapSymbol + "Pixels",
+                        PlayerActivity.class, int.class, new Class<?>[] {Bitmap.class},
+                        new Object[] {nativeBitmap});
+                if (!Integer.valueOf(42).equals(pixelResult) ||
+                        nativeBitmap.getPixel(0, 0) != 0xff112233 ||
+                        nativeBitmap.getPixel(1, 0) != 0x80ff0000 ||
+                        nativeBitmap.getGenerationId() == nativeBitmapGen)
+                    return "RAW_BITMAP_PIXELS_ERR:" + pixelResult;
+                Bitmap immutableBitmap = nativeBitmap.copy(Bitmap.Config.ARGB_8888, false);
+                Bitmap unsupportedBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.RGB_565);
+                Bitmap recycledBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+                recycledBitmap.recycle();
+                Bitmap[] rejectedBitmaps = {immutableBitmap, unsupportedBitmap, recycledBitmap};
+                for (int bi = 0; bi < rejectedBitmaps.length; bi++) {
+                    Object rejected = AfwArm64.callTyped(h, bitmapSymbol + "Reject",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {Bitmap.class, int.class},
+                            new Object[] {rejectedBitmaps[bi], bi == 0 ? 1 : 0});
+                    if (!Integer.valueOf(42).equals(rejected))
+                        return "RAW_BITMAP_REJECT_ERR:" + bi + ":" + rejected;
+                }
+                Log.i(TAG, "ARM64 JNI bitmap pixel lifecycle PASS");
                 String slice = AfwArm64.callReference(h,
                         "Java_com_afw_sample_PlayerActivity_nativeArm64MethodA",
                         PlayerActivity.class, String.class,
