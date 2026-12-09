@@ -1504,6 +1504,24 @@ int main(void) {
         run_both_modes("ARM64 NEON MVNI v0.4s, #0 == 0xFFFFFFFF", code, NULL, NULL, 0xFFFFFFFFULL, 0, 0.0);
     }
 
+    /* Regression: exact MOVI opcode encountered in sample APK JNI_OnLoad. */
+    {
+        static const uint32_t code[] = {
+            0x4F008544u, /* movi v4.8h, #0x2a */
+            0x0E143C80u, /* umov w0, v4.s[2] */
+            0xD65F03C0u,
+        };
+        run_both_modes("ARM64 MOVI .8H immediate", code, NULL, NULL, 0x002A002AULL, 0, 0.0);
+    }
+    {
+        static const uint32_t code[] = {
+            0x6F00A544u, /* mvni v4.8h, #0x2a, lsl #8 */
+            0x0E143C80u,
+            0xD65F03C0u,
+        };
+        run_both_modes("ARM64 MVNI .8H shifted immediate", code, NULL, NULL, 0xD5FFD5FFULL, 0, 0.0);
+    }
+
     /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
     {
         static const uint64_t ro_val = 100ULL;
