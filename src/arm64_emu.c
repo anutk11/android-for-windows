@@ -2505,6 +2505,13 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
                     memset(&cpu.v[rd], 0, 16);
                     for (int l = 0; l < lanes; l++) memcpy(cpu.v[rd].b + l * esz, &v, (size_t)esz);
                     handled = 1;
+                } else if (Q && imm4 == 3) { /* INS Vd.<T>[index], Rn */
+                    int idx = imm5 >> (esz == 1 ? 1 : esz == 2 ? 2 : esz == 4 ? 3 : 4);
+                    uint64_t v = get_reg_zr(&cpu, rn, esz == 8);
+                    if ((idx + 1) * esz <= 16) {
+                        memcpy(cpu.v[rd].b + idx * esz, &v, (size_t)esz);
+                        handled = 1;
+                    }
                 } else if (imm4 == 7 || imm4 == 5) { /* UMOV (7) / SMOV (5) */
                     int idx = imm5 >> (esz == 1 ? 1 : esz == 2 ? 2 : esz == 4 ? 3 : 4);
                     if ((idx + 1) * esz <= 16) {
