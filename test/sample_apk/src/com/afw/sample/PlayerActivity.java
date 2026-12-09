@@ -609,6 +609,16 @@ public class PlayerActivity extends AppCompatActivity {
                 }
                 if (!throwNewPropagated) return "RAW_THROW_NEW_ERR";
                 Log.i(TAG, "ARM64 JNI exceptions: inspect, clear, rethrow, recover and propagate PASS");
+                Object[] arrayKinds = {new Object[1], new boolean[2], new byte[3],
+                        new char[4], new short[5], new int[6], new long[7],
+                        new float[8], new double[9]};
+                Object arrayChecks = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64ArrayTypes",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {Object[].class}, new Object[] {arrayKinds});
+                if (!Integer.valueOf(144).equals(arrayChecks))
+                    return "RAW_ARRAY_TYPES_ERR";
+                Log.i(TAG, "ARM64 JNI bootstrap array types: 144 checks PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 AfwArm64.unload(h);
