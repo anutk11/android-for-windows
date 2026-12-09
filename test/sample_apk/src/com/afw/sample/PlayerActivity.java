@@ -751,6 +751,41 @@ public class PlayerActivity extends AppCompatActivity {
                         fieldProbe.vInt != -987654 || fieldProbe.vObject != original)
                     return "RAW_FIELD_ABI_ERR";
                 Log.i(TAG, "ARM64 JNI fields: 18 static/instance types, wrong ABI and reference rejection PASS");
+                Object savedMembers = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64SaveMembers",
+                        PlayerActivity.class, boolean.class,
+                        new Class<?>[] {String.class, Object.class},
+                        new Object[] {original, fieldProbe});
+                if (!Boolean.TRUE.equals(savedMembers)) return "RAW_MEMBER_SAVE_ERR";
+                String suffix = new String("-cached");
+                String memberResult = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64UseMembers",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {String.class, String.class, Object.class},
+                        new Object[] {original, suffix, fieldProbe});
+                if (!(original + suffix).equals(memberResult) || fieldProbe.vInt != 2468 ||
+                        Arm64Fields.sInt != 1357 || fieldProbe.vObject != suffix)
+                    return "RAW_MEMBER_USE_ERR";
+                boolean wrongMemberRejected = false, forgedMemberRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64MisuseMember",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {Object.class}, new Object[] {original});
+                } catch (IllegalStateException expected) {
+                    wrongMemberRejected = true;
+                }
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64ForgedMember",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {Object.class}, new Object[] {fieldProbe});
+                } catch (IllegalStateException expected) {
+                    forgedMemberRejected = true;
+                }
+                if (!wrongMemberRejected || !forgedMemberRejected)
+                    return "RAW_MEMBER_VALIDATION_ERR";
+                Log.i(TAG, "ARM64 JNI persistent IDs: cross-call method, fields, duplicate lookup and rejection PASS");
                 Object wrongOwner = AfwArm64.callTyped(h,
                         "Java_com_afw_sample_PlayerActivity_nativeArm64WrongUnregister",
                         PlayerActivity.class, int.class, new Class<?>[0], new Object[0]);
