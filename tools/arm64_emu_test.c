@@ -1221,7 +1221,74 @@ static void test_unload_hook(void) {
           probe.calls == 2 && afw_arm64_sym(h, "real") == 0);
 }
 
+/* Real AArch64 constructors mutate exported data; verify DT_INIT runs
+ * first, then the relocated array entry. */
+static void constructor_fixture(uint8_t b[1024]) {
+    graph_fixture(b, 0, NULL);
+    elf_put(b + 68, 7, 4);
+    memcpy(b + 0x300, b + 0x100, 96);
+    elf_put(b + 128, 0x300, 8);
+    elf_put(b + 136, 0x300, 8);
+    elf_put(b + 152, 192, 8);
+    elf_put(b + 160, 192, 8);
+    const uint64_t tags[][2] = {
+        {12, 0x280}, {25, 0x2e0}, {27, 8},
+        {7, 0x2e8}, {8, 24}, {9, 24}, {0, 0}
+    };
+    for (size_t i = 0; i < sizeof tags / sizeof tags[0]; ++i) {
+        elf_put(b + 0x350 + i * 16, tags[i][0], 8);
+        elf_put(b + 0x358 + i * 16, tags[i][1], 8);
+    }
+    const uint32_t init[] = {0x10fff780u, 0xd2800221u, 0xf9000001u, 0xd65f03c0u};
+    const uint32_t array[] = {0x10fff700u, 0xf9400001u, 0x91006421u, 0xf9000001u, 0xd65f03c0u};
+    memcpy(b + 0x280, init, sizeof init);
+    memcpy(b + 0x290, array, sizeof array);
+    elf_put(b + 0x2e8, 0x2e0, 8);
+    elf_put(b + 0x2f0, 1027, 8);
+    elf_put(b + 0x2f8, 0x290, 8);
+}
+static void test_graph_constructors(void) {
+    const char *path = "afw-arm64-ctor-fixture.tmp";
+    uint8_t b[1024];
+    constructor_fixture(b);
+    if (!write_graph_fixture(path, b)) { check("write constructor fixture", 0); return; }
+    int h = afw_arm64_load_with_needed(path);
+    check("DT_INIT and DT_INIT_ARRAY load", h > 0);
+    if (h > 0) {
+        uint64_t addr = afw_arm64_sym(h, "real"), v = 0;
+        if (addr) memcpy(&v, (const void *)(uintptr_t)addr, 8);
+        check("constructor execution order and relocated target", v == 42);
+        check("initialized graph unloads", afw_arm64_unload(h) == 0);
+    }
+    constructor_fixture(b);
+    elf_put(b + 0x280, 0xffffffffu, 4);
+    if (!write_graph_fixture(path, b)) { check("write bad init fixture", 0); goto done; }
+    check("failed DT_INIT rejects graph", afw_arm64_load_with_needed(path) == -15);
+    constructor_fixture(b);
+    elf_put(b + 0x290, 0xffffffffu, 4);
+    if (!write_graph_fixture(path, b)) { check("write bad array fixture", 0); goto done; }
+    int ok = 1;
+    for (int i = 0; i < 40; ++i) {
+        h = afw_arm64_load_with_needed(path);
+        if (h != -15) { if (h > 0) afw_arm64_unload(h); ok = 0; break; }
+    }
+    check("failed DT_INIT_ARRAY rolls back forty graph loads", ok);
+    constructor_fixture(b);
+    elf_put(b + 0x2f8, 0x400, 8);
+    if (!write_graph_fixture(path, b)) { check("write invalid target fixture", 0); goto done; }
+    check("constructor target outside file-backed executable range rejected",
+          afw_arm64_load_with_needed(path) == -15);
+    constructor_fixture(b);
+    if (!write_graph_fixture(path, b)) { check("restore constructor fixture", 0); goto done; }
+    h = afw_arm64_load_with_needed(path);
+    check("valid graph still loads after constructor errors", h > 0);
+    if (h > 0) check("recovered graph unloads", afw_arm64_unload(h) == 0);
+done:
+    remove(path);
+}
+
 int main(void) {
+    test_graph_constructors();
     test_unload_hook();
     test_needed_graph();
     test_native_pin();
