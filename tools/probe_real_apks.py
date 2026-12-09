@@ -429,10 +429,20 @@ def main():
                         ok, why = evaluate_functional(name, [diag], {})
                         evidence = native_evidence(diag["stdout"], diag["stderr"])
                         selected = any("arm64-v8a first" in line for line in evidence["abi_preference"])
+                        native_return = bool(evidence["arm64_calls"])
+                        load_ok = any("success handle=" in line for line in evidence["arm64_routes"])
+                        evidence_reasons = ([] if selected else ["ARM64 preference not confirmed"])
+                        if not load_ok:
+                            evidence_reasons.append("no confirmed automatic ARM64 load")
+                        if not native_return:
+                            evidence_reasons.append("no confirmed ARM64 native return")
                         entry["arm64_diagnostic"] = {
-                            "rc": diag["rc"], "functional_ok": ok and selected,
+                            "rc": diag["rc"], "ui_functional_ok": ok,
+                            "functional_ok": ok and selected and load_ok and native_return,
                             "preference_confirmed": selected,
-                            "reasons": why + ([] if selected else ["ARM64 preference not confirmed"]),
+                            "native_load_confirmed": load_ok,
+                            "native_return_confirmed": native_return,
+                            "reasons": why + evidence_reasons,
                             "native_evidence": evidence,
                         }
                     except subprocess.TimeoutExpired:
