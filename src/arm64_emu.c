@@ -2534,6 +2534,13 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
                     r = U ? (a - c) : (a + c);
                     memcpy(out + l * esz, &r, (size_t)esz);
                 }
+            } else if (opc == 17 && U && (Q || size < 3)) { /* CMEQ vector */
+                int esz = 1 << size;
+                handled = 1;
+                for (int l = 0; l < nbytes; l += esz) {
+                    if (memcmp(cpu.v[rn].b + l, cpu.v[rm].b + l, (size_t)esz) == 0)
+                        memset(out + l, 0xff, (size_t)esz);
+                }
             } else if (opc == 18 && size <= 2) { /* Int MLA (U=0) / MLS (U=1) */
                 int esz = 1 << size, lanes = nbytes / esz;
                 handled = 1;
