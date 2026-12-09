@@ -1029,6 +1029,7 @@ struct Arm64MethodEntry {
     size_t argument_count;
     char return_kind;
     bool is_static;
+    bool is_constructor;
     bool reference_args[255];
     jobjectArray parameter_types;
 };
@@ -1159,7 +1160,10 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         Arm64MethodEntry entry{};
         entry.owner = static_cast<jclass>(object(x[1]));
         entry.is_static = slot == AFW_JNI_SLOT(GetStaticMethodID);
-        if (!*name || *name == '<' || !arm64_method_signature(sig, &entry))
+        entry.is_constructor = std::strcmp(name, "<init>") == 0;
+        if (!*name || (*name == '<' && !entry.is_constructor) ||
+            !arm64_method_signature(sig, &entry) ||
+            (entry.is_constructor && (entry.is_static || entry.return_kind != 'V')))
             return -1;
         entry.id = entry.is_static ? env->GetStaticMethodID(entry.owner, name, sig)
                                    : env->GetMethodID(entry.owner, name, sig);
@@ -1169,6 +1173,7 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         result->x[0] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(entry.id));
         return 0;
     }
+    case AFW_JNI_SLOT(NewObjectA):
     case AFW_JNI_SLOT(CallObjectMethodA):
     case AFW_JNI_SLOT(CallStaticObjectMethodA):
     case AFW_JNI_SLOT(CallBooleanMethodA):
@@ -1194,7 +1199,9 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         jobject receiver = object(x[1]);
         char kind = 0;
         bool is_static = false;
+        const bool is_constructor = slot == AFW_JNI_SLOT(NewObjectA);
         switch (slot) {
+        case AFW_JNI_SLOT(NewObjectA): kind = 'V'; break;
         case AFW_JNI_SLOT(CallStaticObjectMethodA): is_static = true; kind = 'L'; break;
         case AFW_JNI_SLOT(CallObjectMethodA): kind = 'L'; break;
         case AFW_JNI_SLOT(CallStaticBooleanMethodA): is_static = true; kind = 'Z'; break;
@@ -1220,9 +1227,10 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         const Arm64MethodEntry *method = nullptr;
         for (size_t i = 0; i < ctx->method_count; ++i) {
             const auto &m = ctx->methods[i];
-            if (m.id != id || m.return_kind != kind || m.is_static != is_static)
+            if (m.id != id || m.return_kind != kind || m.is_static != is_static ||
+                m.is_constructor != is_constructor)
                 continue;
-            bool compatible = is_static ? env->IsSameObject(receiver, m.owner)
+            bool compatible = (is_static || is_constructor) ? env->IsSameObject(receiver, m.owner)
                                         : env->IsInstanceOf(receiver, m.owner);
             if (compatible) { method = &m; break; }
         }
@@ -1247,6 +1255,7 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
             if (!compatible || env->ExceptionCheck()) return -1;
         }
         jclass owner = method->owner;
+        if (is_constructor) return track(env->NewObjectA(owner, id, argv));
         switch (kind) {
         case 'L': return track(is_static ? env->CallStaticObjectMethodA(owner, id, argv) : env->CallObjectMethodA(receiver, id, argv));
         case 'Z': result->x[0] = static_cast<jboolean>(is_static ? env->CallStaticBooleanMethodA(owner, id, argv) : env->CallBooleanMethodA(receiver, id, argv)); break;
