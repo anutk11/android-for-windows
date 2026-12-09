@@ -208,6 +208,7 @@ static fn_gles_get_error       g_gles_get_error = nullptr;
 static fn_arm64_load           g_arm64_load = nullptr;
 static fn_arm64_load           g_arm64_load_with_needed = nullptr;
 static fn_arm64_unload         g_arm64_unload = nullptr;
+static decltype(&afw_arm64_unload_with_hook) g_arm64_unload_with_hook = nullptr;
 static fn_arm64_sym            g_arm64_sym = nullptr;
 static fn_arm64_exec           g_arm64_exec = nullptr;
 static decltype(&afw_arm64_exec_raw) g_arm64_exec_raw = nullptr;
@@ -302,6 +303,7 @@ static bool resolve_host_shims() {
     g_arm64_load           = reinterpret_cast<fn_arm64_load>(dlsym(RTLD_DEFAULT, "__afw_arm64_load"));
     g_arm64_load_with_needed = reinterpret_cast<fn_arm64_load>(dlsym(RTLD_DEFAULT, "__afw_arm64_load_with_needed"));
     g_arm64_unload         = reinterpret_cast<fn_arm64_unload>(dlsym(RTLD_DEFAULT, "__afw_arm64_unload"));
+    g_arm64_unload_with_hook = reinterpret_cast<decltype(g_arm64_unload_with_hook)>(dlsym(RTLD_DEFAULT, "__afw_arm64_unload_with_hook"));
     g_arm64_sym            = reinterpret_cast<fn_arm64_sym>(dlsym(RTLD_DEFAULT, "__afw_arm64_sym"));
     g_arm64_exec           = reinterpret_cast<fn_arm64_exec>(dlsym(RTLD_DEFAULT, "__afw_arm64_exec"));
     g_arm64_exec_raw = reinterpret_cast<decltype(g_arm64_exec_raw)>(dlsym(RTLD_DEFAULT, "__afw_arm64_exec_raw"));
@@ -2592,10 +2594,35 @@ static jint JNICALL jni_arm64_load(JNIEnv *env, jclass, jstring jpath) {
 
 /* Explicit loading path with the native declaring class's loader. The
  * caller must not publish the handle before initialization completes. */
+/* Explicit initialized root loads only. A successful load records an
+ * optional JNI_OnUnload hook. Keep metadata alive until unloading succeeds.
+ * The callback runs in an attached Java thread with bootstrap FindClass
+ * semantics (JNI_OnUnload has no application declaring class). */
+static std::mutex g_arm64_lifecycle_lock;
+static struct Arm64Lifecycle {
+    jclass bridge;
+    jclass bootstrap;
+    bool busy;
+    bool failed;
+} g_arm64_lifecycle[32];
+
+static int32_t SYSV arm64_run_unload_hook(int32_t handle, void *ud) {
+    auto *ctx = static_cast<Arm64ReferenceCall *>(ud);
+    ctx->library_handle = handle;
+    uint64_t addr = g_arm64_sym(handle, "JNI_OnUnload");
+    if (!addr) return 0;
+    afw_arm64_call_args args{};
+    afw_arm64_call_result result{};
+    args.x[0] = AFW_ARM64_RAW_VM_ENTRY;
+    int rc = g_arm64_exec_raw(addr, &args, arm64_reference_dispatch, ctx, &result);
+    if (rc || ctx->env->ExceptionCheck()) return -14;
+    return 0;
+}
+
 static jint JNICALL jni_arm64_load_initialized(JNIEnv *env, jclass bridge_class,
                                                jstring path, jclass declaring_class) {
     if (!path || !declaring_class || !g_arm64_load_with_needed || !g_arm64_unload ||
-        !g_arm64_sym || !g_arm64_exec_raw || !g_arm64_pack_jni_args) {
+        !g_arm64_unload_with_hook || !g_arm64_sym || !g_arm64_exec_raw || !g_arm64_pack_jni_args) {
         arm64_throw(env, "java/lang/IllegalArgumentException", "Missing ARM64 load context");
         return -1;
     }
@@ -2606,7 +2633,24 @@ static jint JNICALL jni_arm64_load_initialized(JNIEnv *env, jclass bridge_class,
     env->ReleaseStringUTFChars(path, native_path);
     if (h <= 0 || env->ExceptionCheck()) return h;
     uint64_t onload = g_arm64_sym(h, "JNI_OnLoad");
-    if (!onload) return h; // JNI_OnLoad is optional.
+    uint64_t onunload = g_arm64_sym(h, "JNI_OnUnload");
+    Arm64Lifecycle lifecycle{};
+    if (onunload) {
+        bool local = false;
+        jclass bootstrap = arm64_bootstrap_class(env, "java/lang/String", &local);
+        lifecycle.bridge = bootstrap && !env->ExceptionCheck()
+            ? static_cast<jclass>(env->NewGlobalRef(bridge_class)) : nullptr;
+        lifecycle.bootstrap = lifecycle.bridge && !env->ExceptionCheck()
+            ? static_cast<jclass>(env->NewGlobalRef(bootstrap)) : nullptr;
+        if (local && bootstrap) env->DeleteLocalRef(bootstrap);
+        if (!lifecycle.bridge || !lifecycle.bootstrap || env->ExceptionCheck()) {
+            if (lifecycle.bridge) env->DeleteGlobalRef(lifecycle.bridge);
+            if (lifecycle.bootstrap) env->DeleteGlobalRef(lifecycle.bootstrap);
+            g_arm64_unload(h);
+            arm64_throw(env, "java/lang/UnsatisfiedLinkError", "ARM64 unload metadata unavailable");
+            return -1;
+        }
+    }
     Arm64ReferenceCall ctx{};
     ctx.env = env;
     ctx.bridge_class = bridge_class;
@@ -2616,24 +2660,63 @@ static jint JNICALL jni_arm64_load_initialized(JNIEnv *env, jclass bridge_class,
     afw_arm64_call_args args{};
     afw_arm64_call_result result{};
     args.x[0] = AFW_ARM64_RAW_VM_ENTRY;
-    int rc = g_arm64_exec_raw(onload, &args, arm64_reference_dispatch, &ctx, &result);
-    uint32_t version = static_cast<uint32_t>(result.x[0]);
+    int rc = onload ? g_arm64_exec_raw(onload, &args, arm64_reference_dispatch, &ctx, &result) : 0;
+    uint32_t version = onload ? static_cast<uint32_t>(result.x[0]) : JNI_VERSION_1_6;
     bool ok = rc == 0 && !env->ExceptionCheck() &&
               (version == JNI_VERSION_1_2 || version == JNI_VERSION_1_4 ||
                version == JNI_VERSION_1_6);
     ok = arm64_publish_registration(&ctx, ok);
     arm64_finish_init_globals(&ctx, ok);
     if (!ok) {
+        if (lifecycle.bridge) env->DeleteGlobalRef(lifecycle.bridge);
+        if (lifecycle.bootstrap) env->DeleteGlobalRef(lifecycle.bootstrap);
         if (g_arm64_unload(h) != 0)
             std::fprintf(stderr, "[afw] WARN: failed to unload ARM64 library after JNI_OnLoad failure\n");
         arm64_throw(env, "java/lang/UnsatisfiedLinkError", "ARM64 JNI_OnLoad failed");
         return -1;
     }
+    if (onunload) {
+        std::lock_guard<std::mutex> lock(g_arm64_lifecycle_lock);
+        g_arm64_lifecycle[h - 1] = lifecycle;
+    }
     return h;
 }
 
-static jint JNICALL jni_arm64_unload(JNIEnv *, jclass, jint handle) {
-    return g_arm64_unload ? g_arm64_unload(handle) : -1;
+static jint JNICALL jni_arm64_unload(JNIEnv *env, jclass, jint handle) {
+    if (!g_arm64_unload || handle <= 0 || handle > 32) return -1;
+    Arm64Lifecycle lifecycle{};
+    {
+        std::lock_guard<std::mutex> lock(g_arm64_lifecycle_lock);
+        auto &entry = g_arm64_lifecycle[handle - 1];
+        if (entry.busy || entry.failed) return -2;
+        entry.busy = true;
+        lifecycle = entry;
+    }
+    int32_t rc;
+    if (lifecycle.bridge) {
+        Arm64ReferenceCall ctx{};
+        ctx.env = env;
+        ctx.bridge_class = lifecycle.bridge;
+        ctx.declaring_class = lifecycle.bootstrap;
+        rc = env->EnsureLocalCapacity(1536) < 0 ? -2 :
+            g_arm64_unload_with_hook(handle, arm64_run_unload_hook, &ctx);
+    } else {
+        rc = g_arm64_unload(handle);
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_arm64_lifecycle_lock);
+        auto &entry = g_arm64_lifecycle[handle - 1];
+        if (rc == 0) {
+            if (entry.bridge) env->DeleteGlobalRef(entry.bridge);
+            if (entry.bootstrap) env->DeleteGlobalRef(entry.bootstrap);
+            entry = {};
+        } else {
+            entry.busy = false;
+            // A partially executed cleanup is not safe to retry.
+            if (rc == -14) entry.failed = true;
+        }
+    }
+    return rc;
 }
 
 static jint JNICALL jni_arm64_call_int2(JNIEnv *env, jclass cls, jint handle, jstring jsym, jint a, jint b) {
