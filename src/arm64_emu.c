@@ -2608,6 +2608,36 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
             }
             if (!handled) goto unsupported_insn;
         }
+        /* SIMD immediate right shifts: SSHR/USHR, SSRA/USRA,
+         * SRSHR/URSHR and SRSRA/URSRA. immh=0 belongs to modified immediates. */
+        else if ((insn & 0x9F80CC00u) == 0x0F000400u && (insn & 0x00780000u)) {
+            int Q = (int)((insn >> 30) & 1u), U = (int)((insn >> 29) & 1u);
+            unsigned imm = (insn >> 16) & 127u, immh = imm >> 3;
+            int esz = immh >= 8 ? 8 : immh >= 4 ? 4 : immh >= 2 ? 2 : 1;
+            int bits = esz * 8, shift = 2 * bits - (int)imm;
+            int opc = (int)((insn >> 12) & 3u);
+            int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+            uint8_t out[16] = {0};
+            if ((!Q && esz == 8) || shift < 1 || shift > bits) goto unsupported_insn;
+            for (int i = 0; i < (Q ? 16 : 8); i += esz) {
+                uint64_t v = 0, r, acc = 0;
+                memcpy(&v, cpu.v[rn].b + i, (size_t)esz);
+                int neg = !U && ((v >> (bits - 1)) & 1u);
+                /* Avoid undefined shifts by 64 and signed overflow. */
+                if (shift == bits) r = neg ? UINT64_MAX : 0;
+                else {
+                    r = v >> shift;
+                    if (neg) r |= UINT64_MAX << (bits - shift);
+                }
+                if (opc & 2) r += (v >> (shift - 1)) & 1u;
+                if (opc & 1) {
+                    memcpy(&acc, cpu.v[rd].b + i, (size_t)esz);
+                    r += acc;
+                }
+                memcpy(out + i, &r, (size_t)esz);
+            }
+            memcpy(cpu.v[rd].b, out, 16);
+        }
         else if ((insn & 0x9FF80C00u) == 0x0F000400u) { /* SIMD Modified Immediate */
             int Q = (int)((insn >> 30) & 1u), op = (int)((insn >> 29) & 1u);
             int cmode = (int)((insn >> 12) & 0xFu), rd = (int)(insn & 31u);
