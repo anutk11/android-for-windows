@@ -86,6 +86,15 @@ public class PlayerActivity extends AppCompatActivity {
         public static native double mixed(int n, double d);
         public static native String identity(String s);
         public static native void setFlag();
+        public static native double spills(int a, double p, int b, double q,
+                int c, double r, int d, double s, int e, double t, int f, double u,
+                int g, double v, int h, double w, int i, double x, float y, Object obj);
+        public static native float floatBits(float value);
+        public static native long longBits(long value);
+        public static native byte byteBits(byte value);
+        public static native boolean boolBits(boolean value);
+        public static native int[] arrayIdentity(int[] value);
+        public static native int[] wrongReturn(Object value);
     }
 
     public static class Arm64Fields {
@@ -357,6 +366,25 @@ public class PlayerActivity extends AppCompatActivity {
                         AfwArm64.unload(h) >= 0 || registered.plus(3) != 43)
                     return "RAW_REGISTERED_NATIVE_ERR";
                 Log.i(TAG, "ARM64 JNI RegisterNatives: actual Java calls, mixed ABI and unload guard PASS");
+                int[] registeredArray = {1, 2, 3};
+                double spilled = Arm64Registered.spills(1, 1.25, 2, 2.25, 3, 3.25,
+                        4, 4.25, 5, 5.25, 6, 6.25, 7, 7.25, 8, 8.25, 9, 9.25,
+                        0.5f, registeredArray);
+                boolean badRegisteredReturn = false;
+                try {
+                    Arm64Registered.wrongReturn(identity);
+                } catch (ClassCastException expected) {
+                    badRegisteredReturn = true;
+                }
+                if (spilled != 683.25 ||
+                        Float.floatToRawIntBits(Arm64Registered.floatBits(-0.0f)) != 0x80000000 ||
+                        Arm64Registered.longBits(0x123456789abcdefL) != 0x123456789abcdefL ||
+                        Arm64Registered.byteBits((byte)-77) != -77 ||
+                        !Arm64Registered.boolBits(true) || Arm64Registered.boolBits(false) ||
+                        Arm64Registered.arrayIdentity(registeredArray) != registeredArray ||
+                        Arm64Registered.arrayIdentity(null) != null || !badRegisteredReturn)
+                    return "RAW_REGISTERED_GENERAL_ABI_ERR:" + spilled;
+                Log.i(TAG, "ARM64 JNI RegisterNatives: general scalar ABI, stack spills and typed arrays PASS");
                 int sum = AfwArm64.callInt2(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Checksum", 10, 32);
                 String tag = AfwArm64.callString0(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Tag");
                 long mixed = AfwArm64.callPrimitive(h,
