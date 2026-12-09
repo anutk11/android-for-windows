@@ -210,6 +210,7 @@ static fn_arm64_load           g_arm64_load_with_needed = nullptr;
 static fn_arm64_unload         g_arm64_unload = nullptr;
 static decltype(&afw_arm64_unload_with_hook) g_arm64_unload_with_hook = nullptr;
 static fn_arm64_sym            g_arm64_sym = nullptr;
+static decltype(&afw_arm64_list_exports) g_arm64_list_exports = nullptr;
 static fn_arm64_exec           g_arm64_exec = nullptr;
 static decltype(&afw_arm64_exec_raw) g_arm64_exec_raw = nullptr;
 static decltype(&afw_arm64_pin_native) g_arm64_pin_native = nullptr;
@@ -305,6 +306,7 @@ static bool resolve_host_shims() {
     g_arm64_unload         = reinterpret_cast<fn_arm64_unload>(dlsym(RTLD_DEFAULT, "__afw_arm64_unload"));
     g_arm64_unload_with_hook = reinterpret_cast<decltype(g_arm64_unload_with_hook)>(dlsym(RTLD_DEFAULT, "__afw_arm64_unload_with_hook"));
     g_arm64_sym            = reinterpret_cast<fn_arm64_sym>(dlsym(RTLD_DEFAULT, "__afw_arm64_sym"));
+    g_arm64_list_exports = reinterpret_cast<decltype(g_arm64_list_exports)>(dlsym(RTLD_DEFAULT, "__afw_arm64_list_exports"));
     g_arm64_exec           = reinterpret_cast<fn_arm64_exec>(dlsym(RTLD_DEFAULT, "__afw_arm64_exec"));
     g_arm64_exec_raw = reinterpret_cast<decltype(g_arm64_exec_raw)>(dlsym(RTLD_DEFAULT, "__afw_arm64_exec_raw"));
     g_arm64_pin_native = reinterpret_cast<decltype(g_arm64_pin_native)>(dlsym(RTLD_DEFAULT, "__afw_arm64_pin_native"));
@@ -2478,6 +2480,77 @@ static bool arm64_publish_registration(Arm64ReferenceCall *ctx, bool success) {
     return true;
 }
 
+static jobjectArray JNICALL jni_arm64_exported_symbols(JNIEnv *env, jclass, jint handle) {
+    if (!g_arm64_list_exports) return nullptr;
+    std::vector<char> buf(256 * 1024, 0);
+    int32_t count = g_arm64_list_exports(handle, "Java_", buf.data(), static_cast<int32_t>(buf.size()));
+    if (count < 0 || count > 4096) return nullptr;
+    jclass string = env->FindClass("java/lang/String");
+    if (!string) return nullptr;
+    jobjectArray result = env->NewObjectArray(count, string, nullptr);
+    env->DeleteLocalRef(string);
+    if (!result) return nullptr;
+    size_t pos = 0;
+    for (int32_t i = 0; i < count; ++i) {
+        if (pos >= buf.size() || !buf[pos]) return nullptr;
+        const char *end = static_cast<const char *>(std::memchr(buf.data() + pos, 0, buf.size() - pos));
+        if (!end) return nullptr;
+        jstring item = env->NewStringUTF(buf.data() + pos);
+        if (!item) return nullptr;
+        env->SetObjectArrayElement(result, i, item);
+        env->DeleteLocalRef(item);
+        if (env->ExceptionCheck()) return nullptr;
+        pos = static_cast<size_t>(end - buf.data()) + 1;
+    }
+    return result;
+}
+
+static jboolean JNICALL jni_arm64_bind_exported_class(JNIEnv *env, jclass bridge,
+        jint handle, jclass owner, jobjectArray triples) {
+    if (!owner || !triples || !g_arm64_sym || !g_arm64_pin_native ||
+        !g_arm64_unpin_native) return JNI_FALSE;
+    // Explicit OnLoad registrations take precedence for their entire
+    // class in this initial implementation. Do not overwrite ART entries.
+    {
+        std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+        for (size_t i = 0; i < g_arm64_native_used; ++i) {
+            const auto &old = g_arm64_native_bindings[i];
+            if (old.pinned && !old.retired && env->IsSameObject(owner, old.owner))
+                return old.library_handle == handle && old.active ? JNI_TRUE : JNI_FALSE;
+        }
+    }
+    jsize n = env->GetArrayLength(triples);
+    if (n <= 0 || n % 3 || n > 48) return JNI_FALSE;
+    std::vector<std::string> strings;
+    strings.reserve(static_cast<size_t>(n));
+    for (jsize i = 0; i < n; ++i) {
+        jstring str = static_cast<jstring>(env->GetObjectArrayElement(triples, i));
+        if (!str || env->ExceptionCheck()) return JNI_FALSE;
+        const char *p = env->GetStringUTFChars(str, nullptr);
+        if (!p) { env->DeleteLocalRef(str); return JNI_FALSE; }
+        strings.emplace_back(p);
+        env->ReleaseStringUTFChars(str, p);
+        env->DeleteLocalRef(str);
+    }
+    struct GuestMethod { uint64_t name, sig, target; };
+    std::vector<GuestMethod> methods;
+    for (size_t i = 0; i < strings.size(); i += 3) {
+        uint64_t addr = g_arm64_sym(handle, strings[i+2].c_str());
+        if (!addr) return JNI_FALSE;
+        methods.push_back({reinterpret_cast<uintptr_t>(strings[i].c_str()),
+                           reinterpret_cast<uintptr_t>(strings[i+1].c_str()), addr});
+    }
+    Arm64ReferenceCall ctx{};
+    ctx.env = env;
+    ctx.bridge_class = bridge;
+    ctx.declaring_class = owner;
+    ctx.library_handle = handle;
+    ctx.initializing = true;
+    if (!arm64_stage_registration(&ctx, owner, reinterpret_cast<uintptr_t>(methods.data()),
+                                  static_cast<jint>(methods.size()))) return JNI_FALSE;
+    return arm64_publish_registration(&ctx, true) ? JNI_TRUE : JNI_FALSE;
+}
+
 /* Java constructs the descriptor from actual Class objects and validates
  * argument types. Independently parse it with the existing packer, then
  * replace reference positions with scoped local JNI handles. */
@@ -3395,6 +3468,8 @@ int main(int argc, char **argv) {
             { const_cast<char *>("load"),        const_cast<char *>("(Ljava/lang/String;)I"),                    reinterpret_cast<void *>(jni_arm64_load) },
             { const_cast<char *>("loadInitialized"), const_cast<char *>("(Ljava/lang/String;Ljava/lang/Class;)I"), reinterpret_cast<void *>(jni_arm64_load_initialized) },
             { const_cast<char *>("installRuntimeHook"), const_cast<char *>("()Z"), reinterpret_cast<void *>(jni_arm64_install_runtime_hook) },
+            { const_cast<char *>("exportedJniSymbols"), const_cast<char *>("(I)[Ljava/lang/String;"), reinterpret_cast<void *>(jni_arm64_exported_symbols) },
+            { const_cast<char *>("bindExportedClass"), const_cast<char *>("(ILjava/lang/Class;[Ljava/lang/String;)Z"), reinterpret_cast<void *>(jni_arm64_bind_exported_class) },
             { const_cast<char *>("unload"),      const_cast<char *>("(I)I"),                                     reinterpret_cast<void *>(jni_arm64_unload) },
             { const_cast<char *>("callInt2"),    const_cast<char *>("(ILjava/lang/String;II)I"),                 reinterpret_cast<void *>(jni_arm64_call_int2) },
             { const_cast<char *>("callString0"), const_cast<char *>("(ILjava/lang/String;)Ljava/lang/String;"),  reinterpret_cast<void *>(jni_arm64_call_string0) },
