@@ -1670,6 +1670,34 @@ int main(void) {
         }
     }
 
+    /* CMEQ: exact bitmap smoke-test opcode, all valid lane widths,
+     * destination alias, and clearing the high half for Q=0. */
+    {
+        uint8_t a[16], b[16], out[16], expected[16];
+        uint64_t args[8] = {(uint64_t)(uintptr_t)a, (uint64_t)(uintptr_t)b,
+                            (uint64_t)(uintptr_t)out};
+        for (int i = 0; i < 16; ++i) { a[i] = (uint8_t)i; b[i] = a[i]; }
+        b[0] ^= 1; b[9] ^= 1;
+        for (int q = 0; q <= 1; ++q) for (int size = 0; size <= (q ? 3 : 2); ++size) {
+            uint32_t code[] = {0x3DC00000u, 0x3DC00021u,
+                0x2E218C00u | ((uint32_t)q << 30) | ((uint32_t)size << 22),
+                0x3D800040u, 0xD65F03C0u};
+            int esz = 1 << size, ok = 1;
+            memset(expected, 0, sizeof expected);
+            for (int i = 0; i < (q ? 16 : 8); i += esz)
+                if (!memcmp(a+i, b+i, (size_t)esz)) memset(expected+i, 255, (size_t)esz);
+            for (int jit = 0; jit <= 1; ++jit) {
+                uint64_t r = 0;
+                memset(out, 0x55, sizeof out);
+                afw_arm64_set_jit(jit);
+                if (afw_arm64_exec((uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL) ||
+                    memcmp(out, expected, sizeof out)) ok = 0;
+            }
+            check("ARM64 CMEQ vector lane masks and upper-half clearing", ok);
+        }
+        afw_arm64_set_jit(1);
+    }
+
     /* SIMD permutes, including the exact UZP1 opcode from JNI_OnLoad.
      * Distinct source bytes detect ordering errors and destination aliasing. */
     {
