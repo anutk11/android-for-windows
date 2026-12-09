@@ -870,6 +870,15 @@ public class PlayerActivity extends AppCompatActivity {
                         nativeBitmap.getPixel(1, 0) != 0x80ff0000 ||
                         nativeBitmap.getGenerationId() == nativeBitmapGen)
                     return "RAW_BITMAP_PIXELS_ERR:" + pixelResult;
+                Bitmap opaqueBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+                opaqueBitmap.setPixel(0, 0, 0x80402010);
+                opaqueBitmap.setHasAlpha(false);
+                Object opaqueResult = AfwArm64.callTyped(h, bitmapSymbol + "Opaque",
+                        PlayerActivity.class, int.class, new Class<?>[] {Bitmap.class},
+                        new Object[] {opaqueBitmap});
+                if (!Integer.valueOf(42).equals(opaqueResult) ||
+                        opaqueBitmap.getPixel(0, 0) != 0xff112233)
+                    return "RAW_BITMAP_OPAQUE_ERR:" + opaqueResult;
                 Bitmap immutableBitmap = nativeBitmap.copy(Bitmap.Config.ARGB_8888, false);
                 Bitmap unsupportedBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.RGB_565);
                 Bitmap recycledBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);

@@ -1673,7 +1673,7 @@ static int32_t arm64_bitmap_read_info(Arm64ReferenceCall *ctx, uint64_t bits, ui
                 info[1] = static_cast<uint32_t>(h);
                 info[2] = static_cast<uint32_t>(w) * 4u;
                 info[3] = 1; // ANDROID_BITMAP_FORMAT_RGBA_8888
-                info[4] = has_alpha ? 1u : 2u; // PREMUL / OPAQUE
+                info[4] = has_alpha ? AFW_BITMAP_ALPHA_PREMUL : AFW_BITMAP_ALPHA_OPAQUE;
                 ok = true;
             }
         }
@@ -1752,7 +1752,7 @@ static int32_t arm64_bitmap_lock_pixels(Arm64ReferenceCall *ctx, const uint64_t 
             env->GetIntArrayRegion(lease.array, 0, static_cast<jsize>(n), lease.argb);
             if (!env->ExceptionCheck()) {
                 afw_bitmap_argb_to_rgba(reinterpret_cast<const uint32_t *>(lease.argb),
-                                       lease.rgba, n, lease.info[4] == 1);
+                                       lease.rgba, n, (lease.info[4] & AFW_BITMAP_ALPHA_MASK) == AFW_BITMAP_ALPHA_PREMUL);
                 lease.count = n;
                 lease.bytes = bytes;
                 *available = lease;
@@ -1792,7 +1792,7 @@ static int32_t arm64_bitmap_unlock_pixels(Arm64ReferenceCall *ctx, const uint64_
             std::memcmp(info, it->info, sizeof info) == 0 &&
             env->GetArrayLength(current) >= static_cast<jsize>(it->count)) {
             afw_bitmap_rgba_to_argb(it->rgba, reinterpret_cast<uint32_t *>(it->argb),
-                                   it->count, info[4] == 1);
+                                   it->count, (info[4] & AFW_BITMAP_ALPHA_MASK) == AFW_BITMAP_ALPHA_PREMUL);
             env->SetIntArrayRegion(current, 0, static_cast<jsize>(it->count), it->argb);
             if (!env->ExceptionCheck()) {
                 arm64_bitmap_array(env, bitmap, &generation, &mutable_bitmap, true);

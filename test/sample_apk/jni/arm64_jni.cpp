@@ -159,11 +159,11 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_afw_sample_PlayerActivity_nativeArm64BitmapPixels(JNIEnv *env, jclass,
         jobject bitmap) {
     AndroidBitmapInfo info{};
-    if (AndroidBitmap_getInfo(env, bitmap, &info) != 0 ||
-        info.width != 2 || info.height != 1 || info.stride != 8 ||
-        info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
-        (info.flags & ANDROID_BITMAP_FLAGS_ALPHA_MASK) != ANDROID_BITMAP_FLAGS_ALPHA_PREMUL)
-        return -1;
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != 0) return -11;
+    if (info.width != 2 || info.height != 1 || info.stride != 8) return -12;
+    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) return -13;
+    if ((info.flags & ANDROID_BITMAP_FLAGS_ALPHA_MASK) != ANDROID_BITMAP_FLAGS_ALPHA_PREMUL)
+        return -14;
     void *raw = nullptr;
     if (AndroidBitmap_lockPixels(env, bitmap, &raw) != 0 || !raw) return -2;
     auto *p = static_cast<uint8_t *>(raw);
@@ -174,6 +174,22 @@ Java_com_afw_sample_PlayerActivity_nativeArm64BitmapPixels(JNIEnv *env, jclass,
     p[4] = 128; p[5] = 0; p[6] = 0; p[7] = 128;
     if (AndroidBitmap_unlockPixels(env, bitmap) != 0) return -5;
     if (AndroidBitmap_unlockPixels(env, bitmap) == 0) return -6;
+    return 42;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64BitmapOpaque(JNIEnv *env, jclass,
+        jobject bitmap) {
+    AndroidBitmapInfo info{};
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != 0) return -1;
+    if ((info.flags & ANDROID_BITMAP_FLAGS_ALPHA_MASK) != ANDROID_BITMAP_FLAGS_ALPHA_OPAQUE)
+        return -2;
+    void *raw = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &raw) != 0 || !raw) return -3;
+    auto *p = static_cast<uint8_t *>(raw);
+    if (p[0] != 64 || p[1] != 32 || p[2] != 16 || p[3] != 255) return -4;
+    p[0] = 17; p[1] = 34; p[2] = 51; p[3] = 0;
+    if (AndroidBitmap_unlockPixels(env, bitmap) != 0) return -5;
     return 42;
 }
 

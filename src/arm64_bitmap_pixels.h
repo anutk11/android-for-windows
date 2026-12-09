@@ -9,6 +9,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Android NDK android/bitmap.h ABI; these are not Skia alpha enums. */
+enum {
+    AFW_BITMAP_ALPHA_PREMUL = 0,
+    AFW_BITMAP_ALPHA_OPAQUE = 1,
+    AFW_BITMAP_ALPHA_MASK = 3
+};
+
 static inline int afw_bitmap_rgba_size(uint32_t width, uint32_t height,
                                        size_t *pixels, size_t *bytes) {
     if (!pixels || !bytes || !width || !height || (size_t)width > SIZE_MAX / height)
