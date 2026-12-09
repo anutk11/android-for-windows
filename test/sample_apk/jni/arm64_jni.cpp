@@ -561,6 +561,8 @@ Java_com_afw_sample_PlayerActivity_nativeArm64ForgedMember(JNIEnv *env, jclass, 
 }
 
 static JavaVM *arm64_loaded_vm;
+static jclass arm64_cleanup_class;
+static jfieldID arm64_cleanup_count;
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     JNIEnv *env = nullptr;
     if (reserved || !vm || vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK || !env)
@@ -587,10 +589,28 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
         {"wrongReturn", "(Ljava/lang/Object;)[I", reinterpret_cast<void *>(registered_bad_return)},
         {"retire", "()I", reinterpret_cast<void *>(registered_retire)}
     };
+    arm64_cleanup_count = env->GetStaticFieldID(owner, "unloadCount", "I");
+    if (!arm64_cleanup_count) return JNI_ERR;
+    arm64_cleanup_class = static_cast<jclass>(env->NewGlobalRef(owner));
+    if (!arm64_cleanup_class) return JNI_ERR;
     if (env->RegisterNatives(owner, methods, sizeof methods / sizeof methods[0]) != JNI_OK) return JNI_ERR;
     env->DeleteLocalRef(owner);
     arm64_loaded_vm = vm;
     return JNI_VERSION_1_6;
+}
+
+extern "C" JNIEXPORT void JNICALL JNI_OnUnload(JavaVM *vm, void *reserved) {
+    JNIEnv *env = nullptr;
+    if (reserved || vm != arm64_loaded_vm ||
+        vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK ||
+        !env || !arm64_cleanup_class || !arm64_cleanup_count) return;
+    // The callback has no app declaring loader; use the class captured
+    // during OnLoad, not FindClass on an application class.
+    jint count = env->GetStaticIntField(arm64_cleanup_class, arm64_cleanup_count);
+    env->SetStaticIntField(arm64_cleanup_class, arm64_cleanup_count, count + 1);
+    env->DeleteGlobalRef(arm64_cleanup_class);
+    arm64_cleanup_class = nullptr;
+    arm64_cleanup_count = nullptr;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
