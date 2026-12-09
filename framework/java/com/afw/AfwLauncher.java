@@ -92,6 +92,7 @@ public final class AfwLauncher {
             return;
         }
         boolean wasTop = (!sActivityStack.isEmpty() && sActivityStack.peek() == act);
+        System.out.println("[afw] activity finish: " + act.getClass().getName() + " stack_before=" + sActivityStack.size());
         sActivityStack.remove(act);
         act.dispatchPause();
         act.dispatchStop();
@@ -105,6 +106,7 @@ public final class AfwLauncher {
     public static void startActivity(final Activity from, final Intent intent) {
         if (intent == null) return;
         if (intent.getClassName() == null) {
+            System.out.println("[afw] implicit activity request: action=" + intent.getAction());
             if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
                 String uri = intent.getData().toString();
                 if (uri.startsWith("http://") || uri.startsWith("https://")) {
@@ -403,9 +405,15 @@ public final class AfwLauncher {
             Class<?> pcl = Class.forName("dalvik.system.PathClassLoader");
             String nativePaths = libDir.getPath();
             if (!sArm64Libs.isEmpty() && AfwArm64.installRuntimeHook()) {
-                // Preserve native x86-64 preference. ART resolves the exact
-                // extracted ARM64 path only when x86-64 is unavailable.
-                nativePaths += ":" + arm64Dir.getPath();
+                // Default remains x86-64 first. An explicit host-side diagnostic
+                // setting chooses ARM64 before any native library executes.
+                // Never retry a possibly partially initialized x86-64 library.
+                boolean preferArm64 = "1".equals(System.getenv("AFW_PREFER_ARM64"));
+                nativePaths = preferArm64
+                    ? arm64Dir.getPath() + ":" + nativePaths
+                    : nativePaths + ":" + arm64Dir.getPath();
+                System.out.println("[afw] native ABI preference: " +
+                    (preferArm64 ? "arm64-v8a first (diagnostic)" : "x86_64 first"));
                 System.out.println("[afw] ARM64 Runtime.nativeLoad routing enabled");
             }
             return (ClassLoader) pcl.getConstructor(String.class, String.class, ClassLoader.class)
@@ -627,7 +635,9 @@ public final class AfwLauncher {
             mainAct.attachAfw(sApplication, launchIntent);
             sActivityStack.push(mainAct);
 
+            System.out.println("[afw] activity create: " + mainAct.getClass().getName());
             mainAct.dispatchCreate(null);
+            System.out.println("[afw] activity created: finishing=" + mainAct.isFinishing() + " stack=" + sActivityStack.size());
             if (!mainAct.isFinishing()) {
                 mainAct.dispatchStart();
                 mainAct.dispatchResume();
