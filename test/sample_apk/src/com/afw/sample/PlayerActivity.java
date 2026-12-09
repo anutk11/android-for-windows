@@ -558,6 +558,23 @@ public class PlayerActivity extends AppCompatActivity {
                 if (!Double.valueOf(385.0).equals(variadic))
                     return "RAW_VARIADIC_ERR";
                 Log.i(TAG, "ARM64 JNI variadic/V: mixed registers, promotions and stack spills PASS");
+                Object localRefs = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64LocalRefs",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {Object.class}, new Object[] {original});
+                if (!Integer.valueOf(600).equals(localRefs))
+                    return "RAW_LOCAL_REF_ERR";
+                boolean staleRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64DeletedRef",
+                            PlayerActivity.class, boolean.class,
+                            new Class<?>[] {Object.class}, new Object[] {original});
+                } catch (IllegalStateException expected) {
+                    staleRejected = true;
+                }
+                if (!staleRejected) return "RAW_STALE_REF_ERR";
+                Log.i(TAG, "ARM64 JNI local refs: 600 create/delete cycles and stale rejection PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 AfwArm64.unload(h);
