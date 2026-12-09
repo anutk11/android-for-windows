@@ -1504,7 +1504,7 @@ static bool arm64_variadic_args(const afw_arm64_call_args *frame,
 static bool arm64_stage_registration(Arm64ReferenceCall *ctx, jclass owner,
                                      uint64_t methods, jint count) {
     if (!ctx->initializing || ctx->registration_class || !g_arm64_pin_native ||
-        !g_arm64_unpin_native || !methods || count <= 0 || count > 16)
+        !g_arm64_unpin_native || !methods || count <= 0 || count > 256)
         return false;
     // Guest JNINativeMethod contains three 64-bit pointers, as on host.
     // Raw guest memory is trusted, not a sandbox.
@@ -2198,7 +2198,7 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
  * ELF, not a Windows-ABI executable. The fixed, linked RX stubs capture
  * the two independent argument banks and original stack arguments;
  * no executable heap or dynamically generated host code is required. */
-static constexpr size_t kArm64NativeSlots = 128;
+static constexpr size_t kArm64NativeSlots = 2048;
 static constexpr size_t kArm64NativeStubSize = 16;
 static std::mutex g_arm64_native_lock;
 /* Serialize class-wide registration operations, separately from the
@@ -2278,7 +2278,7 @@ static_assert(offsetof(Arm64HostNativeFrame, fp) == 48 &&
               offsetof(Arm64HostNativeFrame, integer_result) == 120 &&
               offsetof(Arm64HostNativeFrame, floating_result) == 128 &&
               sizeof(Arm64HostNativeFrame) == 136, "host thunk ABI layout");
-static_assert(kArm64NativeSlots == 128 && kArm64NativeStubSize == 16,
+static_assert(kArm64NativeSlots == 2048 && kArm64NativeStubSize == 16,
               "host thunk assembly table layout");
 
 extern "C" const unsigned char afw_arm64_native_stubs[];
@@ -2365,7 +2365,7 @@ asm(
     ".type afw_arm64_native_stubs,@function\n"
     "afw_arm64_native_stubs:\n"
     ".set afw_native_slot,0\n"
-    ".rept 128\n"
+    ".rept 2048\n"
     ".byte 0xf3,0x0f,0x1e,0xfa\n" // endbr64
     ".byte 0x41,0xba\n"           // mov imm32,r10d
     ".long afw_native_slot\n"
@@ -2530,7 +2530,8 @@ static jboolean JNICALL jni_arm64_bind_exported_class(JNIEnv *env, jclass bridge
         }
     }
     jsize n = env->GetArrayLength(triples);
-    if (n <= 0 || n % 3 || n > 48) return JNI_FALSE;
+    if (n <= 0 || n % 3 || n > 768) return JNI_FALSE;
+    if (env->EnsureLocalCapacity(1536) < 0) return JNI_FALSE;
     std::vector<std::string> strings;
     strings.reserve(static_cast<size_t>(n));
     for (jsize i = 0; i < n; ++i) {
