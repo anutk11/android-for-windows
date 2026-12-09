@@ -83,6 +83,13 @@ typedef int32_t (SYSV *afw_arm64_jni_raw_cb)(
  * the temporary guest JNIEnv across executions. */
 #define AFW_ARM64_RAW_VM_ENTRY UINT64_C(0xffff300000000001)
 
+// Internal raw callback selectors for libjnigraphics host calls.
+// Distinct from the real JNIEnv table (slots 0..255).
+#define AFW_ARM64_BITMAP_GET_INFO  256
+#define AFW_ARM64_BITMAP_LOCK      257
+#define AFW_ARM64_BITMAP_UNLOCK    258
+
+
 SYSV int32_t afw_arm64_exec_raw(uint64_t fn_addr,
                                 const afw_arm64_call_args *args,
                                 afw_arm64_jni_raw_cb jni_cb, void *jni_ud,
