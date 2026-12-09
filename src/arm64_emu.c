@@ -106,6 +106,9 @@ typedef struct {
     size_t           strsz;
     size_t           nsyms;
     uint32_t         dependencies; /* bit per directly referenced library slot */
+    uint32_t         native_pins;
+    size_t           exec_count;
+    struct { uint64_t va, size; } exec_ranges[64];
 } arm64_lib;
 
 _Static_assert(MAX_ARM64_LIBS <= 32, "dependency mask must cover all library slots");
@@ -546,6 +549,15 @@ SYSV int32_t afw_arm64_load(const char *path) {
         elf64_phdr ph;
         memcpy(&ph, filebuf + eh.e_phoff + (size_t)i * eh.e_phentsize, sizeof ph);
         if (ph.p_type == PT_LOAD && ph.p_filesz > 0) {
+            if (ph.p_flags & 1u) { /* PF_X, file-backed instruction bytes */
+                if (tmp.exec_count == sizeof tmp.exec_ranges / sizeof tmp.exec_ranges[0]) {
+                    free(filebuf);
+                    afw_os_aligned_free(tmp.mem);
+                    return -8;
+                }
+                tmp.exec_ranges[tmp.exec_count].va = ph.p_vaddr;
+                tmp.exec_ranges[tmp.exec_count++].size = ph.p_filesz;
+            }
             if (ph.p_offset <= (uint64_t)fsz && ph.p_filesz <= (uint64_t)fsz - ph.p_offset &&
                 in_range_u64(tmp.min_vaddr, tmp.memsz, ph.p_vaddr, ph.p_filesz)) {
                 memcpy(tmp.mem + (ph.p_vaddr - tmp.min_vaddr),
@@ -734,7 +746,7 @@ SYSV int32_t afw_arm64_unload(int32_t handle) {
         afw_libs_wrunlock();
         return -1;
     }
-    if (afw_os_atomic_load_i32(&g_exec_active) > 0) {
+    if (g_libs[handle - 1].native_pins || afw_os_atomic_load_i32(&g_exec_active) > 0) {
         afw_libs_wrunlock();
         return -2; /* EBUSY: guest execution active */
     }
@@ -753,6 +765,41 @@ SYSV int32_t afw_arm64_unload(int32_t handle) {
     afw_arm64_jit_flush_all();
     afw_os_aligned_free(mem_to_free);
     return 0;
+}
+
+/* Validate and pin an instruction address before publishing a native
+ * thunk to ART. Pinning and unload share the same library write lock. */
+SYSV int32_t afw_arm64_pin_native(int32_t handle, uint64_t addr) {
+    int32_t rc = -1;
+    if (handle <= 0 || handle > MAX_ARM64_LIBS || !addr || (addr & 3u))
+        return -1;
+    afw_libs_wrlock();
+    arm64_lib *lib = &g_libs[handle - 1];
+    if (lib->used == 1 && lib->native_pins != UINT32_MAX) {
+        uint64_t va = addr - lib->bias;
+        for (size_t i = 0; i < lib->exec_count; ++i) {
+            if (in_range_u64(lib->exec_ranges[i].va, lib->exec_ranges[i].size, va, 4)) {
+                ++lib->native_pins;
+                rc = 0;
+                break;
+            }
+        }
+    }
+    afw_libs_wrunlock();
+    return rc;
+}
+
+SYSV int32_t afw_arm64_unpin_native(int32_t handle) {
+    int32_t rc = -1;
+    if (handle <= 0 || handle > MAX_ARM64_LIBS) return -1;
+    afw_libs_wrlock();
+    arm64_lib *lib = &g_libs[handle - 1];
+    if (lib->used == 1 && lib->native_pins) {
+        --lib->native_pins;
+        rc = 0;
+    }
+    afw_libs_wrunlock();
+    return rc;
 }
 
 SYSV void afw_arm64_set_jit(int32_t enabled) {
