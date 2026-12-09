@@ -920,7 +920,57 @@ static void test_elf_page_bias(void) {
             check("page-aligned ELF allocation unloads", afw_arm64_unload(handles[i]) == 0);
 }
 
+/* A larger PT_LOAD alignment constrains the load bias, not just the
+ * first host allocation. Exercise both normal and mixed-alignment images. */
+static void test_elf_large_alignment(void) {
+    uint8_t b[512];
+    const uint64_t aligns[] = {16384, 65536};
+    for (size_t i = 0; i < sizeof aligns / sizeof aligns[0]; ++i) {
+        elf_symbol_fixture(b, 0);
+        elf_put(b + 112, aligns[i], 8);
+        int h = load_dependency_fixture(b);
+        check("large-alignment ELF loads", h > 0);
+        if (h > 0) {
+            uint64_t p = afw_arm64_sym(h, "real");
+            check("ELF load bias respects PT_LOAD alignment",
+                  p && (p & (aligns[i] - 1)) == 0x80);
+            check("large-alignment ELF unloads", afw_arm64_unload(h) == 0);
+        }
+    }
+
+    /* First PT_LOAD starts at 0x1000; a second empty-file/BSS PT_LOAD
+     * at 0x10000 requires 64 KiB. The load bias must still be 64 KiB
+     * aligned, rather than just the host address of the first segment. */
+    elf_symbol_fixture(b, 0);
+    elf_put(b + 56, 3, 2);
+    elf_put(b + 80, 0x1000, 8);
+    elf_put(b + 112, 4096, 8);
+    elf_put(b + 136, 0x1100, 8);
+    elf_put(b + 176, 1, 4);
+    elf_put(b + 180, 6, 4);
+    elf_put(b + 192, 0x10000, 8);
+    elf_put(b + 216, 1, 8);
+    elf_put(b + 224, 65536, 8);
+    elf_put(b + 0x108, 0x1180, 8);
+    elf_put(b + 0x118, 0x11d0, 8);
+    elf_put(b + 0x148, 0x11e0, 8);
+    elf_put(b + 0x1a0, 0x1080, 8);
+    elf_put(b + 0x1b8, 0x1090, 8);
+    int h = load_dependency_fixture(b);
+    check("mixed-alignment nonzero-base ELF loads", h > 0);
+    if (h > 0) {
+        uint64_t p = afw_arm64_sym(h, "real");
+        check("mixed-alignment ELF preserves nonzero virtual base",
+              p && (p & UINT64_C(0xffff)) == UINT64_C(0x1080));
+        check("mixed-alignment ELF unloads", afw_arm64_unload(h) == 0);
+    }
+    elf_fixture(b);
+    elf_put(b + 112, 131072, 8);
+    check_elf("reject unsupported alignment above 64 KiB", b, 0);
+}
+
 int main(void) {
+    test_elf_large_alignment();
     test_elf_validation();
     test_elf_symbols();
     test_elf_aps2();
