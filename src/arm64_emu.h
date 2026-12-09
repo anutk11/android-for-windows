@@ -22,6 +22,9 @@ SYSV int32_t afw_arm64_load(const char *path);
 
 /* Unload a loaded ARM64 library handle and flush JIT code cache. */
 SYSV int32_t afw_arm64_unload(int32_t handle);
+/* Host native-binding lifetime pins; addresses must be file-backed PF_X. */
+SYSV int32_t afw_arm64_pin_native(int32_t handle, uint64_t addr);
+SYSV int32_t afw_arm64_unpin_native(int32_t handle);
 
 /* Find exported symbol address (guest virtual address == host address) or 0. */
 SYSV uint64_t afw_arm64_sym(int32_t handle, const char *name);
