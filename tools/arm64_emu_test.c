@@ -1522,6 +1522,29 @@ int main(void) {
         run_both_modes("ARM64 MVNI .8H shifted immediate", code, NULL, NULL, 0xF5FFF5FFULL, 0, 0.0);
     }
 
+    /* Regression: INS v21.h[1], w22 from sample APK JNI_OnLoad.
+     * Preserve the other halfwords, including the high 64 bits. */
+    {
+        static const uint32_t code[] = {
+            0x4F008555u, /* movi v21.8h, #10 */
+            0x52824696u, /* movz w22, #0x1234 */
+            0x4E061ED5u, /* ins v21.h[1], w22 */
+            0x0E043EA0u, /* umov w0, v21.s[0] */
+            0xD65F03C0u,
+        };
+        run_both_modes("ARM64 INS halfword preserves adjacent lane", code, NULL, NULL, 0x1234000AULL, 0, 0.0);
+    }
+    {
+        static const uint32_t code[] = {
+            0x4F008555u,
+            0x52824696u,
+            0x4E061ED5u,
+            0x0E1C3EA0u, /* umov w0, v21.s[3] */
+            0xD65F03C0u,
+        };
+        run_both_modes("ARM64 INS preserves upper vector lanes", code, NULL, NULL, 0x000A000AULL, 0, 0.0);
+    }
+
     /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
     {
         static const uint64_t ro_val = 100ULL;
