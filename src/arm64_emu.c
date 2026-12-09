@@ -2491,6 +2491,33 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
             if (!handled) goto unsupported_insn;
             memcpy(cpu.v[rd].b, out, 16);
         }
+        /* Advanced SIMD permute: UZP1/2, TRN1/2, ZIP1/2. */
+        else if ((insn & 0xBF208C00u) == 0x0E000800u) {
+            int Q = (int)((insn >> 30) & 1u);
+            int esz = 1 << ((insn >> 22) & 3u);
+            int opc = (int)((insn >> 12) & 7u);
+            int rm = (int)((insn >> 16) & 31u);
+            int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+            int lanes = (Q ? 16 : 8) / esz, half = lanes / 2;
+            int part = opc >> 2, kind = opc & 3;
+            uint8_t out[16] = {0};
+            if (lanes < 2 || kind == 0) goto unsupported_insn;
+            for (int i = 0; i < lanes; i++) {
+                int src, idx;
+                if (kind == 1) { /* UZP */
+                    src = i < half ? rn : rm;
+                    idx = 2 * (i % half) + part;
+                } else if (kind == 2) { /* TRN */
+                    src = (i & 1) ? rm : rn;
+                    idx = 2 * (i / 2) + part;
+                } else { /* ZIP */
+                    src = (i & 1) ? rm : rn;
+                    idx = i / 2 + part * half;
+                }
+                memcpy(out + i * esz, cpu.v[src].b + idx * esz, (size_t)esz);
+            }
+            memcpy(cpu.v[rd].b, out, 16);
+        }
         /* 24b. NEON Copy: DUP, INS, UMOV, SMOV */
         else if ((insn & 0x9FE08400u) == 0x0E000400u) {
             int Q = (int)((insn >> 30) & 1u), op = (int)((insn >> 29) & 1u);
