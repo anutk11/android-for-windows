@@ -463,6 +463,24 @@ Java_com_afw_sample_PlayerActivity_nativeArm64WrongFieldObject(JNIEnv *env, jcla
     if (field) env->SetObjectField(input, field, value);
 }
 
+/* Actual registered methods: deliberately not JNI-exported symbols. */
+static jint JNICALL registered_zero(JNIEnv *, jclass) { return 314; }
+static jint JNICALL registered_int(JNIEnv *env, jobject self, jint arg) {
+    jclass cls = env->GetObjectClass(self);
+    jfieldID f = cls ? env->GetFieldID(cls, "value", "I") : nullptr;
+    return f ? env->GetIntField(self, f) + arg : -1;
+}
+static jdouble JNICALL registered_double(JNIEnv *, jclass, jint a, jdouble b) {
+    return a + b;
+}
+static jstring JNICALL registered_string(JNIEnv *, jclass, jstring str) {
+    return str;
+}
+static void JNICALL registered_void(JNIEnv *env, jclass cls) {
+    jfieldID field = env->GetStaticFieldID(cls, "flag", "I");
+    if (field) env->SetStaticIntField(cls, field, 99);
+}
+
 static JavaVM *arm64_loaded_vm;
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     JNIEnv *env = nullptr;
@@ -473,6 +491,17 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     jclass cls = env->FindClass("com/afw/sample/PlayerActivity");
     if (!cls) return JNI_ERR;
     env->DeleteLocalRef(cls);
+    jclass owner = env->FindClass("com/afw/sample/PlayerActivity$Arm64Registered");
+    if (!owner) return JNI_ERR;
+    const JNINativeMethod methods[] = {
+        {"zero", "()I", reinterpret_cast<void *>(registered_zero)},
+        {"plus", "(I)I", reinterpret_cast<void *>(registered_int)},
+        {"mixed", "(ID)D", reinterpret_cast<void *>(registered_double)},
+        {"identity", "(Ljava/lang/String;)Ljava/lang/String;", reinterpret_cast<void *>(registered_string)},
+        {"setFlag", "()V", reinterpret_cast<void *>(registered_void)}
+    };
+    if (env->RegisterNatives(owner, methods, 5) != JNI_OK) return JNI_ERR;
+    env->DeleteLocalRef(owner);
     arm64_loaded_vm = vm;
     return JNI_VERSION_1_6;
 }
