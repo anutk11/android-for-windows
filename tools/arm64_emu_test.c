@@ -1023,7 +1023,38 @@ static void test_elf_large_alignment(void) {
     check_elf("reject unsupported alignment above 64 KiB", b, 0);
 }
 
+static void test_native_pin(void) {
+    uint8_t b[512];
+    elf_symbol_fixture(b, 0);
+    int h = load_dependency_fixture(b);
+    check("native pin data-only ELF loads", h > 0);
+    if (h > 0) {
+        uint64_t pc = afw_arm64_sym(h, "real");
+        check("native pin rejects non-executable address",
+              pc && afw_arm64_pin_native(h, pc) < 0);
+        check("data-only ELF unloads", afw_arm64_unload(h) == 0);
+    }
+    elf_symbol_fixture(b, 0);
+    elf_put(b + 68, 5, 4); /* PF_R | PF_X */
+    h = load_dependency_fixture(b);
+    check("native pin executable ELF loads", h > 0);
+    if (h > 0) {
+        uint64_t pc = afw_arm64_sym(h, "real");
+        check("native pin rejects unaligned function",
+              pc && afw_arm64_pin_native(h, pc + 1) < 0);
+        check("native pin rejects out-of-image function",
+              afw_arm64_pin_native(h, pc + 4096) < 0);
+        check("native pin accepts executable address",
+              afw_arm64_pin_native(h, pc) == 0);
+        check("pinned native library refuses unload", afw_arm64_unload(h) < 0);
+        check("native pin releases", afw_arm64_unpin_native(h) == 0);
+        check("native pin rejects underflow", afw_arm64_unpin_native(h) < 0);
+        check("unpinned library unloads", afw_arm64_unload(h) == 0);
+    }
+}
+
 int main(void) {
+    test_native_pin();
     test_elf_large_alignment();
     test_elf_validation();
     test_elf_symbols();
