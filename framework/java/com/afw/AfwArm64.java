@@ -26,6 +26,22 @@ public final class AfwArm64 {
             Class<?> declaringClass, long[] argumentBits, Object[] references, Class<?> resultType,
             long[] resultBits);
 
+    /**
+     * Resolve a JNI internal class name using the explicitly supplied native
+     * declaring class's loader, rather than the framework bridge's loader.
+     * Class.forName accepts array descriptors after slash-to-dot conversion.
+     * Do not initialize the class merely to resolve its identity.
+     */
+    private static Class<?> resolveNativeClass(Class<?> declaringClass, String name) {
+        try {
+            return Class.forName(name.replace('/', '.'), false, declaringClass.getClassLoader());
+        } catch (ClassNotFoundException missing) {
+            NoClassDefFoundError error = new NoClassDefFoundError(name);
+            error.initCause(missing);
+            throw error;
+        }
+    }
+
     private static String descriptor(Class<?> type) {
         if (!type.isPrimitive()) {
             String name = type.getName().replace('.', '/');
