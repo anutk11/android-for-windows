@@ -15,6 +15,8 @@ import subprocess
 import sys
 import urllib.request
 import zlib
+import zipfile
+import hashlib
 
 APPS = [
     ("vanilla_music",      "https://f-droid.org/repo/ch.blinkenlights.android.vanilla_13200.apk"),
@@ -165,6 +167,30 @@ def analyze_errors(stdout: str, stderr: str) -> dict:
     }
 
 
+def native_inventory(apk: str) -> dict:
+    """Read ABI inventory without changing or repacking the original APK."""
+    result = {}
+    with zipfile.ZipFile(apk) as archive:
+        for info in archive.infolist():
+            parts = info.filename.split("/")
+            if len(parts) == 3 and parts[0] == "lib" and parts[2].endswith(".so"):
+                result.setdefault(parts[1], []).append(parts[2])
+    return {abi: sorted(set(names)) for abi, names in sorted(result.items())}
+
+
+def native_evidence(stdout: str, stderr: str) -> dict:
+    lines = (stdout + "\n" + stderr).splitlines()
+    return {
+        "arm64_routes": [l.strip() for l in lines if "[afw] ARM64 auto load:" in l],
+        "arm64_bindings": [l.strip() for l in lines if "[afw] ARM64 named exports:" in l],
+        "arm64_calls": [l.strip() for l in lines if "[afw] ARM64 native first return:" in l],
+        "arm64_faults": [l.strip() for l in lines if "[arm64]" in l and any(
+            k in l.lower() for k in ("unsupported", "unresolved", "failed", "malformed", "fault"))][:40],
+        "native_errors": [l.strip() for l in lines if
+                          "UnsatisfiedLinkError" in l or "refusing to run" in l][:20],
+    }
+
+
 def run_probe_cmd(label: str, cmd: list, bmp: str, png_dest: str, timeout: int = 60) -> dict:
     try:
         os.remove(bmp)
@@ -302,6 +328,10 @@ def main():
                 real_url = resolve_url(url)
                 download_with_timeout(real_url, apk, timeout=60)
                 print(f"[probe] downloaded {os.path.getsize(apk)} bytes from {real_url}", flush=True)
+                inventory = native_inventory(apk)
+                with open(apk, "rb") as stream:
+                    digest = hashlib.sha256(stream.read()).hexdigest()
+                print(f"[probe] original APK sha256={digest}, native ABI inventory={inventory}", flush=True)
             except Exception as e:
                 print(f"[probe] download failed: {e}", flush=True)
                 report_apps.append({"app": name, "launch_ok": False, "functional_ok": False, "reasons": [f"download failed: {e}"]})
@@ -365,6 +395,10 @@ def main():
                 last = steps[-1]
                 entry = {
                     "app": name,
+                    "apk_sha256": digest,
+                    "apk_url": real_url,
+                    "native_inventory": inventory,
+                    "native_evidence": [native_evidence(s["stdout"], s["stderr"]) for s in steps],
                     "launch_ok": launch_ok,
                     "functional_ok": func_ok,
                     "rc": last["rc"],
@@ -380,6 +414,8 @@ def main():
                     "reasons": reasons,
                 }
                 report_apps.append(entry)
+                if name in ("mupdf_viewer", "antennapod"):
+                    print(f"[probe] native evidence {name}: " + json.dumps(entry["native_evidence"]), flush=True)
             except subprocess.TimeoutExpired as te:
                 print(f"[probe] {name} TIMEOUT (60s)", flush=True)
                 if te.stdout:
