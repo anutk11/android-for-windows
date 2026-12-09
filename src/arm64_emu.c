@@ -17,17 +17,24 @@
 #define PT_DYNAMIC           2
 #define DT_NULL              0
 #define DT_PLTRELSZ          2
+#define DT_HASH              4
 #define DT_STRTAB            5
 #define DT_SYMTAB            6
 #define DT_RELA              7
 #define DT_RELASZ            8
 #define DT_RELAENT           9
 #define DT_STRSZ             10
+#define DT_SYMENT            11
+#define DT_PLTREL            20
 #define DT_JMPREL            23
 #define DT_INIT_ARRAY        25
 #define DT_INIT_ARRAYSZ      27
 #define DT_RELRSZ            35
 #define DT_RELR              36
+#define DT_RELRENT           37
+#define DT_GNU_HASH          0x6ffffef5
+#define DT_ANDROID_RELA      0x60000011
+#define DT_ANDROID_RELASZ    0x60000012
 
 #define R_AARCH64_ABS64      257
 #define R_AARCH64_GLOB_DAT   1025
@@ -87,7 +94,10 @@ typedef struct {
     const char      *strtab;
     size_t           strsz;
     size_t           nsyms;
+    uint32_t         dependencies; /* bit per directly referenced library slot */
 } arm64_lib;
+
+_Static_assert(MAX_ARM64_LIBS <= 32, "dependency mask must cover all library slots");
 
 static arm64_lib g_libs[MAX_ARM64_LIBS];
 static char      g_imports[MAX_ARM64_IMPORTS][96];
@@ -146,6 +156,73 @@ static int in_range_u64(uint64_t base, size_t total, uint64_t off, uint64_t len)
     return 1;
 }
 
+
+/* ELF dynamic symbol counts must come from hash metadata when available,
+ * not from padding between .dynsym and .dynstr. The caller supplies an
+ * upper bound based on the mapped image and adjacent string table. */
+static uint32_t arm64_read_u32(const uint8_t *p) {
+    uint32_t v;
+    memcpy(&v, p, sizeof v);
+    return v;
+}
+static int arm64_sysv_hash_count(const arm64_lib *lib, uint64_t va,
+                               size_t limit, size_t *count) {
+    const uint8_t *p;
+    uint32_t nbucket, nchain;
+    uint64_t words;
+    if (!in_range_u64(lib->min_vaddr, lib->memsz, va, 8)) return -1;
+    p = lib->mem + (va - lib->min_vaddr);
+    nbucket = arm64_read_u32(p);
+    nchain = arm64_read_u32(p + 4);
+    if (!nbucket || !nchain || nchain > limit) return -1;
+    words = 2ULL + nbucket + nchain;
+    if (!in_range_u64(lib->min_vaddr, lib->memsz, va, words * 4ULL)) return -1;
+    /* A valid bucket or chain index is either STN_UNDEF (0) or < nchain. */
+    for (uint64_t i = 2; i < words; i++) {
+        if (arm64_read_u32(p + i * 4ULL) >= nchain) return -1;
+    }
+    *count = nchain;
+    return 0;
+}
+static int arm64_gnu_hash_count(const arm64_lib *lib, uint64_t va,
+                              size_t limit, size_t *count) {
+    const uint8_t *p, *buckets, *chains;
+    uint32_t nbucket, symoffset, bloom_size, bloom_shift, highest = 0;
+    uint64_t fixed_size;
+    size_t chain_capacity, index;
+    if (!in_range_u64(lib->min_vaddr, lib->memsz, va, 16)) return -1;
+    p = lib->mem + (va - lib->min_vaddr);
+    nbucket = arm64_read_u32(p);
+    symoffset = arm64_read_u32(p + 4);
+    bloom_size = arm64_read_u32(p + 8);
+    bloom_shift = arm64_read_u32(p + 12);
+    if (!nbucket || !symoffset || symoffset > limit || !bloom_size ||
+        (bloom_size & (bloom_size - 1)) || bloom_shift >= 32) return -1;
+    /* ELF64 bloom words are 8 bytes. Use widened arithmetic before adding. */
+    fixed_size = 16ULL + (uint64_t)bloom_size * 8ULL + (uint64_t)nbucket * 4ULL;
+    if (!in_range_u64(lib->min_vaddr, lib->memsz, va, fixed_size)) return -1;
+    buckets = p + 16ULL + (uint64_t)bloom_size * 8ULL;
+    chains = p + fixed_size;
+    for (uint32_t i = 0; i < nbucket; i++) {
+        uint32_t b = arm64_read_u32(buckets + (uint64_t)i * 4ULL);
+        if (b && (b < symoffset || b >= limit)) return -1;
+        if (b > highest) highest = b;
+    }
+    if (!highest) { *count = symoffset; return 0; }
+    /* GNU hash orders hashed symbols by bucket. The highest starting index
+     * therefore belongs to the final chain. Bound its walk by both the
+     * symbol table capacity and the available chain bytes. */
+    chain_capacity = (lib->memsz - (size_t)(va - lib->min_vaddr) - (size_t)fixed_size) / 4;
+    for (index = (size_t)(highest - symoffset);
+         index < chain_capacity && index < limit - symoffset; index++) {
+        if (arm64_read_u32(chains + index * 4) & 1u) {
+            *count = (size_t)symoffset + index + 1;
+            return 0;
+        }
+    }
+    return -1;
+}
+
 static const char *lib_sym_name(const arm64_lib *lib, uint32_t st_name) {
     const char *p;
     if (!lib || !lib->strtab || st_name >= lib->strsz) return NULL;
@@ -155,7 +232,7 @@ static const char *lib_sym_name(const arm64_lib *lib, uint32_t st_name) {
 }
 
 /* Caller must hold afw_libs_rdlock or afw_libs_wrlock */
-static uint64_t find_global_arm64_sym_locked(const char *name) {
+static uint64_t find_global_arm64_sym_locked(const char *name, int *provider) {
     int i;
     if (!name || !name[0]) return 0;
     for (i = 0; i < MAX_ARM64_LIBS; i++) {
@@ -167,20 +244,31 @@ static uint64_t find_global_arm64_sym_locked(const char *name) {
             memcpy(&s, &g_libs[i].symtab[j], sizeof s);
             if (s.st_shndx == 0 || s.st_value == 0) continue;
             nm = lib_sym_name(&g_libs[i], s.st_name);
-            if (nm && strcmp(nm, name) == 0)
+            if (nm && strcmp(nm, name) == 0) {
+                *provider = i;
                 return g_libs[i].bias + s.st_value;
+            }
         }
     }
     return 0;
 }
 
 /* Caller must hold afw_libs_wrlock */
-static uint64_t register_import_locked(const char *name) {
-    int i;
+static uint64_t register_import_locked(arm64_lib *consumer, const char *name,
+                                       int64_t addend) {
+    int i, provider = -1;
     uint64_t cross;
     if (!name || !name[0]) return 0;
-    cross = find_global_arm64_sym_locked(name);
-    if (cross) return cross;
+    cross = find_global_arm64_sym_locked(name, &provider);
+    if (cross) {
+        /* Real ELF S + A; keep the provider alive as long as this consumer
+         * contains direct references. Both operations are under the write lock. */
+        consumer->dependencies |= UINT32_C(1) << (unsigned)provider;
+        return cross + (uint64_t)addend;
+    }
+    /* A synthetic host-call sentinel cannot represent an offset into data
+     * or code. Do not silently discard a nonzero addend or truncate names. */
+    if (addend != 0 || strlen(name) >= sizeof g_imports[0]) return 0;
     for (i = 0; i < g_nimports; i++) {
         if (strcmp(g_imports[i], name) == 0)
             return ARM64_IMPORT_BASE + (uint64_t)i * 4ULL;
@@ -191,7 +279,7 @@ static uint64_t register_import_locked(const char *name) {
 }
 
 /* Caller must hold afw_libs_wrlock */
-static void apply_rela_table_locked(arm64_lib *lib, const elf64_rela *rela, size_t count) {
+static int apply_rela_table_locked(arm64_lib *lib, const elf64_rela *rela, size_t count) {
     size_t i;
     for (i = 0; i < count; i++) {
         elf64_rela r;
@@ -201,7 +289,8 @@ static void apply_rela_table_locked(arm64_lib *lib, const elf64_rela *rela, size
         rtype = (uint32_t)(r.r_info & 0xFFFFFFFFULL);
         symi  = (uint32_t)(r.r_info >> 32);
         off   = r.r_offset;
-        if (!in_range_u64(lib->min_vaddr, lib->memsz, off, 8)) continue;
+        if (rtype == 0) continue; /* R_AARCH64_NONE has no destination. */
+        if (!in_range_u64(lib->min_vaddr, lib->memsz, off, 8)) return -1;
         dst_a = (uint64_t)(uintptr_t)(lib->mem + (off - lib->min_vaddr));
 
         if (rtype == R_AARCH64_RELATIVE) {
@@ -214,12 +303,115 @@ static void apply_rela_table_locked(arm64_lib *lib, const elf64_rela *rela, size
                 if (s.st_shndx != 0) {
                     val = lib->bias + s.st_value + (uint64_t)r.r_addend;
                 } else {
-                    val = register_import_locked(lib_sym_name(lib, s.st_name));
+                    val = register_import_locked(lib, lib_sym_name(lib, s.st_name), r.r_addend);
+                    if (!val) return -1;
                 }
                 memcpy((void *)(uintptr_t)dst_a, &val, 8);
-            }
+            } else return -1;
+        } else return -1; /* Unsupported relocations cannot be reported as loaded. */
+    }
+    return 0;
+}
+
+
+/* APS2 packed RELA records: signed LEB128 values in relocation groups.
+ * Format reference: Android bionic linker/linker_reloc_iterators.h
+ * (blob c6a8cf620ab2f7d3ea1c7e921f12e06743265fa2).
+ * Independent C implementation; every read and delta is checked. */
+static int aps2_sleb(const uint8_t **cursor, const uint8_t *end, int64_t *out) {
+    uint64_t value = 0;
+    for (unsigned i = 0; i < 10; ++i) {
+        uint8_t byte, payload;
+        unsigned shift = i * 7u;
+        if (*cursor == end) return -1;
+        byte = *(*cursor)++;
+        payload = byte & 0x7fu;
+        if (i == 9 && (payload != 0 && payload != 0x7f)) return -1;
+        if (i == 9) value |= (uint64_t)(payload & 1u) << 63;
+        else value |= (uint64_t)payload << shift;
+        if (!(byte & 0x80u)) {
+            if (i < 9 && (byte & 0x40u))
+                value |= UINT64_MAX << (shift + 7u);
+            /* Avoid a conversion of out-of-range unsigned values to signed. */
+            *out = value <= INT64_MAX ? (int64_t)value :
+                   -1 - (int64_t)(UINT64_MAX - value);
+            return 0;
         }
     }
+    return -1;
+}
+static int aps2_add_signed(int64_t *a, int64_t b) {
+    if ((b > 0 && *a > INT64_MAX - b) ||
+        (b < 0 && *a < INT64_MIN - b)) return -1;
+    *a += b;
+    return 0;
+}
+static int aps2_add_offset(uint64_t *a, int64_t b) {
+    if (b < 0) {
+        uint64_t magnitude = 0ULL - (uint64_t)b;
+        if (*a < magnitude) return -1;
+        *a -= magnitude;
+    } else {
+        if (*a > UINT64_MAX - (uint64_t)b) return -1;
+        *a += (uint64_t)b;
+    }
+    return 0;
+}
+/* Caller holds the library write lock. Read from a private copy so a
+ * relocation cannot modify the compressed stream while it is decoded. */
+static int apply_aps2_locked(arm64_lib *lib, uint64_t va, uint64_t size) {
+    uint8_t *encoded;
+    const uint8_t *p, *end;
+    int64_t count, initial, addend = 0;
+    uint64_t offset, remaining;
+    int result = -1;
+    if (size < 4 || !in_range_u64(lib->min_vaddr, lib->memsz, va, size))
+        return -1;
+    encoded = (uint8_t *)malloc((size_t)size);
+    if (!encoded) return -1;
+    memcpy(encoded, lib->mem + (va - lib->min_vaddr), (size_t)size);
+    if (memcmp(encoded, "APS2", 4) != 0) goto finish;
+    p = encoded + 4;
+    end = encoded + (size_t)size;
+    if (aps2_sleb(&p, end, &count) || aps2_sleb(&p, end, &initial) ||
+        count < 0 || initial < 0 ||
+        (uint64_t)count > lib->memsz / 8u) goto finish;
+    remaining = (uint64_t)count;
+    offset = (uint64_t)initial;
+    while (remaining) {
+        int64_t n, flags, stride = 0, info = 0, delta;
+        if (aps2_sleb(&p, end, &n) || aps2_sleb(&p, end, &flags) ||
+            n <= 0 || (uint64_t)n > remaining ||
+            flags < 0 || flags > 15 || ((flags & 4) && !(flags & 8)))
+            goto finish;
+        if ((flags & 2) && aps2_sleb(&p, end, &stride)) goto finish;
+        if ((flags & 1) && aps2_sleb(&p, end, &info)) goto finish;
+        if (!(flags & 8)) addend = 0;
+        else if (flags & 4) {
+            if (aps2_sleb(&p, end, &delta) || aps2_add_signed(&addend, delta))
+                goto finish;
+        }
+        for (int64_t i = 0; i < n; ++i) {
+            elf64_rela r;
+            if (!(flags & 2) && aps2_sleb(&p, end, &stride)) goto finish;
+            if (aps2_add_offset(&offset, stride)) goto finish;
+            if (!(flags & 1) && aps2_sleb(&p, end, &info)) goto finish;
+            if ((flags & 8) && !(flags & 4)) {
+                if (aps2_sleb(&p, end, &delta) || aps2_add_signed(&addend, delta))
+                    goto finish;
+            }
+            r.r_offset = offset;
+            r.r_info = (uint64_t)info;
+            r.r_addend = addend;
+            if (apply_rela_table_locked(lib, &r, 1)) goto finish;
+        }
+        remaining -= (uint64_t)n;
+    }
+    /* Require an exact stream; no silently ignored trailing relocations. */
+    if (p == end) result = 0;
+finish:
+    free(encoded);
+    return result;
 }
 
 SYSV int32_t afw_arm64_load(const char *path) {
@@ -227,9 +419,9 @@ SYSV int32_t afw_arm64_load(const char *path) {
     long fsz;
     uint8_t *filebuf = NULL;
     elf64_ehdr eh;
-    uint64_t min_va = UINT64_MAX, max_va = 0, dyn_va = 0, dyn_sz = 0;
+    uint64_t min_va = UINT64_MAX, max_va = 0, dyn_va = 0, dyn_sz = 0, dyn_off = 0;
     uint64_t init_arr_va = 0, init_arr_sz = 0;
-    int slot = -1, i;
+    int slot = -1, i, imports_before;
     arm64_lib tmp;
     uint8_t *lib_mem = NULL;
     size_t lib_memsz = 0;
@@ -247,9 +439,9 @@ SYSV int32_t afw_arm64_load(const char *path) {
         f = (FILE *)afw_os_fopen_utf8(open_path, "rb");
     }
     if (!f) return -3;
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return -4; }
     fsz = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return -4; }
     if (fsz < (long)sizeof eh || fsz > 128 * 1024 * 1024) { fclose(f); return -4; }
     filebuf = (uint8_t *)malloc((size_t)fsz);
     if (!filebuf || fread(filebuf, 1, (size_t)fsz, f) != (size_t)fsz) {
@@ -258,12 +450,15 @@ SYSV int32_t afw_arm64_load(const char *path) {
     fclose(f);
 
     memcpy(&eh, filebuf, sizeof eh);
-    if (memcmp(eh.e_ident, "\x7f""ELF", 4) != 0 || eh.e_ident[4] != 2 || eh.e_machine != EM_AARCH64) {
+    /* Only little-endian ELF64 shared objects, not executables or relocatable files. */
+    if (memcmp(eh.e_ident, "\x7f""ELF", 4) != 0 || eh.e_ident[4] != 2 ||
+        eh.e_ident[5] != 1 || eh.e_ident[6] != 1 || eh.e_type != 3 ||
+        eh.e_version != 1 || eh.e_ehsize != sizeof(elf64_ehdr) || eh.e_machine != EM_AARCH64) {
         free(filebuf);
         return -6;
     }
-    if (eh.e_phentsize < sizeof(elf64_phdr) ||
-        eh.e_phoff > (uint64_t)fsz ||
+    if (eh.e_phentsize != sizeof(elf64_phdr) || eh.e_phnum == 0 ||
+        eh.e_phoff < sizeof(elf64_ehdr) || eh.e_phoff > (uint64_t)fsz ||
         (uint64_t)eh.e_phnum * eh.e_phentsize > (uint64_t)fsz - eh.e_phoff) {
         free(filebuf);
         return -7;
@@ -272,21 +467,49 @@ SYSV int32_t afw_arm64_load(const char *path) {
     for (i = 0; i < eh.e_phnum; i++) {
         elf64_phdr ph;
         memcpy(&ph, filebuf + eh.e_phoff + (size_t)i * eh.e_phentsize, sizeof ph);
-        if (ph.p_type == PT_LOAD && ph.p_memsz > 0) {
-            if (ph.p_memsz > UINT64_MAX - ph.p_vaddr) {
+        if (ph.p_type == PT_LOAD || ph.p_type == PT_DYNAMIC) {
+            /* Validate before allocating or copying: a malformed segment must not
+             * become a silently zero-filled library. Check subtraction first. */
+            if (ph.p_filesz > ph.p_memsz ||
+                (ph.p_filesz && (ph.p_offset > (uint64_t)fsz ||
+                 ph.p_filesz > (uint64_t)fsz - ph.p_offset)) ||
+                (ph.p_align > 1 && ((ph.p_align & (ph.p_align - 1)) != 0 ||
+                 (ph.p_vaddr & (ph.p_align - 1)) != (ph.p_offset & (ph.p_align - 1)))) ||
+                ph.p_memsz > UINT64_MAX - ph.p_vaddr) {
                 free(filebuf);
                 return -8;
             }
+        }
+        if (ph.p_type == PT_LOAD && ph.p_memsz > 0) {
             if (ph.p_vaddr < min_va) min_va = ph.p_vaddr;
             if (ph.p_vaddr + ph.p_memsz > max_va) max_va = ph.p_vaddr + ph.p_memsz;
         } else if (ph.p_type == PT_DYNAMIC) {
+            if (dyn_sz != 0 || ph.p_filesz == 0 || ph.p_filesz % sizeof(elf64_dyn) != 0) {
+                free(filebuf); return -8;
+            }
             dyn_va = ph.p_vaddr;
-            dyn_sz = ph.p_memsz;
+            dyn_sz = ph.p_filesz;
+            dyn_off = ph.p_offset;
         }
     }
     if (min_va == UINT64_MAX || max_va <= min_va || max_va - min_va > 256ULL * 1024ULL * 1024ULL) {
         free(filebuf);
         return -8;
+    }
+
+    if (dyn_sz) {
+        int covered = 0;
+        for (i = 0; i < eh.e_phnum; i++) {
+            elf64_phdr ph;
+            memcpy(&ph, filebuf + eh.e_phoff + (size_t)i * eh.e_phentsize, sizeof ph);
+            if (ph.p_type == PT_LOAD && dyn_va >= ph.p_vaddr && dyn_off >= ph.p_offset &&
+                dyn_va - ph.p_vaddr == dyn_off - ph.p_offset &&
+                dyn_va - ph.p_vaddr <= ph.p_filesz &&
+                dyn_sz <= ph.p_filesz - (dyn_va - ph.p_vaddr)) {
+                covered = 1; break;
+            }
+        }
+        if (!covered) { free(filebuf); return -8; }
     }
 
     memset(&tmp, 0, sizeof tmp);
@@ -296,7 +519,11 @@ SYSV int32_t afw_arm64_load(const char *path) {
         return -8;
     }
     tmp.memsz = (size_t)((max_va - tmp.min_vaddr + 0xFFFULL) & ~0xFFFULL);
-    tmp.mem = (uint8_t *)calloc(1, tmp.memsz);
+    /* AArch64 ADRP derives a 4 KiB page address from the actual PC.
+     * Since guest addresses are host addresses, a page-aligned virtual
+     * base requires a page-aligned host allocation too. calloc does not
+     * provide that guarantee and can silently misaddress constant data. */
+    tmp.mem = (uint8_t *)afw_os_aligned_alloc_zero(4096u, tmp.memsz);
     if (!tmp.mem) { free(filebuf); return -9; }
     tmp.bias = (uint64_t)(uintptr_t)tmp.mem - tmp.min_vaddr;
 
@@ -318,55 +545,100 @@ SYSV int32_t afw_arm64_load(const char *path) {
     for (i = 0; i < MAX_ARM64_LIBS; i++) if (!g_libs[i].used) { slot = i; break; }
     if (slot < 0) {
         afw_libs_wrunlock();
-        free(tmp.mem);
+        afw_os_aligned_free(tmp.mem);
         return -2;
     }
 
-    /* Parse PT_DYNAMIC */
-    if (dyn_sz > 0 && in_range_u64(tmp.min_vaddr, tmp.memsz, dyn_va, dyn_sz)) {
+    imports_before = g_nimports;
+    /* Parse PT_DYNAMIC. Its file-backed range was validated above. */
+    if (dyn_sz > 0) {
         const uint8_t *dyn_base = tmp.mem + (dyn_va - tmp.min_vaddr);
         uint64_t sym_va = 0, str_va = 0, str_sz = 0, rela_va = 0, relasz = 0, jmprel_va = 0, pltrelsz = 0;
         uint64_t relr_va = 0, relrsz = 0;
+        uint64_t relaent = sizeof(elf64_rela), relrent = 8, pltrel = DT_RELA;
+        uint64_t syment = sizeof(elf64_sym), hash_va = 0, gnu_hash_va = 0;
+        uint64_t aps2_va = 0, aps2_size = 0;
+        int have_aps2 = 0, have_aps2_size = 0;
+        int terminated = 0, have_sym = 0, have_str = 0, have_strsz = 0;
+        int have_hash = 0, have_gnu_hash = 0;
         for (size_t k = 0; k * sizeof(elf64_dyn) + sizeof(elf64_dyn) <= (size_t)dyn_sz; k++) {
             elf64_dyn dk;
             memcpy(&dk, dyn_base + k * sizeof(elf64_dyn), sizeof dk);
-            if (dk.d_tag == DT_NULL) break;
+            if (dk.d_tag == DT_NULL) { terminated = 1; break; }
             switch (dk.d_tag) {
-            case DT_SYMTAB:      sym_va = dk.d_val; break;
-            case DT_STRTAB:      str_va = dk.d_val; break;
-            case DT_STRSZ:       str_sz = dk.d_val; break;
+            case DT_SYMTAB:      sym_va = dk.d_val; have_sym = 1; break;
+            case DT_STRTAB:      str_va = dk.d_val; have_str = 1; break;
+            case DT_STRSZ:       str_sz = dk.d_val; have_strsz = 1; break;
+            case DT_SYMENT:      syment = dk.d_val; break;
+            case DT_HASH:        hash_va = dk.d_val; have_hash = 1; break;
+            case DT_GNU_HASH:    gnu_hash_va = dk.d_val; have_gnu_hash = 1; break;
+            case DT_ANDROID_RELA:   aps2_va = dk.d_val; have_aps2 = 1; break;
+            case DT_ANDROID_RELASZ: aps2_size = dk.d_val; have_aps2_size = 1; break;
             case DT_RELA:        rela_va = dk.d_val; break;
             case DT_RELASZ:      relasz = dk.d_val; break;
+            case DT_RELAENT:     relaent = dk.d_val; break;
+            case DT_PLTREL:      pltrel = dk.d_val; break;
             case DT_JMPREL:      jmprel_va = dk.d_val; break;
             case DT_PLTRELSZ:    pltrelsz = dk.d_val; break;
             case DT_RELR:        relr_va = dk.d_val; break;
             case DT_RELRSZ:      relrsz = dk.d_val; break;
+            case DT_RELRENT:     relrent = dk.d_val; break;
             case DT_INIT_ARRAY:  init_arr_va = dk.d_val; break;
             case DT_INIT_ARRAYSZ:init_arr_sz = dk.d_val; break;
             default: break;
             }
         }
-        if (in_range_u64(tmp.min_vaddr, tmp.memsz, sym_va, 1) &&
-            in_range_u64(tmp.min_vaddr, tmp.memsz, str_va, 1)) {
-            size_t max_str = tmp.memsz - (size_t)(str_va - tmp.min_vaddr);
+        if (!terminated || have_aps2 != have_aps2_size ||
+            (have_aps2 && (aps2_size < 4 ||
+                           !in_range_u64(tmp.min_vaddr, tmp.memsz, aps2_va, aps2_size))) ||
+            (relasz && (relaent != sizeof(elf64_rela) || relasz % sizeof(elf64_rela) != 0 ||
+                        !in_range_u64(tmp.min_vaddr, tmp.memsz, rela_va, relasz))) ||
+            (pltrelsz && (pltrel != DT_RELA || pltrelsz % sizeof(elf64_rela) != 0 ||
+                          !in_range_u64(tmp.min_vaddr, tmp.memsz, jmprel_va, pltrelsz))) ||
+            (relrsz && (relrent != 8 || relrsz % 8 != 0 ||
+                        !in_range_u64(tmp.min_vaddr, tmp.memsz, relr_va, relrsz))) ||
+            (init_arr_sz && (init_arr_sz % 8 != 0 ||
+                             !in_range_u64(tmp.min_vaddr, tmp.memsz, init_arr_va, init_arr_sz))))
+            goto invalid_dynamic;
+        if (have_sym || have_str || have_strsz || have_hash || have_gnu_hash) {
+            size_t limit, nsysv = 0, ngnu = 0;
+            if (!have_sym || !have_str || !have_strsz || !str_sz ||
+                syment != sizeof(elf64_sym) ||
+                !in_range_u64(tmp.min_vaddr, tmp.memsz, sym_va, sizeof(elf64_sym)) ||
+                !in_range_u64(tmp.min_vaddr, tmp.memsz, str_va, str_sz))
+                goto invalid_dynamic;
+            /* Distinct non-overlapping symbol and string tables. */
+            if (str_va <= sym_va && sym_va - str_va < str_sz) goto invalid_dynamic;
+            limit = (tmp.memsz - (size_t)(sym_va - tmp.min_vaddr)) / sizeof(elf64_sym);
+            if (str_va > sym_va && (str_va - sym_va) / sizeof(elf64_sym) < limit)
+                limit = (size_t)((str_va - sym_va) / sizeof(elf64_sym));
+            if (!limit) goto invalid_dynamic;
+            if (have_hash && arm64_sysv_hash_count(&tmp, hash_va, limit, &nsysv) != 0)
+                goto invalid_dynamic;
+            if (have_gnu_hash && arm64_gnu_hash_count(&tmp, gnu_hash_va,
+                                                     nsysv ? nsysv : limit, &ngnu) != 0)
+                goto invalid_dynamic;
             tmp.symtab = (const elf64_sym *)(tmp.mem + (sym_va - tmp.min_vaddr));
             tmp.strtab = (const char *)(tmp.mem + (str_va - tmp.min_vaddr));
-            tmp.strsz  = (str_sz > 0 && str_sz <= max_str) ? (size_t)str_sz : max_str;
-            if (str_va > sym_va)
-                tmp.nsyms = (size_t)((str_va - sym_va) / sizeof(elf64_sym));
-            else
-                tmp.nsyms = (tmp.memsz - (size_t)(sym_va - tmp.min_vaddr)) / sizeof(elf64_sym);
+            tmp.strsz = (size_t)str_sz;
+            /* Legacy hashless objects retain the previous bounded heuristic;
+             * the hash-derived count is authoritative whenever present. */
+            tmp.nsyms = nsysv ? nsysv : (ngnu ? ngnu : limit);
         }
         if (relrsz >= 8 && in_range_u64(tmp.min_vaddr, tmp.memsz, relr_va, relrsz)) {
             const uint8_t *rp = tmp.mem + (relr_va - tmp.min_vaddr);
             size_t cnt = (size_t)(relrsz / 8u);
             uint64_t where = 0;
+            int have_base = 0;
             for (size_t k = 0; k < cnt; k++) {
                 uint64_t e = 0;
                 memcpy(&e, rp + k * 8u, 8);
                 if ((e & 1ULL) == 0) {
                     where = e;
-                    if (in_range_u64(tmp.min_vaddr, tmp.memsz, where, 8)) {
+                    if ((where & 7ULL) || where > UINT64_MAX - 8 ||
+                        !in_range_u64(tmp.min_vaddr, tmp.memsz, where, 8)) goto invalid_dynamic;
+                    have_base = 1;
+                    {
                         uint8_t *wp = tmp.mem + (where - tmp.min_vaddr);
                         uint64_t v = 0;
                         memcpy(&v, wp, 8);
@@ -375,10 +647,12 @@ SYSV int32_t afw_arm64_load(const char *path) {
                     }
                     where += 8;
                 } else {
+                    if (!have_base || where > UINT64_MAX - 63ULL * 8ULL) goto invalid_dynamic;
                     for (int b = 1; b < 64; b++) {
                         if (e & (1ULL << b)) {
                             uint64_t a = where + (uint64_t)(b - 1) * 8ULL;
-                            if (in_range_u64(tmp.min_vaddr, tmp.memsz, a, 8)) {
+                            if (!in_range_u64(tmp.min_vaddr, tmp.memsz, a, 8)) goto invalid_dynamic;
+                            {
                                 uint8_t *wp = tmp.mem + (a - tmp.min_vaddr);
                                 uint64_t v = 0;
                                 memcpy(&v, wp, 8);
@@ -391,13 +665,15 @@ SYSV int32_t afw_arm64_load(const char *path) {
                 }
             }
         }
+        if (have_aps2 && apply_aps2_locked(&tmp, aps2_va, aps2_size) != 0)
+            goto invalid_dynamic;
         if (relasz >= sizeof(elf64_rela) && in_range_u64(tmp.min_vaddr, tmp.memsz, rela_va, relasz)) {
-            apply_rela_table_locked(&tmp, (const elf64_rela *)(tmp.mem + (rela_va - tmp.min_vaddr)),
-                                    (size_t)(relasz / sizeof(elf64_rela)));
+            if (apply_rela_table_locked(&tmp, (const elf64_rela *)(tmp.mem + (rela_va - tmp.min_vaddr)),
+                                        (size_t)(relasz / sizeof(elf64_rela))) != 0) goto invalid_dynamic;
         }
         if (pltrelsz >= sizeof(elf64_rela) && in_range_u64(tmp.min_vaddr, tmp.memsz, jmprel_va, pltrelsz)) {
-            apply_rela_table_locked(&tmp, (const elf64_rela *)(tmp.mem + (jmprel_va - tmp.min_vaddr)),
-                                    (size_t)(pltrelsz / sizeof(elf64_rela)));
+            if (apply_rela_table_locked(&tmp, (const elf64_rela *)(tmp.mem + (jmprel_va - tmp.min_vaddr)),
+                                        (size_t)(pltrelsz / sizeof(elf64_rela))) != 0) goto invalid_dynamic;
         }
     }
 
@@ -425,6 +701,14 @@ SYSV int32_t afw_arm64_load(const char *path) {
     }
 
     return slot + 1;
+
+invalid_dynamic:
+    /* No slot was published. Undo import entries allocated by this attempt. */
+    g_nimports = imports_before;
+    afw_libs_wrunlock();
+    afw_os_aligned_free(tmp.mem);
+    fprintf(stderr, "[arm64] malformed or unsupported ELF dynamic metadata\n");
+    return -10;
 }
 
 SYSV int32_t afw_arm64_unload(int32_t handle) {
@@ -439,12 +723,20 @@ SYSV int32_t afw_arm64_unload(int32_t handle) {
         afw_libs_wrunlock();
         return -2; /* EBUSY: guest execution active */
     }
+    /* Other loaded libraries may contain relocated pointers into this one. */
+    for (int i = 0; i < MAX_ARM64_LIBS; ++i) {
+        if (g_libs[i].used &&
+            (g_libs[i].dependencies & (UINT32_C(1) << (unsigned)(handle - 1)))) {
+            afw_libs_wrunlock();
+            return -2; /* EBUSY: live dependent library */
+        }
+    }
     mem_to_free = g_libs[handle - 1].mem;
     memset(&g_libs[handle - 1], 0, sizeof g_libs[handle - 1]);
     afw_libs_wrunlock();
 
     afw_arm64_jit_flush_all();
-    free(mem_to_free);
+    afw_os_aligned_free(mem_to_free);
     return 0;
 }
 
@@ -683,7 +975,7 @@ static uint64_t fcvtzu_sat(double dv, int sf) {
     }
 }
 
-static void handle_import_call(arm64_cpu *c, uint64_t idx) {
+static int handle_import_call(arm64_cpu *c, uint64_t idx) {
     char nm[96];
     nm[0] = '\0';
     afw_libs_rdlock();
@@ -692,7 +984,39 @@ static void handle_import_call(arm64_cpu *c, uint64_t idx) {
         nm[sizeof(nm) - 1] = '\0';
     }
     afw_libs_rdunlock();
-    if (!nm[0]) { c->x[0] = 0; return; }
+    if (!nm[0]) return -1;
+
+    /* Bionic FORTIFY supplies object sizes, not guest-memory permissions.
+     * Check its contract before invoking a host routine. SIZE_MAX means
+     * that the caller has no known compile-time object bound. */
+    if (strcmp(nm, "__memcpy_chk") == 0 || strcmp(nm, "__memmove_chk") == 0 ||
+        strcmp(nm, "__memset_chk") == 0) {
+        if (c->x[2] > c->x[3] ||
+            (c->x[2] && (!c->x[0] || (!c->x[1] && strcmp(nm, "__memset_chk") != 0))))
+            goto fortify_failure;
+    } else if (strcmp(nm, "__strlen_chk") == 0) {
+        const char *str = (const char *)(uintptr_t)c->x[0];
+        if (!str || (c->x[1] != SIZE_MAX && !memchr(str, 0, (size_t)c->x[1])))
+            goto fortify_failure;
+    } else if (strcmp(nm, "__strcpy_chk") == 0 || strcmp(nm, "__strcat_chk") == 0) {
+        char *dst = (char *)(uintptr_t)c->x[0];
+        const char *str = (const char *)(uintptr_t)c->x[1];
+        size_t cap = (size_t)c->x[2];
+        if (!dst || !str) goto fortify_failure;
+        if (cap != SIZE_MAX) {
+            size_t used = 0;
+            if (strcmp(nm, "__strcat_chk") == 0) {
+                const char *nul = (const char *)memchr(dst, 0, cap);
+                if (!nul) goto fortify_failure;
+                used = (size_t)(nul - dst);
+            }
+            /* Inspect only up to the remaining destination capacity.
+             * Do not modify the destination before the bound is established. */
+            size_t i = 0;
+            while (i < cap - used && str[i]) ++i;
+            if (i == cap - used) goto fortify_failure;
+        }
+    }
 
     /* String & memory functions (including Bionic FORTIFY variants, NULL/zero-len safe) */
     if (strcmp(nm, "strlen") == 0 || strcmp(nm, "__strlen_chk") == 0) {
@@ -880,17 +1204,24 @@ static void handle_import_call(arm64_cpu *c, uint64_t idx) {
         c->x[0] = 0;
     } else if (strcmp(nm, "__stack_chk_fail") == 0 || strcmp(nm, "abort") == 0) {
         fprintf(stderr, "[arm64] guest called %s\n", nm);
-        c->pc = ARM64_RET_SENTINEL;
-        c->x[0] = (uint64_t)-1;
+        return -1;
     } else {
         c->x[0] = 0;
     }
+    return 0;
+
+fortify_failure:
+    fprintf(stderr, "[arm64] FORTIFY bounds violation: %s\n", nm);
+    return -1;
 }
 
-SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
+static int32_t arm64_exec_impl(uint64_t fn_addr,
                             const uint64_t xargs[8], const double dargs[8],
                             afw_arm64_jni_cb jni_cb, void *jni_ud,
-                            uint64_t *x0_out, double *d0_out) {
+                            uint64_t *x0_out, double *d0_out,
+                            const afw_arm64_call_args *raw_args,
+                            afw_arm64_jni_raw_cb raw_cb,
+                            afw_arm64_call_result *raw_result) {
     arm64_cpu cpu;
     uint8_t *stack = NULL;
     uint64_t jni_vtable[256];
@@ -898,9 +1229,15 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
     uint8_t  fake_tls[256];
     uint64_t canary = 0x5A3C9E17B24D8F00ULL;
     uint64_t steps = 0, jit_steps = 0, interp_steps = 0;
+    /* Local exclusive reservation: exact address, width and observed value.
+     * CAS detects intervening value changes, but not same-value writes/ABA. */
+    uint64_t exclusive_addr = 0, exclusive_value = 0;
+    size_t exclusive_bytes = 0;
     int32_t  ret_code = -11;
 
-    if (!fn_addr) return -1;
+    size_t spill = raw_args ? raw_args->stack_bytes : 0;
+    if (!fn_addr || spill > 65536u || (spill & 7u) ||
+        (spill && !raw_args->stack)) return -1;
     stack = (uint8_t *)calloc(1, ARM64_STACK_SIZE);
     if (!stack) return -2;
 
@@ -910,14 +1247,19 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
     memset(fake_tls, 0, sizeof fake_tls);
     memcpy(fake_tls + 0x28, &canary, 8);
     cpu.tpidr = (uint64_t)(uintptr_t)fake_tls;
-    cpu.sp = ((uint64_t)(uintptr_t)(stack + ARM64_STACK_SIZE - 64)) & ~15ULL;
+    cpu.sp = ((uint64_t)(uintptr_t)(stack + ARM64_STACK_SIZE - 64 - spill)) & ~15ULL;
+    if (spill) memcpy((void *)(uintptr_t)cpu.sp, raw_args->stack, spill);
     cpu.x[30] = ARM64_RET_SENTINEL;
     cpu.pc = fn_addr;
 
     if (xargs) for (int i = 0; i < 8; i++) cpu.x[i] = xargs[i];
     if (dargs) for (int i = 0; i < 8; i++) cpu.v[i].d[0] = dargs[i];
+    if (raw_args) {
+        memcpy(cpu.x, raw_args->x, sizeof raw_args->x);
+        memcpy(cpu.v, raw_args->v, sizeof raw_args->v);
+    }
 
-    if (jni_cb) {
+    if (jni_cb || raw_cb) {
         for (int i = 0; i < 256; i++)
             jni_vtable[i] = ARM64_JNI_BASE + (uint64_t)i * 4ULL;
         jni_env_ptr = (uint64_t)(uintptr_t)jni_vtable;
@@ -931,23 +1273,52 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
         if (cpu.pc == ARM64_RET_SENTINEL) {
             if (x0_out) *x0_out = cpu.x[0];
             if (d0_out) *d0_out = cpu.v[0].d[0];
+            if (raw_result) {
+                memcpy(raw_result->x, cpu.x, sizeof raw_result->x);
+                memcpy(raw_result->v, cpu.v, sizeof raw_result->v);
+            }
             ret_code = 0;
             goto done;
         }
         if (cpu.pc >= ARM64_IMPORT_BASE && cpu.pc < ARM64_IMPORT_END) {
-            handle_import_call(&cpu, (cpu.pc - ARM64_IMPORT_BASE) / 4ULL);
-            if (cpu.pc != ARM64_RET_SENTINEL) cpu.pc = cpu.x[30];
+            if ((cpu.pc & 3u) != 0 ||
+                handle_import_call(&cpu, (cpu.pc - ARM64_IMPORT_BASE) / 4ULL) != 0) {
+                ret_code = -12; /* guest import failed; not a normal RET */
+                goto done;
+            }
+            cpu.pc = cpu.x[30];
             steps++;
             continue;
         }
         if (cpu.pc >= ARM64_JNI_BASE && cpu.pc < ARM64_JNI_END) {
-            if (jni_cb) {
-                int32_t slot = (int32_t)((cpu.pc - ARM64_JNI_BASE) / 4ULL);
+            uint64_t slot = (cpu.pc - ARM64_JNI_BASE) / 4ULL;
+            if ((!jni_cb && !raw_cb) || (cpu.pc & 3u) != 0 || slot >= 256) {
+                ret_code = -12; /* invalid JNI dispatch */
+                goto done;
+            }
+            if (raw_cb) {
+                afw_arm64_call_args frame;
+                afw_arm64_call_result result = {0};
+                uint64_t lo = (uint64_t)(uintptr_t)stack;
+                uint64_t hi = lo + ARM64_STACK_SIZE;
+                if (cpu.sp < lo || cpu.sp > hi || (cpu.sp & 15u)) {
+                    ret_code = -12;
+                    goto done;
+                }
+                memcpy(frame.x, cpu.x, sizeof frame.x);
+                memcpy(frame.v, cpu.v, sizeof frame.v);
+                frame.stack = (const void *)(uintptr_t)cpu.sp;
+                frame.stack_bytes = (size_t)(hi - cpu.sp);
+                if (raw_cb((int32_t)slot, &frame, &result, jni_ud) != 0) {
+                    ret_code = -12;
+                    goto done;
+                }
+                memcpy(cpu.x, result.x, sizeof result.x);
+                memcpy(cpu.v, result.v, sizeof result.v);
+            } else {
                 double da[8];
                 for (int k = 0; k < 8; k++) da[k] = cpu.v[k].d[0];
-                cpu.x[0] = jni_cb(slot, cpu.x, da, jni_ud);
-            } else {
-                cpu.x[0] = 0;
+                cpu.x[0] = jni_cb((int32_t)slot, cpu.x, da, jni_ud);
             }
             cpu.pc = cpu.x[30];
             steps++;
@@ -1398,13 +1769,12 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
             int ra = (int)((insn >> 10) & 31u), rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
             if (ftype == 1) {
                 double a = cpu.v[ra].d[0], n = cpu.v[rn].d[0], m = cpu.v[rm].d[0];
-                double r = o0 ? (a - n * m) : (a + n * m);
-                if (o1) r = -r;
+                /* Negate operands before the single rounded operation. */
+                double r = fma((o0 ^ o1) ? -n : n, m, o1 ? -a : a);
                 set_v_d(&cpu, rd, r);
             } else if (ftype == 0) {
                 float a = cpu.v[ra].s[0], n = cpu.v[rn].s[0], m = cpu.v[rm].s[0];
-                float r = o0 ? (a - n * m) : (a + n * m);
-                if (o1) r = -r;
+                float r = fmaf((o0 ^ o1) ? -n : n, m, o1 ? -a : a);
                 set_v_s(&cpu, rd, r);
             } else {
                 goto unsupported_insn;
@@ -1641,35 +2011,65 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
                 goto unsupported_insn;
             }
         }
-        /* 23c. Load/Store Exclusive & Acquire/Release (o1==0 only: LDXR/STXR/LDAXR/STLXR/LDAR/STLR) */
+        /* 23c. Single-register exclusive / ordered loads and stores.
+         * Exclusive stores consume a matching local reservation and use a
+         * host CAS, rather than unconditionally reporting success. */
         else if ((insn & 0x3F200000u) == 0x08000000u) {
             int size = (int)((insn >> 30) & 3u), o2 = (int)((insn >> 23) & 1u);
             int L = (int)((insn >> 22) & 1u);
             int rs = (int)((insn >> 16) & 31u), rn = (int)((insn >> 5) & 31u), rt = (int)(insn & 31u);
             size_t bytes = (size_t)1u << size;
             uint64_t addr = get_reg_sp(&cpu, rn, 1);
-            if (L) { /* LDXR / LDAXR / LDAR */
-                uint64_t v = 0;
-                if (((uintptr_t)addr & (bytes - 1u)) == 0) {
-                    if (bytes == 1)      v = __atomic_load_n((const uint8_t *)(uintptr_t)addr, __ATOMIC_ACQUIRE);
-                    else if (bytes == 2) v = __atomic_load_n((const uint16_t *)(uintptr_t)addr, __ATOMIC_ACQUIRE);
-                    else if (bytes == 4) v = __atomic_load_n((const uint32_t *)(uintptr_t)addr, __ATOMIC_ACQUIRE);
-                    else                 v = __atomic_load_n((const uint64_t *)(uintptr_t)addr, __ATOMIC_ACQUIRE);
-                } else {
-                    memcpy(&v, (const void *)(uintptr_t)addr, bytes);
+            /* Unsupported encodings and misaligned atomics are faults, not
+             * ordinary memcpy operations. */
+            if (!addr || (addr & (bytes - 1u)) ||
+                ((insn >> 10) & 31u) != 31u ||
+                ((L || o2) && rs != 31) ||
+                (o2 && !(insn & 0x8000u)))
+                goto unsupported_insn;
+            if (L) {
+                uint64_t v;
+                if (bytes == 1)      v = __atomic_load_n((const uint8_t *)(uintptr_t)addr, __ATOMIC_ACQUIRE);
+                else if (bytes == 2) v = __atomic_load_n((const uint16_t *)(uintptr_t)addr, __ATOMIC_ACQUIRE);
+                else if (bytes == 4) v = __atomic_load_n((const uint32_t *)(uintptr_t)addr, __ATOMIC_ACQUIRE);
+                else                 v = __atomic_load_n((const uint64_t *)(uintptr_t)addr, __ATOMIC_ACQUIRE);
+                if (!o2) {
+                    exclusive_addr = addr;
+                    exclusive_bytes = bytes;
+                    exclusive_value = v;
                 }
                 set_reg_zr(&cpu, rt, v, size == 3);
-            } else { /* STXR / STLXR / STLR */
+            } else {
                 uint64_t v = get_reg_zr(&cpu, rt, size == 3);
-                if (((uintptr_t)addr & (bytes - 1u)) == 0) {
+                if (o2) {
                     if (bytes == 1)      __atomic_store_n((uint8_t *)(uintptr_t)addr, (uint8_t)v, __ATOMIC_RELEASE);
                     else if (bytes == 2) __atomic_store_n((uint16_t *)(uintptr_t)addr, (uint16_t)v, __ATOMIC_RELEASE);
                     else if (bytes == 4) __atomic_store_n((uint32_t *)(uintptr_t)addr, (uint32_t)v, __ATOMIC_RELEASE);
                     else                 __atomic_store_n((uint64_t *)(uintptr_t)addr, v, __ATOMIC_RELEASE);
                 } else {
-                    memcpy((void *)(uintptr_t)addr, &v, bytes);
+                    int success = 0;
+                    if (exclusive_bytes == bytes && exclusive_addr == addr) {
+                        if (bytes == 1) {
+                            uint8_t expected = (uint8_t)exclusive_value;
+                            success = __atomic_compare_exchange_n((uint8_t *)(uintptr_t)addr,
+                                &expected, (uint8_t)v, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+                        } else if (bytes == 2) {
+                            uint16_t expected = (uint16_t)exclusive_value;
+                            success = __atomic_compare_exchange_n((uint16_t *)(uintptr_t)addr,
+                                &expected, (uint16_t)v, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+                        } else if (bytes == 4) {
+                            uint32_t expected = (uint32_t)exclusive_value;
+                            success = __atomic_compare_exchange_n((uint32_t *)(uintptr_t)addr,
+                                &expected, (uint32_t)v, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+                        } else {
+                            uint64_t expected = exclusive_value;
+                            success = __atomic_compare_exchange_n((uint64_t *)(uintptr_t)addr,
+                                &expected, v, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+                        }
+                    }
+                    exclusive_bytes = 0; /* consumed on success OR failure */
+                    set_reg_zr(&cpu, rs, success ? 0 : 1, 0);
                 }
-                if (!o2) set_reg_zr(&cpu, rs, 0, 0); /* exclusive store succeeded (status=0) */
             }
         }
         /* 24a. 128-bit NEON SIMD 3-same (Int ADD/SUB/MUL/bitwise + FP FADD/FSUB/FMUL/FDIV/FMLA/FMLS) */
@@ -1722,7 +2122,7 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
                         if (opc == 26) r = is_sub ? (a - b) : (a + b);
                         else if (opc == 27) r = a * b;
                         else if (opc == 31) r = a / b;
-                        else r = is_sub ? (acc - a * b) : (acc + a * b);
+                        else r = fma(is_sub ? -a : a, b, acc);
                         memcpy(out + l * 8, &r, 8);
                     }
                 } else if (!is_d) {
@@ -1733,7 +2133,7 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
                         if (opc == 26) r = is_sub ? (a - b) : (a + b);
                         else if (opc == 27) r = a * b;
                         else if (opc == 31) r = a / b;
-                        else r = is_sub ? (acc - a * b) : (acc + a * b);
+                        else r = fmaf(is_sub ? -a : a, b, acc);
                         memcpy(out + l * 4, &r, 4);
                     }
                 }
@@ -1793,6 +2193,10 @@ SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
             if (!handled) goto unsupported_insn;
             memcpy(cpu.v[rd].b, out, 16);
         }
+        /* CLREX #imm: clear local reservation, including non-default immediates. */
+        else if ((insn & 0xFFFFF0FFu) == 0xD503305Fu) {
+            exclusive_bytes = 0;
+        }
         /* 25. System / Hints (NOP/YIELD/PACIASP/AUTIASP/BTI/DMB/DSB/ISB) / PRFM / MRS TPIDR_EL0 */
         else if ((insn & 0xFFFFF01Fu) == 0xD503201Fu || (insn & 0xFFFFF000u) == 0xD5033000u ||
                  (insn & 0xFFC00000u) == 0xF9800000u) {
@@ -1816,4 +2220,114 @@ done:
     free(stack);
     afw_os_atomic_add_i32(&g_exec_active, -1);
     return ret_code;
+}
+
+
+/* Preserve the original bridge ABI and its register semantics. */
+SYSV int32_t afw_arm64_exec(uint64_t fn_addr,
+                            const uint64_t xargs[8], const double dargs[8],
+                            afw_arm64_jni_cb jni_cb, void *jni_ud,
+                            uint64_t *x0_out, double *d0_out) {
+    return arm64_exec_impl(fn_addr, xargs, dargs, jni_cb, jni_ud,
+                           x0_out, d0_out, NULL, NULL, NULL);
+}
+
+SYSV int32_t afw_arm64_exec_raw(uint64_t fn_addr,
+                                const afw_arm64_call_args *args,
+                                afw_arm64_jni_raw_cb jni_cb, void *jni_ud,
+                                afw_arm64_call_result *result) {
+    return arm64_exec_impl(fn_addr, NULL, NULL, NULL, jni_ud,
+                           NULL, NULL, args, jni_cb, result);
+}
+
+
+/* Consume exactly one JVM field type. Method descriptors are trusted
+ * NUL-terminated input from the bridge, not lengthless guest pointers. */
+static int jni_descriptor_type(const char **cursor, int allow_void, char *kind) {
+    const char *p = *cursor;
+    unsigned dims = 0;
+    while (*p == '[') {
+        if (++dims > 255u) return -1;
+        ++p;
+    }
+    switch (*p) {
+    case 'V':
+        if (dims || !allow_void) return -1;
+        *kind = 'V'; ++p; break;
+    case 'Z': case 'B': case 'C': case 'S': case 'I':
+    case 'J': case 'F': case 'D':
+        *kind = dims ? 'L' : *p;
+        ++p; break;
+    case 'L': {
+        int nonempty = 0;
+        ++p;
+        while (*p && *p != ';') {
+            if (*p == '.' || *p == '[' || *p == '(' || *p == ')')
+                return -1;
+            if (*p == '/') {
+                if (!nonempty) return -1;
+                nonempty = 0;
+            } else {
+                nonempty = 1;
+            }
+            ++p;
+        }
+        if (*p != ';' || !nonempty) return -1;
+        ++p;
+        *kind = 'L';
+        break;
+    }
+    default: return -1;
+    }
+    *cursor = p;
+    return 0;
+}
+
+SYSV int32_t afw_arm64_pack_jni_args(const char *descriptor,
+                                     uint64_t receiver_or_class,
+                                     const uint64_t *values, size_t value_count,
+                                     uint64_t *spill, size_t spill_slots,
+                                     afw_arm64_call_args *out, char *return_kind) {
+    afw_arm64_call_args packed = {0};
+    uint64_t temporary[255];
+    size_t gp = 2, fp = 0, used = 0, index = 0, java_slots = 0;
+    const char *p = descriptor;
+    char kind;
+    if (!p || !out || !return_kind || (value_count && !values) ||
+        value_count > 255 || *p++ != '(') return -1;
+    packed.x[1] = receiver_or_class;
+    while (*p != ')') {
+        uint64_t bits;
+        int floating;
+        if (index >= value_count || jni_descriptor_type(&p, 0, &kind))
+            return -1;
+        java_slots += (kind == 'J' || kind == 'D') ? 2u : 1u;
+        if (java_slots > 255u) return -1;
+        bits = values[index++];
+        /* JNI's declared scalar types determine the meaningful low bits.
+         * AAPCS64 does not require extension to all 64 bits for narrow
+         * arguments. Leave high bits zero rather than passing caller junk. */
+        switch (kind) {
+        case 'Z': case 'B': bits &= UINT64_C(0xff); break;
+        case 'C': case 'S': bits &= UINT64_C(0xffff); break;
+        case 'I': case 'F': bits &= UINT64_C(0xffffffff); break;
+        default: break;
+        }
+        floating = kind == 'F' || kind == 'D';
+        if (floating && fp < 8) packed.v[fp++][0] = bits;
+        else if (!floating && gp < 8) packed.x[gp++] = bits;
+        else {
+            if (used >= spill_slots || !spill || used >= 255u) return -1;
+            temporary[used++] = bits;
+        }
+    }
+    ++p;
+    if (index != value_count || jni_descriptor_type(&p, 1, &kind) || *p)
+        return -1;
+    if (used) memcpy(spill, temporary, used * sizeof temporary[0]);
+    packed.stack = used ? spill : NULL;
+    packed.stack_bytes = used * sizeof temporary[0];
+    *out = packed;
+    *return_kind = kind;
+    return 0;
 }

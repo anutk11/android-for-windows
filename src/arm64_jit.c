@@ -13,6 +13,7 @@
  */
 #include "arm64_jit.h"
 
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -36,6 +37,8 @@
 typedef struct {
     uint64_t guest_pc;
     afw_arm64_jit_block_fn fn;
+    const uint8_t *source; /* immutable copy inside the bounded RX slab */
+    uint32_t source_len;
 } jit_slot;
 
 static uint8_t  *g_slab = NULL;
@@ -352,6 +355,32 @@ static void e_store_xmm(x64_buf *b, int vreg, int xmm, int is_double) {
 /* ========================================================================= */
 /* AArch64 Basic-Block Translator                                            */
 /* ========================================================================= */
+
+
+/* SSE2 multiply followed by add/subtract is NOT a fused operation. Use a
+ * native C helper (which works on SSE2-only hosts too) instead of emitting
+ * a numerically different instruction or requiring AVX/FMA3 support.
+ * No integer guest state is read: X0..X3 and SP may be cached in the block. */
+static SYSV void jit_fused_vector(afw_arm64_cpu *cpu, uint32_t insn) {
+    unsigned size = (insn >> 22) & 3u, rm = (insn >> 16) & 31u;
+    unsigned rn = (insn >> 5) & 31u, rd = insn & 31u;
+    int sub = (int)(size >> 1);
+    uint8_t out[16];
+    if (size & 1u) {
+        for (unsigned i = 0; i < 2; ++i) {
+            double a = cpu->v[rn].d[i], b = cpu->v[rm].d[i];
+            double value = fma(sub ? -a : a, b, cpu->v[rd].d[i]);
+            memcpy(out + i * 8u, &value, 8);
+        }
+    } else {
+        for (unsigned i = 0; i < 4; ++i) {
+            float a = cpu->v[rn].s[i], b = cpu->v[rm].s[i];
+            float value = fmaf(sub ? -a : a, b, cpu->v[rd].s[i]);
+            memcpy(out + i * 4u, &value, 4);
+        }
+    }
+    memcpy(cpu->v[rd].b, out, sizeof out);
+}
 
 /* Return codes for single-instruction translation */
 #define TR_OK       1   /* translated, continue block */
@@ -1042,19 +1071,22 @@ static int translate_insn(x64_buf *b, uint64_t pc, uint32_t insn,
             matched = 1;
             pfx = is_d ? 0x66 : 0x00;
             op2 = (opc == 26) ? (is_sub ? 0x5C : 0x58) : (opc == 27) ? 0x59 : 0x5E;
-        } else if (opc == 25 && !U && (size == 0 || size == 1 || size == 2 || size == 3)) {
-            /* 128-bit NEON FMLA (size>>1==0) / FMLS (size>>1==1) .4S (size&1==0) / .2D (size&1==1) */
-            int is_d = (size & 1), is_sub = (size >> 1) & 1;
+        } else if (opc == 25 && !U) {
+            /* FMLA/FMLS: single-rounded native helper. Preserve the block's
+             * caller-saved step counter and loop budget (r10/r11). The six
+             * prologue pushes leave RSP%16=8; two more pushes and sub 8
+             * restore the SysV 16-byte alignment before CALL. */
             EMIT_INC_STEP();
-            /* xmm0 = V[rn], xmm1 = V[rm], xmm2 = V[rd] */
-            e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x6F); e8(b, 0x85); e32(b, (uint32_t)OFF_VREG(rn));
-            e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x6F); e8(b, 0x8D); e32(b, (uint32_t)OFF_VREG(rm));
-            e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x6F); e8(b, 0x95); e32(b, (uint32_t)OFF_VREG(rd));
-            if (is_d) e8(b, 0x66);
-            e8(b, 0x0F); e8(b, 0x59); e8(b, 0xC1); /* mulps/mulpd xmm0, xmm1 */
-            if (is_d) e8(b, 0x66);
-            e8(b, 0x0F); e8(b, is_sub ? 0x5C : 0x58); e8(b, 0xD0); /* sub/add xmm2, xmm0 */
-            e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x7F); e8(b, 0x95); e32(b, (uint32_t)OFF_VREG(rd));
+            e8(b, 0x41); e8(b, 0x52); /* push r10 */
+            e8(b, 0x41); e8(b, 0x53); /* push r11 */
+            e8(b, 0x48); e8(b, 0x83); e8(b, 0xEC); e8(b, 8);
+            e8(b, 0x48); e8(b, 0x89); e8(b, 0xEF); /* mov rdi, rbp */
+            e8(b, 0xBE); e32(b, insn); /* mov esi, insn */
+            e_mov_r64_imm64(b, 0, (uint64_t)(uintptr_t)&jit_fused_vector);
+            e8(b, 0xFF); e8(b, 0xD0); /* call rax */
+            e8(b, 0x48); e8(b, 0x83); e8(b, 0xC4); e8(b, 8);
+            e8(b, 0x41); e8(b, 0x5B); /* pop r11 */
+            e8(b, 0x41); e8(b, 0x5A); /* pop r10 */
             return TR_OK;
         }
         if (matched) {
@@ -1135,6 +1167,10 @@ static int translate_insn(x64_buf *b, uint64_t pc, uint32_t insn,
         }
     }
 
+    /* CLREX changes interpreter-local reservation state; do not translate it
+     * as a hint. The interpreter clears it before JIT execution resumes. */
+    if ((insn & 0xFFFFF0FFu) == 0xD503305Fu) return TR_FALLBACK;
+
     /* 22. NOP / HINT / PACIASP / AUTIASP / BTI / DMB / DSB / ISB / PRFM */
     if ((insn & 0xFFFFF01Fu) == 0xD503201Fu || (insn & 0xFFFFF000u) == 0xD5033000u ||
         (insn & 0xFFC00000u) == 0xF9800000u) {
@@ -1193,11 +1229,23 @@ void afw_arm64_jit_get_stats(afw_arm64_jit_stats *out) {
     afw_libs_rdunlock();
 }
 
+/* Caller holds the slab lock. A guest address is not a code identity:
+ * memory can be reused, or code can change between calls. Compare exact
+ * translated source bytes, never only a hash. This assumes externally
+ * synchronized writes; concurrent mutation during execution is unsupported. */
+static int jit_slot_matches(const jit_slot *slot, uint64_t pc) {
+    return slot->guest_pc == pc && slot->fn && slot->source &&
+           slot->source_len != 0 &&
+           memcmp(slot->source, (const void *)(uintptr_t)pc, slot->source_len) == 0;
+}
+
 static int compile_block_locked(uint64_t guest_pc, uint32_t bucket) {
-    uint32_t start_off = 0, block_len = 0;
+    uint32_t start_off = 0, block_len = 0, source_len = 0;
     int emit_ok = 0;
 
-    if (g_cache[bucket].guest_pc == guest_pc && g_cache[bucket].fn) return 1;
+    if (jit_slot_matches(&g_cache[bucket], guest_pc)) return 1;
+    /* Do not retain a stale entry if recompilation fails. */
+    memset(&g_cache[bucket], 0, sizeof g_cache[bucket]);
     if (ensure_slab_unlocked() != 0) return 0;
     if (g_slab_used + JIT_MAX_BLOCK_BYTES > JIT_SLAB_SIZE) {
         memset(g_cache, 0, sizeof g_cache);
@@ -1210,18 +1258,20 @@ static int compile_block_locked(uint64_t guest_pc, uint32_t bucket) {
     {
         x64_buf buf;
         uint32_t insn_host_off[JIT_MAX_BLOCK_INSN];
+        uint32_t source_words[JIT_MAX_BLOCK_INSN];
         uint32_t total_cap;
+        const uint32_t reserve = 128u + (uint32_t)sizeof source_words;
         int k, translated = 0, terminated = 0;
 
         start_off = (g_slab_used + 15u) & ~15u;
         total_cap = (start_off < JIT_SLAB_SIZE) ? (JIT_SLAB_SIZE - start_off) : 0u;
         if (total_cap > JIT_MAX_BLOCK_BYTES) total_cap = JIT_MAX_BLOCK_BYTES;
 
-        /* Reserve 128 bytes for the block-exit epilogue so rollback can always close cleanly. */
+        /* Reserve epilogue and source-copy space in the same 2 MiB slab. */
         buf.base = g_slab + start_off;
         buf.pos  = 0;
-        buf.cap  = (total_cap > 128u) ? (total_cap - 128u) : 0u;
-        buf.oom  = (total_cap <= 128u) ? 1 : 0;
+        buf.cap  = (total_cap > reserve) ? (total_cap - reserve) : 0u;
+        buf.oom  = (total_cap <= reserve) ? 1 : 0;
 
         /* Prologue: save callee-saved regs, set rbp = cpu, load X0..X3 & SP into rbx/r12..r15 */
         e8(&buf, 0x55);                           /* push rbp */
@@ -1255,7 +1305,7 @@ static int compile_block_locked(uint64_t guest_pc, uint32_t bucket) {
                 buf.oom = 0;
                 break;
             }
-            translated++;
+            source_words[translated++] = insn;
             if (rc == TR_TERM) {
                 terminated = 1;
                 break;
@@ -1263,12 +1313,14 @@ static int compile_block_locked(uint64_t guest_pc, uint32_t bucket) {
         }
 
         if (translated > 0) {
-            buf.cap = total_cap; /* unlock reserved epilogue headroom */
+            source_len = (uint32_t)translated * (uint32_t)sizeof(uint32_t);
+            buf.cap = total_cap - source_len; /* leave source copy outside emitted code */
             if (!terminated) {
                 e_exit_const(&buf, guest_pc + (uint64_t)translated * 4ULL);
             }
             if (!buf.oom) {
                 block_len = buf.pos;
+                memcpy(buf.base + block_len, source_words, source_len);
                 emit_ok = 1;
             }
         }
@@ -1285,11 +1337,13 @@ static int compile_block_locked(uint64_t guest_pc, uint32_t bucket) {
     if (!emit_ok) return 0;
 
     afw_flush_icache(g_slab + start_off, block_len);
-    g_slab_used = start_off + block_len;
+    g_slab_used = start_off + block_len + source_len;
     g_stats.cache_used_bytes = g_slab_used;
     g_stats.blocks_compiled++;
     g_cache[bucket].guest_pc = guest_pc;
     g_cache[bucket].fn = (afw_arm64_jit_block_fn)(uintptr_t)(g_slab + start_off);
+    g_cache[bucket].source = g_slab + start_off + block_len;
+    g_cache[bucket].source_len = source_len;
     return 1;
 }
 
@@ -1301,7 +1355,7 @@ static uint32_t exec_chain_rdlocked(afw_arm64_cpu *cpu) {
         uint32_t bkt;
         if (pc == 0 || pc >= ARM64_SENTINEL_MIN || (pc & 3ULL) != 0) break;
         bkt = pc_hash(pc);
-        if (g_cache[bkt].guest_pc != pc || !g_cache[bkt].fn) break;
+        if (!jit_slot_matches(&g_cache[bkt], pc)) break;
         total += g_cache[bkt].fn(cpu);
     }
     return total;
@@ -1322,7 +1376,7 @@ uint32_t afw_arm64_jit_exec_block(afw_arm64_cpu *cpu) {
     /* Fast path: execute a chain of cached blocks under a single W^X read lock */
     afw_libs_rdlock();
     if (afw_os_atomic_load_i32(&g_jit_enabled) &&
-        g_cache[bucket].guest_pc == guest_pc && g_cache[bucket].fn) {
+        jit_slot_matches(&g_cache[bucket], guest_pc)) {
         executed = exec_chain_rdlocked(cpu);
         afw_libs_rdunlock();
         return executed;
@@ -1339,7 +1393,7 @@ uint32_t afw_arm64_jit_exec_block(afw_arm64_cpu *cpu) {
 
     afw_libs_rdlock();
     if (afw_os_atomic_load_i32(&g_jit_enabled) &&
-        g_cache[bucket].guest_pc == guest_pc && g_cache[bucket].fn) {
+        jit_slot_matches(&g_cache[bucket], guest_pc)) {
         executed = exec_chain_rdlocked(cpu);
     }
     afw_libs_rdunlock();

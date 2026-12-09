@@ -45,7 +45,894 @@ static void run_both_modes(const char *label, const uint32_t *code,
                      : (fabs(d_interp - expect_d0) < 1e-9 && fabs(d_jit - expect_d0) < 1e-9)));
 }
 
+
+/* Generate ELF fixtures rather than depending on Android image binaries.
+ * All multi-byte fields are written explicitly little-endian. */
+static void elf_put(uint8_t *p, uint64_t value, size_t n) {
+    for (size_t i = 0; i < n; i++) p[i] = (uint8_t)(value >> (8u * i));
+}
+static void elf_fixture(uint8_t b[512]) {
+    memset(b, 0, 512);
+    memcpy(b, "\x7f""ELF", 4);
+    b[4] = 2; b[5] = 1; b[6] = 1;
+    elf_put(b + 16, 3, 2);    /* ET_DYN */
+    elf_put(b + 18, 183, 2);  /* EM_AARCH64 */
+    elf_put(b + 20, 1, 4);
+    elf_put(b + 32, 64, 8);   /* program header offset */
+    elf_put(b + 52, 64, 2);
+    elf_put(b + 54, 56, 2);
+    elf_put(b + 56, 2, 2);
+    elf_put(b + 64, 1, 4);   /* PT_LOAD, maps whole file at VA 0 */
+    elf_put(b + 68, 6, 4);
+    elf_put(b + 96, 512, 8);
+    elf_put(b + 104, 512, 8);
+    elf_put(b + 112, 1, 8);
+    elf_put(b + 120, 2, 4);  /* PT_DYNAMIC at 0x100 */
+    elf_put(b + 128, 0x100, 8);
+    elf_put(b + 136, 0x100, 8);
+    elf_put(b + 152, 64, 8);
+    elf_put(b + 160, 64, 8);
+    elf_put(b + 168, 8, 8);
+    elf_put(b + 0x100, 7, 8);   /* DT_RELA */
+    elf_put(b + 0x108, 0x180, 8);
+    elf_put(b + 0x110, 8, 8);   /* DT_RELASZ */
+    elf_put(b + 0x118, 24, 8);
+    elf_put(b + 0x120, 9, 8);   /* DT_RELAENT */
+    elf_put(b + 0x128, 24, 8);
+    /* 0x130: DT_NULL */
+    elf_put(b + 0x180, 0x1c0, 8);
+    elf_put(b + 0x188, 1027, 8); /* R_AARCH64_RELATIVE */
+    elf_put(b + 0x190, 0x1d0, 8);
+}
+static void check_elf(const char *label, const uint8_t b[512], int valid) {
+    const char *path = "afw-arm64-elf-fixture-test.tmp";
+    FILE *f = fopen(path, "wb");
+    int ok, handle;
+    if (!f) { check(label, 0); return; }
+    ok = fwrite(b, 1, 512, f) == 512;
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) { remove(path); check(label, 0); return; }
+    handle = afw_arm64_load(path);
+    remove(path);
+    ok = valid ? handle > 0 : handle < 0;
+    if (handle > 0 && afw_arm64_unload(handle) != 0) ok = 0;
+    check(label, ok);
+}
+static void test_elf_validation(void) {
+    uint8_t b[512];
+    elf_fixture(b);
+    check_elf("valid ELF64 RELATIVE relocation accepted", b, 1);
+    elf_fixture(b); b[5] = 2;
+    check_elf("reject big-endian ELF", b, 0);
+    elf_fixture(b); elf_put(b + 16, 2, 2);
+    check_elf("reject ET_EXEC in shared-object loader", b, 0);
+    elf_fixture(b); elf_put(b + 96, 513, 8);
+    check_elf("reject PT_LOAD filesz > memsz", b, 0);
+    elf_fixture(b); elf_put(b + 72, 1, 8);
+    check_elf("reject PT_LOAD beyond end of file", b, 0);
+    elf_fixture(b); elf_put(b + 112, 3, 8);
+    check_elf("reject non-power-of-two PT_LOAD alignment", b, 0);
+    elf_fixture(b); elf_put(b + 136, 0x140, 8);
+    check_elf("reject PT_DYNAMIC not matching file-backed load mapping", b, 0);
+    elf_fixture(b); elf_put(b + 0x130, 1, 8);
+    check_elf("reject dynamic table without DT_NULL", b, 0);
+    elf_fixture(b); elf_put(b + 0x118, 25, 8);
+    check_elf("reject partial RELA record", b, 0);
+    elf_fixture(b); elf_put(b + 0x128, 16, 8);
+    check_elf("reject incorrect DT_RELAENT", b, 0);
+    elf_fixture(b); elf_put(b + 0x108, 4090, 8);
+    check_elf("reject RELA table outside allocated image", b, 0);
+    elf_fixture(b); elf_put(b + 0x180, 4092, 8);
+    check_elf("reject relocation write outside allocated image", b, 0);
+    elf_fixture(b); elf_put(b + 0x188, 9999, 8);
+    check_elf("reject unsupported relocation type", b, 0);
+    elf_fixture(b); elf_put(b + 0x100, 36, 8); /* DT_RELR */
+    elf_put(b + 0x110, 35, 8); elf_put(b + 0x118, 8, 8);
+    elf_put(b + 0x120, 37, 8); elf_put(b + 0x128, 8, 8);
+    elf_put(b + 0x180, 3, 8); /* bitmap without a preceding direct address */
+    check_elf("reject RELR bitmap without base address", b, 0);
+    elf_fixture(b);
+    check_elf("valid ELF still accepted after malformed inputs", b, 1);
+}
+
+
+/* Three symbol-sized slots precede dynstr, but only two are in the hash
+ * table's actual symbol count. The third is deliberately convincing padding. */
+static void elf_symbol_fixture(uint8_t b[512], int gnu) {
+    elf_fixture(b);
+    memset(b + 0x100, 0, 0x100);
+    elf_put(b + 152, 96, 8);
+    elf_put(b + 160, 96, 8);
+    elf_put(b + 0x100, 6, 8); elf_put(b + 0x108, 0x180, 8);
+    elf_put(b + 0x110, 5, 8); elf_put(b + 0x118, 0x1d0, 8);
+    elf_put(b + 0x120, 10, 8); elf_put(b + 0x128, 11, 8);
+    elf_put(b + 0x130, 11, 8); elf_put(b + 0x138, 24, 8);
+    elf_put(b + 0x140, gnu ? 0x6ffffef5 : 4, 8);
+    elf_put(b + 0x148, 0x1e0, 8);
+    elf_put(b + 0x198, 1, 4); b[0x19c] = 0x12;
+    elf_put(b + 0x19e, 1, 2); elf_put(b + 0x1a0, 0x80, 8);
+    elf_put(b + 0x1b0, 6, 4); b[0x1b4] = 0x12;
+    elf_put(b + 0x1b6, 1, 2); elf_put(b + 0x1b8, 0x90, 8);
+    memcpy(b + 0x1d0, "\0real\0fake\0", 11);
+    if (gnu) {
+        elf_put(b + 0x1e0, 1, 4); /* nbuckets */
+        elf_put(b + 0x1e4, 1, 4); /* symoffset */
+        elf_put(b + 0x1e8, 1, 4); /* bloom size */
+        elf_put(b + 0x1ec, 5, 4);
+        elf_put(b + 0x1f8, 1, 4); /* bucket */
+        elf_put(b + 0x1fc, 1, 4); /* terminal chain */
+    } else {
+        elf_put(b + 0x1e0, 1, 4); /* nbuckets */
+        elf_put(b + 0x1e4, 2, 4); /* nchain */
+        elf_put(b + 0x1e8, 1, 4); /* bucket */
+    }
+}
+static void check_symbol_count(const char *label, int gnu) {
+    uint8_t b[512];
+    const char *path = "afw-arm64-symbol-fixture-test.tmp";
+    FILE *f;
+    int ok, handle;
+    char names[32] = {0};
+    elf_symbol_fixture(b, gnu);
+    f = fopen(path, "wb");
+    if (!f) { check(label, 0); return; }
+    ok = fwrite(b, 1, sizeof b, f) == sizeof b;
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) { remove(path); check(label, 0); return; }
+    handle = afw_arm64_load(path);
+    remove(path);
+    ok = handle > 0 &&
+         afw_arm64_sym(handle, "real") != 0 &&
+         afw_arm64_sym(handle, "fake") == 0 &&
+         afw_arm64_list_exports(handle, NULL, names, sizeof names) == 1 &&
+         strcmp(names, "real") == 0;
+    if (handle > 0 && afw_arm64_unload(handle) != 0) ok = 0;
+    check(label, ok);
+}
+static void test_elf_symbols(void) {
+    uint8_t b[512];
+    check_symbol_count("DT_HASH counts only actual dynamic symbols", 0);
+    check_symbol_count("DT_GNU_HASH counts only actual dynamic symbols", 1);
+    elf_symbol_fixture(b, 0); elf_put(b + 0x1e4, 4, 4);
+    check_elf("reject DT_HASH nchain beyond symbol capacity", b, 0);
+    elf_symbol_fixture(b, 0); elf_put(b + 0x1e8, 2, 4);
+    check_elf("reject DT_HASH invalid bucket index", b, 0);
+    elf_symbol_fixture(b, 0); elf_put(b + 0x1e0, 0xffffffffu, 4);
+    check_elf("reject DT_HASH oversized bucket table", b, 0);
+    elf_symbol_fixture(b, 1); elf_put(b + 0x1e8, 0, 4);
+    check_elf("reject DT_GNU_HASH zero bloom size", b, 0);
+    elf_symbol_fixture(b, 1); elf_put(b + 0x1e8, 3, 4);
+    check_elf("reject DT_GNU_HASH non-power-of-two bloom size", b, 0);
+    elf_symbol_fixture(b, 1); elf_put(b + 0x1e0, 0xffffffffu, 4);
+    check_elf("reject DT_GNU_HASH oversized bucket table", b, 0);
+    elf_symbol_fixture(b, 1); elf_put(b + 0x1f8, 3, 4);
+    check_elf("reject DT_GNU_HASH bucket beyond symbol capacity", b, 0);
+    elf_symbol_fixture(b, 1); elf_put(b + 0x1fc, 0, 4);
+    check_elf("reject unterminated final GNU hash chain", b, 0);
+    elf_symbol_fixture(b, 0); elf_put(b + 0x138, 8, 8);
+    check_elf("reject wrong DT_SYMENT", b, 0);
+    elf_symbol_fixture(b, 0); elf_put(b + 0x128, 4096, 8);
+    check_elf("reject DT_STRSZ outside image", b, 0);
+    elf_symbol_fixture(b, 0); elf_put(b + 0x100, 1, 8);
+    check_elf("reject string/hash table without DT_SYMTAB", b, 0);
+    check_symbol_count("valid dynamic symbols after rejected metadata", 1);
+}
+
+
+/* A packed table in the padding after the two actual symbols. Relocations
+ * write to 0x70/0x78; these bytes are inspected through the exported symbol.
+ * The load headers have already been parsed before relocation is applied. */
+static void elf_aps2_fixture(uint8_t b[512], const uint8_t *stream, size_t n) {
+    elf_symbol_fixture(b, 0);
+    elf_put(b + 152, 128, 8);
+    elf_put(b + 160, 128, 8);
+    elf_put(b + 0x150, 0x60000011, 8);
+    elf_put(b + 0x158, 0x1b0, 8);
+    elf_put(b + 0x160, 0x60000012, 8);
+    elf_put(b + 0x168, n, 8);
+    elf_put(b + 0x1a0, 0x70, 8); /* "real" points to first relocation */
+    memset(b + 0x1b0, 0, 32);
+    memcpy(b + 0x1b0, stream, n);
+}
+static void check_aps2_values(const char *label, const uint8_t *stream,
+                              size_t n, uint64_t first, uint64_t second) {
+    uint8_t b[512];
+    const char *path = "afw-arm64-aps2-fixture-test.tmp";
+    FILE *f;
+    int ok, handle;
+    uint64_t addr, vals[2];
+    elf_aps2_fixture(b, stream, n);
+    f = fopen(path, "wb");
+    if (!f) { check(label, 0); return; }
+    ok = fwrite(b, 1, sizeof b, f) == sizeof b;
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) { remove(path); check(label, 0); return; }
+    handle = afw_arm64_load(path);
+    remove(path);
+    addr = handle > 0 ? afw_arm64_sym(handle, "real") : 0;
+    ok = addr != 0;
+    if (ok) {
+        memcpy(vals, (const void *)(uintptr_t)addr, sizeof vals);
+        ok = vals[0] == addr - 0x70 + first &&
+             vals[1] == addr - 0x70 + second;
+    }
+    if (handle > 0 && afw_arm64_unload(handle) != 0) ok = 0;
+    check(label, ok);
+}
+static void test_elf_aps2(void) {
+    /* count=2, initial=0x68, group=2, flags=11 (grouped info/stride,
+     * separate addend deltas), stride=8, R_AARCH64_RELATIVE=1027,
+     * addend=0x80 then -8 -> 0x78. */
+    static const uint8_t mixed[] = {
+        'A','P','S','2', 2, 0xe8,0x00, 2,11,8,0x83,0x08,0x80,0x01,0x78
+    };
+    /* Fully grouped values: addend applied once for the whole group. */
+    static const uint8_t grouped[] = {
+        'A','P','S','2', 2, 0xe8,0x00, 2,15,8,0x83,0x08,0x80,0x01
+    };
+    /* Two groups: first supplies addend, second resets it to zero. */
+    static const uint8_t reset[] = {
+        'A','P','S','2', 2, 0xe8,0x00, 1,8,8,0x83,0x08,0x80,0x01,
+        1,0,8,0x83,0x08
+    };
+    uint8_t b[512], bad[sizeof mixed];
+    check_aps2_values("APS2 per-record signed addend deltas", mixed, sizeof mixed, 0x80, 0x78);
+    check_aps2_values("APS2 fully grouped addend and offset", grouped, sizeof grouped, 0x80, 0x80);
+    check_aps2_values("APS2 ungrouped records and addend reset", reset, sizeof reset, 0x80, 0);
+    elf_aps2_fixture(b, mixed, sizeof mixed - 1);
+    check_elf("reject truncated APS2 stream", b, 0);
+    memcpy(bad, mixed, sizeof bad); bad[0] = 'X';
+    elf_aps2_fixture(b, bad, sizeof bad);
+    check_elf("reject invalid APS2 signature", b, 0);
+    memcpy(bad, mixed, sizeof bad); bad[7] = 0;
+    elf_aps2_fixture(b, bad, sizeof bad);
+    check_elf("reject zero APS2 group size", b, 0);
+    memcpy(bad, mixed, sizeof bad); bad[7] = 3;
+    elf_aps2_fixture(b, bad, sizeof bad);
+    check_elf("reject APS2 group exceeds relocation count", b, 0);
+    memcpy(bad, mixed, sizeof bad); bad[8] = 16;
+    elf_aps2_fixture(b, bad, sizeof bad);
+    check_elf("reject unknown APS2 group flags", b, 0);
+    memcpy(bad, mixed, sizeof bad); bad[8] = 7;
+    elf_aps2_fixture(b, bad, sizeof bad);
+    check_elf("reject grouped addend without HAS_ADDEND", b, 0);
+    memcpy(bad, mixed, sizeof bad); bad[4] = 1; bad[7] = 1;
+    elf_aps2_fixture(b, bad, sizeof bad);
+    check_elf("reject trailing bytes in APS2 stream", b, 0);
+    elf_aps2_fixture(b, mixed, sizeof mixed); elf_put(b + 0x160, 1, 8);
+    check_elf("reject APS2 pointer without size tag", b, 0);
+    elf_aps2_fixture(b, mixed, sizeof mixed); elf_put(b + 0x168, 4096, 8);
+    check_elf("reject APS2 data outside mapped image", b, 0);
+    check_aps2_values("valid APS2 after malformed streams", mixed, sizeof mixed, 0x80, 0x78);
+}
+
+
+/* Consumer imports "real" from a separately loaded provider and exports
+ * "fake", an eight-byte slot containing the relocated external pointer. */
+static void elf_dependency_fixture(uint8_t b[512], int64_t addend) {
+    elf_symbol_fixture(b, 0);
+    memmove(b + 0xb0, b + 0x100, 96);
+    elf_put(b + 128, 0xb0, 8);
+    elf_put(b + 136, 0xb0, 8);
+    elf_put(b + 152, 144, 8);
+    elf_put(b + 160, 144, 8);
+    elf_put(b + 0x100, 7, 8); elf_put(b + 0x108, 0x150, 8);
+    elf_put(b + 0x110, 8, 8); elf_put(b + 0x118, 24, 8);
+    elf_put(b + 0x120, 9, 8); elf_put(b + 0x128, 24, 8);
+    memset(b + 0x130, 0, 16); /* DT_NULL */
+    elf_put(b + 0x150, 0x1c8, 8);
+    elf_put(b + 0x158, (UINT64_C(1) << 32) | 257u, 8); /* sym=1, ABS64 */
+    elf_put(b + 0x160, (uint64_t)addend, 8);
+    elf_put(b + 0x19e, 0, 2); elf_put(b + 0x1a0, 0, 8); /* real undefined */
+    elf_put(b + 0x1b8, 0x1c8, 8); /* fake defined */
+    elf_put(b + 0x1e4, 3, 4); /* three actual symbols */
+    elf_put(b + 0x1f0, 2, 4); /* valid chain index */
+}
+static int load_dependency_fixture(const uint8_t b[512]) {
+    const char *path = "afw-arm64-dependency-fixture-test.tmp";
+    FILE *f = fopen(path, "wb");
+    int ok, handle;
+    if (!f) return -1;
+    ok = fwrite(b, 1, 512, f) == 512;
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) { remove(path); return -1; }
+    handle = afw_arm64_load(path);
+    remove(path);
+    return handle;
+}
+static void test_elf_dependencies(void) {
+    uint8_t b[512];
+    int provider, consumer, negative;
+    uint64_t addr = 0, slot = 0, value = 0;
+    elf_dependency_fixture(b, 8);
+    check_elf("reject nonzero addend for unresolved synthetic import", b, 0);
+    elf_symbol_fixture(b, 0);
+    provider = load_dependency_fixture(b);
+    check("cross-library provider loads", provider > 0);
+    if (provider <= 0) return;
+    addr = afw_arm64_sym(provider, "real");
+    elf_dependency_fixture(b, 8);
+    consumer = load_dependency_fixture(b);
+    check("cross-library ABS64 consumer loads", consumer > 0);
+    if (consumer > 0) {
+        slot = afw_arm64_sym(consumer, "fake");
+        if (slot) memcpy(&value, (const void *)(uintptr_t)slot, 8);
+        check("cross-library ABS64 relocation preserves positive addend",
+              addr && slot && value == addr + 8);
+    }
+    elf_dependency_fixture(b, -8);
+    negative = load_dependency_fixture(b);
+    check("cross-library negative addend consumer loads", negative > 0);
+    if (negative > 0) {
+        slot = afw_arm64_sym(negative, "fake");
+        value = 0;
+        if (slot) memcpy(&value, (const void *)(uintptr_t)slot, 8);
+        check("cross-library ABS64 relocation preserves negative addend",
+              addr && slot && value == addr - 8);
+    }
+    /* Multiple consumers must independently pin the same provider. */
+    if (consumer > 0 && negative > 0) {
+        int rc = afw_arm64_unload(provider);
+        check("provider unload refused with two live consumers", rc == -2);
+        if (rc == 0) provider = -1;
+        check("first consumer unload succeeds", afw_arm64_unload(consumer) == 0);
+        consumer = -1;
+        if (provider > 0) {
+            rc = afw_arm64_unload(provider);
+            check("provider still pinned by second consumer", rc == -2);
+            if (rc == 0) provider = -1;
+        }
+    }
+    if (consumer > 0) check("consumer unload succeeds", afw_arm64_unload(consumer) == 0);
+    if (negative > 0) check("last consumer unload succeeds", afw_arm64_unload(negative) == 0);
+    if (provider > 0) check("provider unload succeeds after all consumers",
+                            afw_arm64_unload(provider) == 0);
+}
+
+
+/* Obtain a real import sentinel through the normal loader, then invoke it
+ * with the public CPU interface. No test-only hook into the import table. */
+static int load_checked_import(const char *name, uint64_t *pc) {
+    uint8_t b[512];
+    size_t n = strlen(name);
+    uint64_t slot;
+    int handle;
+    *pc = 0;
+    if (n > 19) return -1;
+    elf_dependency_fixture(b, 0);
+    memset(b + 0x1d0, 0, 48);
+    memcpy(b + 0x1d1, name, n);
+    b[0x1d2 + n] = 'p';
+    elf_put(b + 0x1b0, n + 2, 4);
+    elf_put(b + 0xd8, n + 4, 8); /* DT_STRSZ */
+    elf_put(b + 0xf8, 0x1e8, 8); /* DT_HASH */
+    elf_put(b + 0x1e8, 1, 4); elf_put(b + 0x1ec, 3, 4);
+    elf_put(b + 0x1f0, 1, 4); elf_put(b + 0x1f8, 2, 4);
+    handle = load_dependency_fixture(b);
+    if (handle <= 0) return handle;
+    slot = afw_arm64_sym(handle, "p");
+    if (!slot) { afw_arm64_unload(handle); return -1; }
+    memcpy(pc, (const void *)(uintptr_t)slot, 8);
+    return handle;
+}
+static void test_checked_imports(void) {
+    static const char *const names[] = {"__memcpy_chk", "__memmove_chk", "__memset_chk"};
+    const char input[] = "abcde";
+    char dst[8];
+    uint64_t pc, args[8] = {0}, result;
+    int h, rc;
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i) {
+        h = load_checked_import(names[i], &pc);
+        check("FORTIFY memory import resolves", h > 0 && pc != 0);
+        if (h <= 0) continue;
+        memset(dst, '#', sizeof dst);
+        args[0] = (uint64_t)(uintptr_t)dst;
+        args[1] = i == 2 ? 'x' : (uint64_t)(uintptr_t)input;
+        args[2] = 5; args[3] = 4;
+        result = UINT64_C(0x1234);
+        rc = afw_arm64_exec(pc, args, NULL, NULL, NULL, &result, NULL);
+        check("FORTIFY oversized memory operation fails without writing",
+              rc < 0 && result == UINT64_C(0x1234) && memcmp(dst, "########", 8) == 0);
+        args[2] = 4;
+        rc = afw_arm64_exec(pc, args, NULL, NULL, NULL, &result, NULL);
+        check("FORTIFY exact-size memory operation succeeds",
+              rc == 0 && result == args[0] &&
+              memcmp(dst, i == 2 ? "xxxx####" : "abcd####", 8) == 0);
+        check("FORTIFY memory fixture unloads", afw_arm64_unload(h) == 0);
+    }
+    h = load_checked_import("__strcpy_chk", &pc);
+    check("FORTIFY strcpy import resolves", h > 0 && pc != 0);
+    if (h > 0) {
+        memset(dst, '#', sizeof dst);
+        args[0] = (uint64_t)(uintptr_t)dst;
+        args[1] = (uint64_t)(uintptr_t)input;
+        args[2] = 5;
+        check("FORTIFY strcpy refuses missing NUL space",
+              afw_arm64_exec(pc, args, NULL, NULL, NULL, NULL, NULL) < 0 &&
+              memcmp(dst, "########", 8) == 0);
+        args[2] = 6;
+        check("FORTIFY strcpy includes NUL in capacity",
+              afw_arm64_exec(pc, args, NULL, NULL, NULL, NULL, NULL) == 0 &&
+              memcmp(dst, "abcde\0##", 8) == 0);
+        check("FORTIFY strcpy fixture unloads", afw_arm64_unload(h) == 0);
+    }
+    h = load_checked_import("__strcat_chk", &pc);
+    check("FORTIFY strcat import resolves", h > 0 && pc != 0);
+    if (h > 0) {
+        memcpy(dst, "x\0######", 8);
+        args[0] = (uint64_t)(uintptr_t)dst;
+        args[1] = (uint64_t)(uintptr_t)input;
+        args[2] = 6;
+        check("FORTIFY strcat refuses insufficient remaining capacity",
+              afw_arm64_exec(pc, args, NULL, NULL, NULL, NULL, NULL) < 0 &&
+              memcmp(dst, "x\0######", 8) == 0);
+        args[2] = 7;
+        check("FORTIFY strcat succeeds with exact capacity",
+              afw_arm64_exec(pc, args, NULL, NULL, NULL, NULL, NULL) == 0 &&
+              memcmp(dst, "xabcde\0#", 8) == 0);
+        memset(dst, '#', sizeof dst);
+        args[2] = 8;
+        check("FORTIFY strcat refuses unterminated destination",
+              afw_arm64_exec(pc, args, NULL, NULL, NULL, NULL, NULL) < 0 &&
+              memcmp(dst, "########", 8) == 0);
+        check("FORTIFY strcat fixture unloads", afw_arm64_unload(h) == 0);
+    }
+    h = load_checked_import("__strlen_chk", &pc);
+    check("FORTIFY strlen import resolves", h > 0 && pc != 0);
+    if (h > 0) {
+        args[0] = (uint64_t)(uintptr_t)input; args[1] = 5;
+        check("FORTIFY strlen refuses missing NUL in object",
+              afw_arm64_exec(pc, args, NULL, NULL, NULL, NULL, NULL) < 0);
+        args[1] = sizeof input;
+        check("FORTIFY strlen accepts NUL inside bound",
+              afw_arm64_exec(pc, args, NULL, NULL, NULL, &result, NULL) == 0 && result == 5);
+        check("FORTIFY strlen fixture unloads", afw_arm64_unload(h) == 0);
+    }
+    h = load_checked_import("abort", &pc);
+    check("abort import resolves", h > 0 && pc != 0);
+    if (h > 0) {
+        result = UINT64_C(0x1234);
+        check("guest abort is not reported as normal RET",
+              afw_arm64_exec(pc, NULL, NULL, NULL, NULL, &result, NULL) < 0 &&
+              result == UINT64_C(0x1234));
+        check("abort fixture unloads", afw_arm64_unload(h) == 0);
+    }
+    check("unregistered import index fails",
+          afw_arm64_exec(UINT64_C(0xFFFF10000000FFFC), NULL, NULL, NULL, NULL, NULL, NULL) < 0);
+    check("JNI sentinel without callback fails",
+          afw_arm64_exec(UINT64_C(0xFFFF200000000000), NULL, NULL, NULL, NULL, NULL, NULL) < 0);
+    {
+        int called = -1;
+        check("out-of-range JNI slot fails without calling callback",
+              afw_arm64_exec(UINT64_C(0xFFFF200000000400), NULL, NULL, mock_jni_cb, &called, NULL, NULL) < 0 &&
+              called == -1);
+    }
+}
+
+
+/* Exact cancellation oracle: (1+2^-k)*(1-2^-k)-1 == -2^(-2k).
+ * Two rounded operations return zero instead. Expected values are fixed
+ * mathematical results, not the interpreter or the same C fma routine. */
+static void test_fused_rounding(void) {
+    static const uint32_t scalar[][2] = {
+        {0x1F410800u, 0xD65F03C0u}, /* FMADD d0,d0,d1,d2 */
+        {0x1F418800u, 0xD65F03C0u}, /* FMSUB */
+        {0x1F610800u, 0xD65F03C0u}, /* FNMADD */
+        {0x1F618800u, 0xD65F03C0u}, /* FNMSUB */
+    };
+    static const uint32_t vector[][7] = {
+        {0x3DC00000u,0x3DC00021u,0x3DC00042u,0x4E22CC20u,0x3D800060u,0xD2800000u,0xD65F03C0u},
+        {0x3DC00000u,0x3DC00021u,0x3DC00042u,0x4EA2CC20u,0x3D800060u,0xD2800000u,0xD65F03C0u},
+        {0x3DC00000u,0x3DC00021u,0x3DC00042u,0x4E62CC20u,0x3D800060u,0xD2800000u,0xD65F03C0u},
+        {0x3DC00000u,0x3DC00021u,0x3DC00042u,0x4EE2CC20u,0x3D800060u,0xD2800000u,0xD65F03C0u},
+    };
+    for (int mode = 0; mode <= 1; ++mode) {
+        afw_arm64_set_jit(mode);
+        for (int op = 0; op < 4; ++op) {
+            double d[8] = {1.0 + ldexp(1.0,-27), 1.0 - ldexp(1.0,-27),
+                           (op & 1) ? 1.0 : -1.0};
+            double out = 0;
+            double expect = ((op == 1 || op == 2) ? 1.0 : -1.0) * ldexp(1.0,-54);
+            int rc = afw_arm64_exec((uint64_t)(uintptr_t)scalar[op], NULL, d,
+                                    NULL, NULL, NULL, &out);
+            check("scalar fused rounding: exact cancellation", rc == 0 && out == expect);
+        }
+        for (int op = 0; op < 4; ++op) {
+            int sub = op & 1, is_d = op >= 2;
+            double ad[2], bd[2], cd[2], od[2] = {0};
+            float af[4], bf[4], cf[4], of[4] = {0};
+            uint64_t args[8] = {0}, r = 1;
+            int ok;
+            if (is_d) {
+                for (int i = 0; i < 2; ++i) {
+                    ad[i] = 1.0 + ldexp(1.0,-27);
+                    bd[i] = 1.0 - ldexp(1.0,-27);
+                    cd[i] = sub ? 1.0 : -1.0;
+                }
+                args[0] = (uint64_t)(uintptr_t)cd;
+                args[1] = (uint64_t)(uintptr_t)ad;
+                args[2] = (uint64_t)(uintptr_t)bd;
+                args[3] = (uint64_t)(uintptr_t)od;
+            } else {
+                for (int i = 0; i < 4; ++i) {
+                    af[i] = 1.0f + ldexpf(1.0f,-13);
+                    bf[i] = 1.0f - ldexpf(1.0f,-13);
+                    cf[i] = sub ? 1.0f : -1.0f;
+                }
+                args[0] = (uint64_t)(uintptr_t)cf;
+                args[1] = (uint64_t)(uintptr_t)af;
+                args[2] = (uint64_t)(uintptr_t)bf;
+                args[3] = (uint64_t)(uintptr_t)of;
+            }
+            ok = afw_arm64_exec((uint64_t)(uintptr_t)vector[op], args, NULL,
+                                NULL, NULL, &r, NULL) == 0 && r == 0;
+            if (is_d) {
+                for (int i = 0; i < 2; ++i)
+                    ok = ok && od[i] == (sub ? 1.0 : -1.0) * ldexp(1.0,-54);
+            } else {
+                for (int i = 0; i < 4; ++i)
+                    ok = ok && of[i] == (sub ? 1.0f : -1.0f) * ldexpf(1.0f,-26);
+            }
+            check("vector fused rounding: exact cancellation in every lane", ok);
+        }
+    }
+    afw_arm64_set_jit(1);
+}
+
+
+/* AArch64 instruction words checked with clang -target aarch64-linux-gnu
+ * and llvm-objdump. Each case runs in both interpreter and mixed JIT mode. */
+static void test_exclusive_reservations(void) {
+    static const uint32_t no_load[] = {0xC8027C01u,0xAA0203E0u,0xD65F03C0u};
+    static const uint32_t success[] = {0xC85FFC01u,0x91001421u,0xC802FC01u,0xAA0203E0u,0xD65F03C0u};
+    static const uint32_t cleared[] = {0xC85F7C01u,0x91001421u,0xD503335Fu,0xC8027C01u,0xAA0203E0u,0xD65F03C0u};
+    static const uint32_t other_addr[] = {0xC85F7C01u,0x91001421u,0xC8027C61u,0xAA0203E0u,0xD65F03C0u};
+    static const uint32_t changed[] = {0xC85F7C01u,0x91001421u,0xF9000003u,0xC8027C01u,0xAA0203E0u,0xD65F03C0u};
+    static const uint32_t repeated[] = {0xC85F7C01u,0x91001421u,0xC8027C01u,0x91001421u,0xC8047C01u,0xAA0403E0u,0xD65F03C0u};
+    static const uint32_t width[] = {0x885F7C01u,0x91001421u,0xC8027C01u,0xAA0203E0u,0xD65F03C0u};
+    static const uint32_t ldar[] = {0xC8DFFC01u,0x91001421u,0xC8027C01u,0xAA0203E0u,0xD65F03C0u};
+    static const uint32_t ordered[] = {0xC8DFFC01u,0x91001421u,0xC89FFC01u,0xAA0103E0u,0xD65F03C0u};
+    static const uint32_t fail_then_retry[] = {0xC85F7C01u,0xC8027C61u,0xC8047C01u,0xAA0403E0u,0xD65F03C0u};
+    static const uint32_t word[] = {0x885F7C01u,0x91001421u,0x88027C01u,0xAA0203E0u,0xD65F03C0u};
+    static const uint32_t *const cases[] = {no_load,success,cleared,other_addr,changed,repeated,width,ldar,ordered,fail_then_retry,word};
+    static const uint64_t expected_cell[] = {37,42,37,37,99,42,37,37,42,37,42};
+    static const uint64_t expected_status[] = {1,0,1,1,1,1,1,1,42,1,0};
+    for (int mode = 0; mode <= 1; ++mode) {
+        afw_arm64_set_jit(mode);
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+            uint64_t cell = 37, second = 71, r = 999;
+            uint64_t args[8] = {(uint64_t)(uintptr_t)&cell, 42, 0,
+                i == 4 ? 99 : (uint64_t)(uintptr_t)&second};
+            int rc = afw_arm64_exec((uint64_t)(uintptr_t)cases[i], args, NULL, NULL, NULL, &r, NULL);
+            check("exclusive reservation status and memory semantics",
+                  rc == 0 && r == expected_status[i] && cell == expected_cell[i] && second == 71);
+        }
+        {
+            uint64_t cell[2] = {37,71}, args[8] = {(uint64_t)(uintptr_t)cell + 1};
+            check("misaligned exclusive load fails without writing",
+                  afw_arm64_exec((uint64_t)(uintptr_t)success,args,NULL,NULL,NULL,NULL,NULL) < 0 &&
+                  cell[0] == 37 && cell[1] == 71);
+        }
+    }
+    afw_arm64_set_jit(1);
+}
+
+
+/* The same guest PC may hold new code. Warm both a single translated
+ * block and its chained successor, then overwrite an instruction at
+ * exactly the same address. Do not call the explicit cache flush API. */
+static void test_jit_source_identity(void) {
+    static uint32_t code[2] = {0xD2800160u,0xD65F03C0u};
+    static uint32_t chain[4] = {0x14000002u,0xD65F03C0u,0xD2800160u,0xD65F03C0u};
+    static uint32_t mid[3] = {0xD2800160u,0x91000400u,0xD65F03C0u};
+    uint64_t r, b0, b1;
+    afw_arm64_set_jit(1);
+    r = 0;
+    check("warm mutable JIT block",afw_arm64_exec((uint64_t)(uintptr_t)code,NULL,NULL,NULL,NULL,&r,NULL)==0 && r==11);
+    code[0] = 0xD28002C0u; /* mov x0,#22 */
+    r = 0;
+    check("JIT recompiles changed first instruction",afw_arm64_exec((uint64_t)(uintptr_t)code,NULL,NULL,NULL,NULL,&r,NULL)==0 && r==22);
+    r = 0;
+    afw_arm64_get_stats(&b0,NULL,NULL,NULL,NULL);
+    check("unchanged translated source remains reusable",afw_arm64_exec((uint64_t)(uintptr_t)code,NULL,NULL,NULL,NULL,&r,NULL)==0 && r==22);
+    afw_arm64_get_stats(&b1,NULL,NULL,NULL,NULL);
+    check("unchanged block does not recompile",b0==b1);
+    r = 0;
+    check("warm translated branch and successor",afw_arm64_exec((uint64_t)(uintptr_t)chain,NULL,NULL,NULL,NULL,&r,NULL)==0 && r==11);
+    chain[2] = 0xD28002C0u;
+    r = 0;
+    check("JIT chain validates changed successor",afw_arm64_exec((uint64_t)(uintptr_t)chain,NULL,NULL,NULL,NULL,&r,NULL)==0 && r==22);
+    r = 0;
+    check("warm multi-instruction JIT block",afw_arm64_exec((uint64_t)(uintptr_t)mid,NULL,NULL,NULL,NULL,&r,NULL)==0 && r==12);
+    mid[1] = 0x91000C00u; /* add x0,x0,#3 */
+    r = 0;
+    check("JIT validates later instruction, not only first word",afw_arm64_exec((uint64_t)(uintptr_t)mid,NULL,NULL,NULL,NULL,&r,NULL)==0 && r==14);
+}
+
+
+typedef struct {
+    int calls;
+    int fail;
+    int valid;
+} raw_jni_test_state;
+
+static SYSV int32_t test_raw_jni_cb(int32_t slot, const afw_arm64_call_args *frame,
+                                 afw_arm64_call_result *result, void *ud) {
+    raw_jni_test_state *state = (raw_jni_test_state *)ud;
+    uint64_t spill = 0;
+    state->calls++;
+    if (frame->stack_bytes >= sizeof spill)
+        memcpy(&spill, frame->stack, sizeof spill);
+    state->valid = slot == 167 && frame->x[0] != 0 && frame->x[7] == 77 &&
+                   frame->v[0][0] == UINT64_C(0x7fc01234) &&
+                   frame->v[7][1] == UINT64_C(0x0123456789abcdef) &&
+                   spill == UINT64_C(0xfedcba9876543210) &&
+                   (((uintptr_t)frame->stack & 15u) == 0);
+    result->x[0] = 123;
+    result->x[1] = 456;
+    result->v[0][0] = UINT64_C(0x80000000); /* negative float zero */
+    result->v[3][1] = UINT64_C(0xaabbccddeeff0011);
+    return state->fail ? -1 : 0;
+}
+
+static void test_raw_call_abi(void) {
+    static const uint32_t ret[] = {0xD65F03C0u};
+    static const uint32_t spill_code[] = {
+        0xF94003E0u, /* ldr x0,[sp] */
+        0xF94007E1u, /* ldr x1,[sp,#8] */
+        0xD65F03C0u
+    };
+    uint64_t spill[2] = {UINT64_C(0xfedcba9876543210), UINT64_C(0x1122334455667788)};
+    afw_arm64_call_args args = {0};
+    afw_arm64_call_result out;
+    raw_jni_test_state state;
+    args.x[0] = 11;
+    args.x[1] = 22;
+    args.x[7] = 77;
+    args.v[0][0] = UINT64_C(0x7fc01234);
+    args.v[0][1] = UINT64_C(0x123456789abcdef0);
+    args.v[3][1] = UINT64_C(0x0102030405060708);
+    args.v[7][1] = UINT64_C(0x0123456789abcdef);
+    args.stack = spill;
+    args.stack_bytes = sizeof spill;
+    for (int mode = 0; mode <= 1; ++mode) {
+        afw_arm64_set_jit(mode);
+        memset(&out, 0, sizeof out);
+        check("raw ABI preserves integer and SIMD register bits",
+              afw_arm64_exec_raw((uint64_t)(uintptr_t)ret,&args,NULL,NULL,&out)==0 &&
+              out.x[0]==11 && out.x[1]==22 &&
+              out.v[0][0]==args.v[0][0] && out.v[0][1]==args.v[0][1] &&
+              out.v[3][1]==args.v[3][1]);
+        check("raw ABI stack argument order and width",
+              afw_arm64_exec_raw((uint64_t)(uintptr_t)spill_code,&args,NULL,NULL,&out)==0 &&
+              out.x[0]==spill[0] && out.x[1]==spill[1]);
+        /* JNI slot 167 through the engine's normal sentinel dispatcher.
+         * A direct entry emulates the register state at the call boundary. */
+        memset(&state,0,sizeof state);
+        check("raw JNI callback receives register and stack frame",
+              afw_arm64_exec_raw(UINT64_C(0xFFFF200000000000)+167u*4u,
+                                &args,test_raw_jni_cb,&state,&out)==0 &&
+              state.calls==1 && state.valid);
+        check("raw JNI preserves integer and FP result bits",
+              out.x[0]==123 && out.x[1]==456 &&
+              out.v[0][0]==UINT64_C(0x80000000) &&
+              out.v[3][1]==UINT64_C(0xaabbccddeeff0011));
+        state.fail=1;
+        memset(&out,0xa5,sizeof out);
+        check("raw JNI failure leaves result untouched",
+              afw_arm64_exec_raw(UINT64_C(0xFFFF200000000000)+167u*4u,
+                                &args,test_raw_jni_cb,&state,&out)<0 &&
+              out.x[0]==UINT64_C(0xa5a5a5a5a5a5a5a5) && state.calls==2);
+        args.stack_bytes=7;
+        check("raw ABI rejects mis-sized stack arguments",
+              afw_arm64_exec_raw((uint64_t)(uintptr_t)ret,&args,NULL,NULL,&out)<0);
+        args.stack_bytes=65544;
+        check("raw ABI rejects excessive stack arguments",
+              afw_arm64_exec_raw((uint64_t)(uintptr_t)ret,&args,NULL,NULL,&out)<0);
+        args.stack_bytes=8; args.stack=NULL;
+        check("raw ABI rejects missing stack input",
+              afw_arm64_exec_raw((uint64_t)(uintptr_t)ret,&args,NULL,NULL,&out)<0);
+        args.stack=spill; args.stack_bytes=sizeof spill;
+    }
+    afw_arm64_set_jit(1);
+}
+
+
+static void test_jni_descriptor_packing(void) {
+    afw_arm64_call_args args;
+    afw_arm64_call_result out;
+    uint64_t spill[16], vals[20];
+    char kind = '?';
+    for (size_t i = 0; i < 20; ++i) vals[i] = UINT64_C(0xabc0000000000000) + i;
+    check("JNI empty descriptor reserves env and receiver",
+          afw_arm64_pack_jni_args("()V",77,NULL,0,NULL,0,&args,&kind)==0 &&
+          kind=='V' && args.x[0]==0 && args.x[1]==77 && args.stack_bytes==0);
+    {
+        const uint64_t v[] = {UINT64_C(0xffffffffffffff80),UINT64_C(0xffffffffffffff01),
+            UINT64_C(0xffffffffffffabcd),UINT64_C(0xffffffffffff8000),
+            UINT64_C(0xffffffff80000000),UINT64_C(0xfedcba9876543210),
+            UINT64_C(0xaaaaaaaaffc01234),UINT64_C(0x8000000000000000)};
+        check("JNI scalar descriptors preserve meaningful bits",
+              afw_arm64_pack_jni_args("(BZCSIJFD)D",19,v,8,spill,16,&args,&kind)==0 &&
+              args.x[2]==0x80 && args.x[3]==1 && args.x[4]==0xabcd && args.x[5]==0x8000 &&
+              args.x[6]==UINT64_C(0x80000000) && args.x[7]==v[5] &&
+              args.v[0][0]==UINT64_C(0xffc01234) && args.v[1][0]==v[7] &&
+              args.v[0][1]==0 && args.stack_bytes==0 && kind=='D');
+    }
+    check("JNI arrays and objects are opaque integer handles",
+          afw_arm64_pack_jni_args("([F[[DLjava/lang/String;[Ljava/lang/Object;)[[I",
+                                  5,vals,4,spill,16,&args,&kind)==0 &&
+          args.x[2]==vals[0] && args.x[3]==vals[1] && args.x[4]==vals[2] &&
+          args.x[5]==vals[3] && kind=='L' && args.v[0][0]==0);
+    check("JNI independent GP and FP banks with ordered overflow",
+          afw_arm64_pack_jni_args("(JJJJJJJDDDDDDDDDIFJ)J",
+                                  9,vals,19,spill,16,&args,&kind)==0 &&
+          args.x[2]==vals[0] && args.x[7]==vals[5] &&
+          args.v[0][0]==vals[7] && args.v[7][0]==vals[14] &&
+          args.stack_bytes==40 && spill[0]==vals[6] && spill[1]==vals[15] &&
+          spill[2]==(uint32_t)vals[16] && spill[3]==(uint32_t)vals[17] &&
+          spill[4]==vals[18] && kind=='J');
+    {
+        static const uint32_t code[] = {0xF94003E0u,0xF94007E1u,0xD65F03C0u};
+        for (int mode=0; mode<=1; ++mode) {
+            afw_arm64_set_jit(mode);
+            check("packed JNI spill executes in AArch64 ABI order",
+                  afw_arm64_exec_raw((uint64_t)(uintptr_t)code,&args,NULL,NULL,&out)==0 &&
+                  out.x[0]==vals[6] && out.x[1]==vals[15]);
+        }
+    }
+    {
+        static const char *const bad[] = {
+            "", "I", "(V)V", "([V)V", "(L;)V", "(Ljava//lang/X;)V",
+            "(Ljava/lang/;)V", "(Ljava.lang.X;)V", "(Ljava/lang/X)V",
+            "(I", "(I)", "(I)VV", "()Q", "(Q)V", "()[", "()[V"
+        };
+        for (size_t i=0;i<sizeof bad/sizeof bad[0];++i) {
+            afw_arm64_call_args before;
+            memset(&args,0xa5,sizeof args);
+            memcpy(&before,&args,sizeof args);
+            kind='?'; spill[0]=1234;
+            /* Give malformed argument types a value to ensure parser checks them. */
+            size_t n = (i==0 || i==1 || i==12 || i==14 || i==15) ? 0 : 1;
+            check("malformed JNI descriptor rejects without output writes",
+                  afw_arm64_pack_jni_args(bad[i],0,vals,n,spill,16,&args,&kind)<0 &&
+                  memcmp(&args,&before,sizeof args)==0 && kind=='?' && spill[0]==1234);
+        }
+    }
+    check("JNI missing argument rejected",afw_arm64_pack_jni_args("(II)V",0,vals,1,spill,16,&args,&kind)<0);
+    check("JNI surplus argument rejected",afw_arm64_pack_jni_args("(I)V",0,vals,2,spill,16,&args,&kind)<0);
+    spill[0]=4321;
+    check("JNI insufficient spill storage does not write",
+          afw_arm64_pack_jni_args("(JJJJJJJJ)V",0,vals,8,spill,1,&args,&kind)<0 && spill[0]==4321);
+    {
+        char sig[260];
+        uint64_t many[255]={0}, large_spill[255];
+        sig[0]='('; memset(sig+1,'J',128); memcpy(sig+129,")V",3);
+        check("JNI rejects descriptor exceeding JVM parameter slot limit",
+              afw_arm64_pack_jni_args(sig,0,many,128,large_spill,255,&args,&kind)<0);
+    }
+    {
+        char sig[262];
+        sig[0]='('; memset(sig+1,'[',256); memcpy(sig+257,"I)V",4);
+        check("JNI rejects array dimension overflow",
+              afw_arm64_pack_jni_args(sig,0,vals,1,spill,16,&args,&kind)<0);
+    }
+    afw_arm64_set_jit(1);
+}
+
+
+/* Realistic compiled JNI call sequence: x19/x20/x21 and stack data survive
+ * two callbacks, CMP/B.NE controls the second call, and the original
+ * object reference is returned. Assembled from a minimal C++ equivalent
+ * with clang 17 targeting aarch64-linux-android24; slot offsets 171/211. */
+typedef struct {
+    int calls;
+    int valid;
+    int32_t written;
+    int length;
+} ref_sequence_state;
+
+static SYSV int32_t reference_sequence_cb(int32_t slot, const afw_arm64_call_args *frame,
+                                      afw_arm64_call_result *result, void *ud) {
+    ref_sequence_state *st = (ref_sequence_state *)ud;
+    ++st->calls;
+    if (slot == 171 && st->calls == 1) {
+        st->valid = frame->x[1] == UINT64_C(0x11223344);
+        result->x[0] = (uint64_t)st->length;
+        return 0;
+    }
+    if (slot == 211 && st->calls == 2) {
+        const void *src = (const void *)(uintptr_t)frame->x[4];
+        uintptr_t base = (uintptr_t)frame->stack, ptr = (uintptr_t)src;
+        if (ptr < base || ptr-base > frame->stack_bytes ||
+            frame->stack_bytes-(ptr-base) < sizeof st->written)
+            return -1;
+        memcpy(&st->written, src, sizeof st->written);
+        st->valid = st->valid && frame->x[1] == UINT64_C(0x11223344) &&
+                    frame->x[2] == 1 && frame->x[3] == 1;
+        return 0;
+    }
+    return -1;
+}
+
+static void test_reference_callback_sequence(void) {
+    static const uint32_t code[] = {
+        0xa9bd7bfdu,0xf9000bf5u,0xa9024ff4u,0x910003fdu,
+        0xf9400008u,0xaa0203e1u,0xaa0303f3u,0xaa0203f4u,
+        0xaa0003f5u,0xb9001fa4u,0xf942ad08u,0xd63f0100u,
+        0x7100081fu,0x54000141u,0xf94002a8u,0x910073a4u,
+        0xaa1503e0u,0xaa1403e1u,0x52800022u,0x52800023u,
+        0xf9434d08u,0xd63f0100u,0x14000002u,0xaa1f03f3u,
+        0xaa1303e0u,0xa9424ff4u,0xf9400bf5u,0xa8c37bfdu,0xd65f03c0u
+    };
+    afw_arm64_call_args args = {0};
+    afw_arm64_call_result result;
+    args.x[2] = UINT64_C(0x11223344);
+    args.x[3] = UINT64_C(0x55667788);
+    args.x[4] = 42;
+    for (int mode = 0; mode <= 1; ++mode) {
+        ref_sequence_state st = {0,0,0,2};
+        afw_arm64_set_jit(mode);
+        int rc = afw_arm64_exec_raw((uint64_t)(uintptr_t)code, &args,
+                                    reference_sequence_cb, &st, &result);
+        check("compiled reference callback sequence preserves handle and stack int",
+              rc == 0 && st.calls == 2 && st.valid && st.written == 42 &&
+              result.x[0] == args.x[3]);
+        st = (ref_sequence_state){0,0,0,3};
+        rc = afw_arm64_exec_raw((uint64_t)(uintptr_t)code,&args,
+                                 reference_sequence_cb,&st,&result);
+        check("compiled reference callback sequence skips second call on length mismatch",
+              rc == 0 && st.calls == 1 && st.valid && st.written == 0 && result.x[0] == 0);
+    }
+    afw_arm64_set_jit(1);
+}
+
+
+/* A real ELF-loaded ADRP+ADD sequence must reconstruct the address of
+ * file-backed data from the guest PC, irrespective of host allocator
+ * placement. The load bias must preserve all 12 low address bits. */
+static void test_elf_page_bias(void) {
+    uint8_t b[512];
+    const uint64_t expected = UINT64_C(0x1122334455667788);
+    elf_symbol_fixture(b, 0);
+    elf_put(b + 0x1a0, 0x170, 8); /* real symbol points to code */
+    elf_put(b + 0x170, 0x90000000u, 4); /* adrp x0, current page */
+    elf_put(b + 0x174, 0x91072000u, 4); /* add x0, x0, #0x1c8 */
+    elf_put(b + 0x178, 0xf9400000u, 4); /* ldr x0, [x0] */
+    elf_put(b + 0x17c, 0xd65f03c0u, 4); /* ret */
+    elf_put(b + 0x1c8, expected, 8);
+    /* Hold several mappings at once; a coincidentally aligned malloc
+     * must not hide the incorrect allocation contract. */
+    int handles[4] = {0};
+    for (size_t i = 0; i < 4; ++i) {
+        handles[i] = load_dependency_fixture(b);
+        check("ELF page-bias fixture loads", handles[i] > 0);
+        if (handles[i] <= 0) continue;
+        uint64_t pc = afw_arm64_sym(handles[i], "real");
+        int aligned = pc && (pc & UINT64_C(0xfff)) == UINT64_C(0x170);
+        check("ELF load bias preserves guest low 12 bits", aligned);
+        if (!aligned) continue; /* don't dereference an invalid ADRP target */
+        run_both_modes("ELF ADRP+ADD resolves file-backed data", (const uint32_t *)(uintptr_t)pc,
+                       NULL, NULL, expected, 0, 0);
+    }
+    for (size_t i = 0; i < 4; ++i)
+        if (handles[i] > 0)
+            check("page-aligned ELF allocation unloads", afw_arm64_unload(handles[i]) == 0);
+}
+
 int main(void) {
+    test_elf_validation();
+    test_elf_symbols();
+    test_elf_aps2();
+    test_elf_dependencies();
+    test_checked_imports();
+    test_fused_rounding();
+    test_exclusive_reservations();
+    test_jit_source_identity();
+    test_raw_call_abi();
+    test_jni_descriptor_packing();
+    test_reference_callback_sequence();
+    test_elf_page_bias();
     /* Test 1: ARM64 tight loop sum(1..n) = n*(n+1)/2 for n=10 (JIT + Interp) and n=100000 (JIT)
      *   mov x1, #0          ; 0xD2800001
      * loop:
@@ -447,7 +1334,7 @@ int main(void) {
         check("ARM64 Logical Imm + Extended ADD ran 100% natively in JIT (0 interp fallbacks)", i1 == i0 && r == expected);
     }
 
-    /* Test 26: 128-bit NEON FMLA.4S (acc += a * b) via native SSE2 with 0 interp fallbacks */
+    /* Test 26: 128-bit NEON FMLA.4S via native fused helper with 0 interp fallbacks */
     {
         static const uint32_t code[] = {
             0x3DC00000u, /* ldr  q0, [x0] (acc) */

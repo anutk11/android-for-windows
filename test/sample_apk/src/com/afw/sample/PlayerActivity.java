@@ -70,6 +70,21 @@ import java.nio.FloatBuffer;
  *   - Real-time AudioTrack PCM audio streaming to Windows WinMM waveOut
  */
 public class PlayerActivity extends AppCompatActivity {
+    public static double arm64VariadicTarget(int a, int b, int c, int d, int e, int f,
+            double g, double h, double i, double j, double k, double l, double m,
+            double n, double o, float p, String q) {
+        return a + 2*b + 3*c + 4*d + 5*e + 6*f +
+                g + 2*h + 3*i + 4*j + 5*k + 6*l + 7*m + 8*n + 9*o +
+                8*p + q.length();
+    }
+
+    public static class Arm64Base {
+        public int value(int input) { return input + 10; }
+    }
+    public static class Arm64Derived extends Arm64Base {
+        @Override public int value(int input) { return input + 20; }
+    }
+
     private static final String TAG = "SampleMusicApp";
     private static final String[] NOTE_NAMES = { "C4", "E4", "G4", "A4", "C5" };
     private static final double[] NOTE_FREQS = { 261.63, 329.63, 392.00, 440.00, 523.25 };
@@ -296,10 +311,291 @@ public class PlayerActivity extends AppCompatActivity {
         try {
             int h = AfwArm64.loadLibrary("arm64_jni");
             if (h <= 0) return "LOAD_ERR:" + h;
-            int sum = AfwArm64.callInt2(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Checksum", 10, 32);
-            String tag = AfwArm64.callString0(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Tag");
-            AfwArm64.unload(h);
-            return (tag != null ? tag : "NULL") + ":" + sum;
+            try {
+                int sum = AfwArm64.callInt2(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Checksum", 10, 32);
+                String tag = AfwArm64.callString0(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Tag");
+                long mixed = AfwArm64.callPrimitive(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Mixed", "(IFDJIIIII)D",
+                        PlayerActivity.class, new long[] {1, Float.floatToRawIntBits(1.5f),
+                            Double.doubleToRawLongBits(2.25), 2, 3, 4, 5, 6, 7});
+                long f = AfwArm64.callPrimitive(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Float", "(F)F",
+                        PlayerActivity.class, new long[] {0x80000000L});
+                if (mixed != Double.doubleToRawLongBits(10.75) || f != 0x80000000L)
+                    return "RAW_ABI_ERR";
+                boolean invalidRejected = false;
+                try {
+                    AfwArm64.callPrimitive(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Float",
+                            "(Ljava/lang/Object;)F", PlayerActivity.class, new long[] {0});
+                } catch (IllegalArgumentException expected) {
+                    invalidRejected = true;
+                }
+                if (!invalidRejected) return "RAW_SIGNATURE_ERR";
+                Log.i(TAG, "ARM64 primitive ABI: mixed stack/FP and raw float PASS");
+                int[] array = {10, 20};
+                String original = new String("input");
+                String returned = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Reference",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {int[].class, String.class, int.class},
+                        new Object[] {array, original, 42});
+                String created = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64NewReference",
+                        PlayerActivity.class, String.class, new Class<?>[0], new Object[0]);
+                if (returned != original || array[0] != 10 || array[1] != 42 ||
+                        !"ARM64-REFERENCE-OK".equals(created)) {
+                    Log.e(TAG, "ARM64 reference mismatch: identity=" + (returned == original)
+                            + " returnedNull=" + (returned == null)
+                            + " array0=" + array[0] + " array1=" + array[1]
+                            + " created=" + created);
+                    return "RAW_REFERENCE_ERR";
+                }
+                boolean badReferenceRejected = false;
+                try {
+                    AfwArm64.callReference(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64BadReference",
+                            PlayerActivity.class, Object.class, new Class<?>[0], new Object[0]);
+                } catch (IllegalStateException expected) {
+                    badReferenceRejected = true;
+                }
+                if (!badReferenceRejected) return "RAW_BAD_REFERENCE_ERR";
+                Log.i(TAG, "ARM64 reference ABI: identity, array mutation, new string, invalid handle PASS");
+                Object length = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64ArrayLength",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {int[].class, int.class}, new Object[] {array, -5});
+                Object fractional = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64StringDouble",
+                        PlayerActivity.class, double.class,
+                        new Class<?>[] {String.class, double.class}, new Object[] {original, 0.25});
+                Object nothing = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64SetInt",
+                        PlayerActivity.class, void.class,
+                        new Class<?>[] {int[].class, int.class}, new Object[] {array, -17});
+                String absent = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Nullable",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {String.class}, new Object[] {null});
+                if (!Integer.valueOf(-3).equals(length) || !Double.valueOf(5.25).equals(fractional) ||
+                        nothing != null || array[0] != -17 || array[1] != 42 || absent != null) {
+                    Log.e(TAG, "ARM64 typed ABI mismatch: length=" + length + " double=" + fractional
+                            + " void=" + nothing + " array0=" + array[0] + " array1=" + array[1]
+                            + " null=" + (absent == null));
+                    return "RAW_TYPED_ERR";
+                }
+                boolean wrongTypeRejected = false;
+                try {
+                    AfwArm64.callTyped(h, "Java_com_afw_sample_PlayerActivity_nativeArm64ArrayLength",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {int[].class, int.class}, new Object[] {"wrong", 1});
+                } catch (IllegalArgumentException expected) {
+                    wrongTypeRejected = true;
+                }
+                if (!wrongTypeRejected) return "RAW_TYPED_ARG_ERR";
+                Log.i(TAG, "ARM64 typed ABI: mixed reference/scalar returns, void and null PASS");
+                String[] objects = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64ObjectArray",
+                        PlayerActivity.class, String[].class,
+                        new Class<?>[] {Object[].class, Object.class},
+                        new Object[] {new String[] {original}, original});
+                byte[] bytes = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Bytes",
+                        PlayerActivity.class, byte[].class,
+                        new Class<?>[] {byte[].class}, new Object[] {new byte[] {1, 2, -3}});
+                String utf16 = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Utf16",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {String.class}, new Object[] {"ab"});
+                if (objects == null || objects.length != 2 || objects[0] != original ||
+                        objects[1] != null || bytes == null || bytes.length != 3 ||
+                        bytes[0] != 1 || bytes[1] != -7 || bytes[2] != -3 ||
+                        utf16 == null || utf16.length() != 3 || utf16.charAt(0) != 0x05d0 ||
+                        utf16.charAt(1) != 0x05d1 || utf16.charAt(2) != 0) {
+                    Log.e(TAG, "ARM64 expanded JNI slot result mismatch");
+                    return "RAW_SLOT_ERR";
+                }
+                boolean wrongArrayRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64WrongArray",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {Object.class}, new Object[] {original});
+                } catch (IllegalStateException expected) {
+                    wrongArrayRejected = true;
+                }
+                if (!wrongArrayRejected) return "RAW_SLOT_TYPE_ERR";
+                Log.i(TAG, "ARM64 JNI slots: class, identity, object arrays, bytes, UTF16, wrong type PASS");
+                String slice = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64MethodA",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {String.class}, new Object[] {original});
+                Object fpMethod = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64MethodDouble",
+                        PlayerActivity.class, double.class,
+                        new Class<?>[] {Object.class}, new Object[] {Double.valueOf(-2.75)});
+                StringBuilder builder = new StringBuilder("abcdef");
+                Object voidMethod = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64MethodVoid",
+                        PlayerActivity.class, void.class,
+                        new Class<?>[] {Object.class}, new Object[] {builder});
+                if (!"npu".equals(slice) || !Double.valueOf(-2.75).equals(fpMethod) ||
+                        voidMethod != null || !"ab".contentEquals(builder))
+                    return "RAW_METHOD_ERR";
+                boolean badMethodRejected = false;
+                try {
+                    AfwArm64.callTyped(h, "Java_com_afw_sample_PlayerActivity_nativeArm64MethodWrong",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {String.class}, new Object[] {original});
+                } catch (IllegalStateException expected) {
+                    badMethodRejected = true;
+                }
+                boolean methodExceptionPropagated = false;
+                try {
+                    AfwArm64.callTyped(h, "Java_com_afw_sample_PlayerActivity_nativeArm64MethodThrows",
+                            PlayerActivity.class, char.class,
+                            new Class<?>[] {String.class}, new Object[] {original});
+                } catch (IndexOutOfBoundsException expected) {
+                    methodExceptionPropagated = true;
+                }
+                if (!badMethodRejected || !methodExceptionPropagated) return "RAW_METHOD_ERROR_ERR";
+                Log.i(TAG, "ARM64 JNI MethodA: object, int, double, void, bad ABI and Java exception PASS");
+                Object parsed = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64StaticParse",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {Class.class, String.class}, new Object[] {Integer.class, "-123"});
+                String concatenated = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Concat",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {String.class, Object.class}, new Object[] {original, "-suffix"});
+                String staticString = AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64StaticString",
+                        PlayerActivity.class, String.class,
+                        new Class<?>[] {Class.class, int.class}, new Object[] {String.class, 42});
+                Object equalsNull = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64EqualsNull",
+                        PlayerActivity.class, boolean.class,
+                        new Class<?>[] {String.class}, new Object[] {original});
+                if (!Integer.valueOf(-123).equals(parsed) || !"input-suffix".equals(concatenated) ||
+                        !"42".equals(staticString) || !Boolean.FALSE.equals(equalsNull))
+                    return "RAW_STATIC_METHOD_ERR";
+                boolean badArgumentRejected = false;
+                try {
+                    AfwArm64.callReference(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64Concat",
+                            PlayerActivity.class, String.class,
+                            new Class<?>[] {String.class, Object.class},
+                            new Object[] {original, Integer.valueOf(1)});
+                } catch (IllegalStateException expected) {
+                    badArgumentRejected = true;
+                }
+                boolean wrongStaticRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64WrongStatic",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {Class.class, String.class},
+                            new Object[] {Integer.class, "7"});
+                } catch (IllegalStateException expected) {
+                    wrongStaticRejected = true;
+                }
+                if (!badArgumentRejected || !wrongStaticRejected) return "RAW_STATIC_ABI_ERR";
+                Log.i(TAG, "ARM64 JNI MethodA: static, reference arguments, null and type rejection PASS");
+                StringBuilder constructed = (StringBuilder) AfwArm64.callReference(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Construct",
+                        PlayerActivity.class, StringBuilder.class,
+                        new Class<?>[] {Class.class, Object.class},
+                        new Object[] {StringBuilder.class, "constructed"});
+                if (constructed == null || !"constructed".equals(constructed.toString()))
+                    return "RAW_CONSTRUCTOR_ERR";
+                boolean wrongCtorArgRejected = false;
+                try {
+                    AfwArm64.callReference(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64Construct",
+                            PlayerActivity.class, StringBuilder.class,
+                            new Class<?>[] {Class.class, Object.class},
+                            new Object[] {StringBuilder.class, Integer.valueOf(7)});
+                } catch (IllegalStateException expected) {
+                    wrongCtorArgRejected = true;
+                }
+                boolean wrongCtorAbiRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64WrongConstructor",
+                            PlayerActivity.class, void.class,
+                            new Class<?>[] {Class.class, Object.class, String.class},
+                            new Object[] {StringBuilder.class, constructed, "wrong"});
+                } catch (IllegalStateException expected) {
+                    wrongCtorAbiRejected = true;
+                }
+                if (!wrongCtorArgRejected || !wrongCtorAbiRejected ||
+                        !"constructed".equals(constructed.toString()))
+                    return "RAW_CONSTRUCTOR_ABI_ERR";
+                Log.i(TAG, "ARM64 JNI NewObjectA: constructor, reference type and ABI rejection PASS");
+                Arm64Derived derived = new Arm64Derived();
+                Object nonvirtual = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Nonvirtual",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {Class.class, Object.class, int.class},
+                        new Object[] {Arm64Base.class, derived, 3});
+                if (!Integer.valueOf(2313).equals(nonvirtual))
+                    return "RAW_NONVIRTUAL_ERR";
+                boolean wrongNonvirtualRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64WrongNonvirtual",
+                            PlayerActivity.class, int.class,
+                            new Class<?>[] {Class.class, Class.class, Object.class},
+                            new Object[] {Arm64Base.class, Arm64Derived.class, derived});
+                } catch (IllegalStateException expected) {
+                    wrongNonvirtualRejected = true;
+                }
+                if (!wrongNonvirtualRejected) return "RAW_NONVIRTUAL_ABI_ERR";
+                Log.i(TAG, "ARM64 JNI NonvirtualA: override bypass and wrong-class rejection PASS");
+                Object variadic = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Variadic",
+                        PlayerActivity.class, double.class,
+                        new Class<?>[] {String.class}, new Object[] {"input"});
+                if (!Double.valueOf(385.0).equals(variadic))
+                    return "RAW_VARIADIC_ERR";
+                Log.i(TAG, "ARM64 JNI variadic/V: mixed registers, promotions and stack spills PASS");
+                Object localRefs = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64LocalRefs",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {Object.class}, new Object[] {original});
+                if (!Integer.valueOf(600).equals(localRefs))
+                    return "RAW_LOCAL_REF_ERR";
+                boolean staleRejected = false;
+                try {
+                    AfwArm64.callTyped(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64DeletedRef",
+                            PlayerActivity.class, boolean.class,
+                            new Class<?>[] {Object.class}, new Object[] {original});
+                } catch (IllegalStateException expected) {
+                    staleRejected = true;
+                }
+                if (!staleRejected) return "RAW_STALE_REF_ERR";
+                Log.i(TAG, "ARM64 JNI local refs: 600 create/delete cycles and stale rejection PASS");
+                Object foundClasses = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64FindClass",
+                        PlayerActivity.class, boolean.class,
+                        new Class<?>[] {Class.class}, new Object[] {PlayerActivity[].class});
+                if (!Boolean.TRUE.equals(foundClasses))
+                    return "RAW_FIND_CLASS_ERR";
+                boolean missingClassRejected = false;
+                try {
+                    AfwArm64.callReference(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64MissingClass",
+                            PlayerActivity.class, Class.class,
+                            new Class<?>[0], new Object[0]);
+                } catch (NoClassDefFoundError expected) {
+                    missingClassRejected = true;
+                }
+                if (!missingClassRejected) return "RAW_MISSING_CLASS_ERR";
+                Log.i(TAG, "ARM64 JNI FindClass: app, array, bootstrap and missing class PASS");
+                return (tag != null ? tag : "NULL") + ":" + sum;
+            } finally {
+                AfwArm64.unload(h);
+            }
         } catch (Throwable t) {
             Log.e(TAG, "ARM64 test failed", t);
             return "ERR:" + t.getClass().getSimpleName();
