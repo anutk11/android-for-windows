@@ -1929,6 +1929,23 @@ int main(void) {
         }
     }
 
+    /* Interpreter must reject low-address scalar memory accesses before
+     * touching host memory, including pre/post-index and SIMD forms. */
+    {
+        static const uint32_t code[][2] = {
+            {0xF9400400u, 0xD65F03C0u}, /* ldr x0, [x0,#8] */
+            {0xF9000401u, 0xD65F03C0u}, /* str x1, [x0,#8] */
+            {0x3DC00000u, 0xD65F03C0u}, /* ldr q0, [x0] */
+            {0xF8408401u, 0xD65F03C0u}, /* ldr x1, [x0],#8 */
+        };
+        uint64_t args[8] = {0}, r = 0;
+        afw_arm64_set_jit(0);
+        for (size_t i = 0; i < sizeof(code)/sizeof(code[0]); i++)
+            check("ARM64 interpreter rejects low-address memory access",
+                afw_arm64_exec((uint64_t)(uintptr_t)code[i], args, NULL, NULL, NULL, &r, NULL) == -12);
+        afw_arm64_set_jit(1);
+    }
+
     /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
     {
         static const uint64_t ro_val = 100ULL;
