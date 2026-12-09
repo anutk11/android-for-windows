@@ -1064,6 +1064,67 @@ int main(void) {
     }
 #endif
 
+    printf("19. MAP_32BIT 64KB packing (>111 concurrent allocations), reuse, strict -ENOMEM, low-4GB hint\n");
+    {
+        enum { N32 = 256 };
+        int64_t addrs[N32];
+        int i, all_low = 1, all_rw = 1, reuse_ok = 1;
+        for (i = 0; i < N32; i++) addrs[i] = 0;
+        for (i = 0; i < N32; i++) {
+            int64_t m = MMAP(0, 40 * K, RW, ANON | LNX_MAP_32BIT);
+            addrs[i] = m;
+            if (m <= 0 || (uint64_t)m + 40 * K > 0x80000000ULL) {
+                all_low = 0;
+                break;
+            }
+            ((unsigned char *)(uintptr_t)m)[0] = (unsigned char)(i & 0xff);
+            ((unsigned char *)(uintptr_t)m)[40 * K - 1] = (unsigned char)((i ^ 0x5a) & 0xff);
+        }
+        for (i = 0; i < N32 && all_low; i++) {
+            unsigned char *q = (unsigned char *)(uintptr_t)addrs[i];
+            if (q[0] != (unsigned char)(i & 0xff) || q[40 * K - 1] != (unsigned char)((i ^ 0x5a) & 0xff)) {
+                all_rw = 0;
+                break;
+            }
+        }
+        check("256 concurrent 40KB MAP_32BIT allocations all landed strictly < 2 GiB", all_low);
+        check("all 256 MAP_32BIT allocations are disjoint and preserve data", all_low && all_rw);
+
+        /* Unmap odd indices and reallocate 128 more MAP_32BIT mappings (cursor reuse). */
+        for (i = 1; i < N32; i += 2) {
+            if (addrs[i] > 0) { MUNMAP(addrs[i], 40 * K); addrs[i] = 0; }
+        }
+        for (i = 1; i < N32; i += 2) {
+            int64_t m = MMAP(0, 40 * K, RW, ANON | LNX_MAP_32BIT);
+            addrs[i] = m;
+            if (m <= 0 || (uint64_t)m + 40 * K > 0x80000000ULL) {
+                reuse_ok = 0;
+                break;
+            }
+        }
+        check("128 additional MAP_32BIT allocations after partial unmap all landed < 2 GiB", reuse_ok);
+
+        /* Impossible MAP_32BIT size (> 2 GiB) must return -ENOMEM, never silently allocate > 2 GiB. */
+        {
+            int64_t big = MMAP(0, 2ULL * 1024ULL * 1024ULL * 1024ULL, 0, ANON | LNX_MAP_NORESERVE | LNX_MAP_32BIT);
+            check("2 GiB MAP_32BIT returns -ENOMEM (never falls back > 2 GiB)", big == -12);
+            if (big > 0) MUNMAP(big, 2ULL * 1024ULL * 1024ULL * 1024ULL);
+        }
+
+        /* Colliding low-4GB non-fixed hint still lands strictly < 4 GiB. */
+        if (addrs[0] > 0) {
+            int64_t h = MMAP((uint64_t)addrs[0], 64 * K, RW, ANON);
+            check("colliding low-4GB non-fixed hint lands < 4 GiB without overlap",
+                  h > 0 && h != addrs[0] && (uint64_t)h + 64 * K <= 0x100000000ULL);
+            if (h > 0) MUNMAP(h, 64 * K);
+        }
+
+        for (i = 0; i < N32; i++) {
+            if (addrs[i] > 0) MUNMAP(addrs[i], 40 * K);
+        }
+        check("zero allocations remain after test 19", afw_vma_alloc_count() == 0);
+    }
+
     printf("\n%s\n", failed ? "VMA TESTS FAILED" : "VMA TESTS PASSED");
     return failed ? 1 : 0;
 }

@@ -266,8 +266,10 @@ public final class AfwLauncher {
         try {
             ZipEntry e = zip.getEntry(name);
             if (e == null) return null;
+            long sz = e.getSize();
+            int initCap = (sz > 0 && sz <= 16L * 1024L * 1024L) ? (int) sz : 8192;
             try (InputStream in = zip.getInputStream(e);
-                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                 ByteArrayOutputStream out = new ByteArrayOutputStream(initCap)) {
                 byte[] buf = new byte[8192];
                 int n;
                 while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
