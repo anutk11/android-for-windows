@@ -575,6 +575,23 @@ public class PlayerActivity extends AppCompatActivity {
                 }
                 if (!staleRejected) return "RAW_STALE_REF_ERR";
                 Log.i(TAG, "ARM64 JNI local refs: 600 create/delete cycles and stale rejection PASS");
+                Object foundClasses = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64FindClass",
+                        PlayerActivity.class, boolean.class,
+                        new Class<?>[] {Class.class}, new Object[] {PlayerActivity[].class});
+                if (!Boolean.TRUE.equals(foundClasses))
+                    return "RAW_FIND_CLASS_ERR";
+                boolean missingClassRejected = false;
+                try {
+                    AfwArm64.callReference(h,
+                            "Java_com_afw_sample_PlayerActivity_nativeArm64MissingClass",
+                            PlayerActivity.class, Class.class,
+                            new Class<?>[0], new Object[0]);
+                } catch (NoClassDefFoundError expected) {
+                    missingClassRejected = true;
+                }
+                if (!missingClassRejected) return "RAW_MISSING_CLASS_ERR";
+                Log.i(TAG, "ARM64 JNI FindClass: app, array, bootstrap and missing class PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 AfwArm64.unload(h);
