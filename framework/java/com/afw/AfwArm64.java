@@ -9,6 +9,36 @@ public final class AfwArm64 {
 
     public static native int load(String path);
     private static native int loadInitialized(String path, Class<?> declaringClass);
+    static native boolean installRuntimeHook();
+
+    // Automatic libraries remain live for the application process. ART
+    // does not own these ARM64 handles; don't expose them to explicit unload.
+    private static final java.util.Map<String, Integer> autoLoaded = new java.util.HashMap<>();
+    private static final java.util.Set<String> autoLoading = new java.util.HashSet<>();
+
+    /** null: delegate to original ART; empty: success; otherwise error.
+     * Only the launcher's extracted ARM64 paths and actual app loader
+     * participate. Unrelated paths and x86-64 keep original ART handling. */
+    private static synchronized String tryAutomaticLoad(String path, ClassLoader loader,
+            Class<?> caller) {
+        String armPath = AfwLauncher.matchArm64LibraryPath(path);
+        if (armPath == null) return null;
+        if (loader != AfwLauncher.getAppClassLoader() || caller == null ||
+                caller.getClassLoader() != loader)
+            return "AFW ARM64 load requires the application's declaring class";
+        if (autoLoaded.containsKey(armPath)) return "";
+        if (!autoLoading.add(armPath)) return "Recursive ARM64 library load: " + armPath;
+        try {
+            int handle = loadInitialized(armPath, caller);
+            if (handle <= 0) return "ARM64 load failed (" + handle + "): " + armPath;
+            autoLoaded.put(armPath, handle);
+            return "";
+        } catch (LinkageError | RuntimeException failure) {
+            return "ARM64 load failed: " + failure;
+        } finally {
+            autoLoading.remove(armPath);
+        }
+    }
     public static native int unload(int handle);
     public static native int callInt2(int handle, String symbol, int a, int b);
     public static native String callString0(int handle, String symbol);
