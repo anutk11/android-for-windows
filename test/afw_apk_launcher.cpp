@@ -1068,6 +1068,31 @@ struct Arm64NativeBatch {
     std::vector<Arm64NativeSpec> methods;
 };
 
+/* Serialize native bitmap leases across invocations; Java-side mutation
+ * is detected on unlock via generation and backing-array identity. */
+static std::mutex g_arm64_bitmap_mutex;
+static jobject g_arm64_bitmap_pins[32] = {};
+static jobject arm64_bitmap_pin(JNIEnv *env, jobject bitmap) {
+    std::lock_guard<std::mutex> lock(g_arm64_bitmap_mutex);
+    jobject *empty = nullptr;
+    for (auto &pin : g_arm64_bitmap_pins) {
+        if (pin && env->IsSameObject(pin, bitmap)) return nullptr;
+        if (!pin && !empty) empty = &pin;
+    }
+    if (!empty) return nullptr;
+    *empty = env->NewGlobalRef(bitmap);
+    return *empty;
+}
+static void arm64_bitmap_unpin(JNIEnv *env, jobject pin) {
+    std::lock_guard<std::mutex> lock(g_arm64_bitmap_mutex);
+    for (auto &entry : g_arm64_bitmap_pins) {
+        if (entry != pin) continue;
+        entry = nullptr;
+        env->DeleteGlobalRef(pin);
+        return;
+    }
+}
+
 struct Arm64ReferenceCall {
     JNIEnv *env;
     jclass bridge_class;
@@ -1085,8 +1110,21 @@ struct Arm64ReferenceCall {
     // Copy-based byte array leases scoped to this guest invocation.
     struct ByteLease { jbyteArray array; std::vector<jbyte> bytes; jsize length; };
     std::vector<ByteLease> byte_leases;
+    struct BitmapLease {
+        jobject bitmap; // global pin owned by registry until unlock/cleanup
+        jintArray array;
+        uint32_t info[5];
+        jint generation;
+        std::vector<jint> argb;
+        std::vector<uint8_t> rgba;
+    };
+    std::vector<BitmapLease> bitmap_leases;
     ~Arm64ReferenceCall() {
         for (auto &lease : byte_leases) env->DeleteLocalRef(lease.array);
+        for (auto &lease : bitmap_leases) {
+            env->DeleteLocalRef(lease.array);
+            arm64_bitmap_unpin(env, lease.bitmap);
+        }
     }
 };
 
@@ -1596,17 +1634,14 @@ static bool arm64_unregister_class(Arm64ReferenceCall *ctx, jclass owner);
 /* AndroidBitmap ABI: width, height, stride, format, flags (five u32).
  * Only the actually backed ARGB_8888 format is accepted. Other Java
  * Bitmap.Config values must not be advertised as native pixel storage. */
-static int32_t arm64_bitmap_get_info(Arm64ReferenceCall *ctx, const uint64_t *x,
-                                     afw_arm64_call_result *result) {
+static int32_t arm64_bitmap_read_info(Arm64ReferenceCall *ctx, uint64_t bits, uint32_t info[5]) {
     JNIEnv *env = ctx->env;
-    result->x[0] = static_cast<uint32_t>(-1); // ANDROID_BITMAP_RESULT_BAD_PARAMETER
-    if (x[2] < 4096 || !arm64_ref_is(ctx, x[1], "android/graphics/Bitmap"))
+    if (!arm64_ref_is(ctx, bits, "android/graphics/Bitmap"))
         return env->ExceptionCheck() ? -1 : 0;
-    jobject bitmap = arm64_object(ctx, x[1]);
+    jobject bitmap = arm64_object(ctx, bits);
     if (env->PushLocalFrame(16) < 0) return -1;
     jclass cls = env->GetObjectClass(bitmap);
     bool ok = false;
-    uint32_t info[5] = {};
     if (cls && !env->ExceptionCheck()) {
         jmethodID width = env->GetMethodID(cls, "getWidth", "()I");
         jmethodID height = width ? env->GetMethodID(cls, "getHeight", "()I") : nullptr;
@@ -1638,9 +1673,121 @@ static int32_t arm64_bitmap_get_info(Arm64ReferenceCall *ctx, const uint64_t *x,
     }
     env->PopLocalFrame(nullptr);
     if (env->ExceptionCheck()) return -1;
-    if (ok) {
+    return ok ? 1 : 0;
+}
+
+static int32_t arm64_bitmap_get_info(Arm64ReferenceCall *ctx, const uint64_t *x,
+                                     afw_arm64_call_result *result) {
+    result->x[0] = static_cast<uint32_t>(-1);
+    if (x[2] < 4096) return 0;
+    uint32_t info[5] = {};
+    int rc = arm64_bitmap_read_info(ctx, x[1], info);
+    if (rc > 0) {
         std::memcpy(reinterpret_cast<void *>(static_cast<uintptr_t>(x[2])), info, sizeof(info));
         result->x[0] = 0;
+    }
+    return rc < 0 ? -1 : 0;
+}
+
+static jintArray arm64_bitmap_array(JNIEnv *env, jobject bitmap, jint *generation,
+                                    bool *mutable_bitmap, bool bump) {
+    jclass cls = env->GetObjectClass(bitmap);
+    if (!cls || env->ExceptionCheck()) return nullptr;
+    jmethodID array = env->GetMethodID(cls, "getPixelsArray", "()[I");
+    jmethodID gen = array && !env->ExceptionCheck() ?
+        env->GetMethodID(cls, "getGenerationId", "()I") : nullptr;
+    jmethodID mut = gen && !env->ExceptionCheck() ?
+        env->GetMethodID(cls, "isMutable", "()Z") : nullptr;
+    jmethodID bump_id = bump && mut && !env->ExceptionCheck() ?
+        env->GetMethodID(cls, "bumpGeneration", "()V") : nullptr;
+    env->DeleteLocalRef(cls);
+    if (!mut || (bump && !bump_id) || env->ExceptionCheck()) return nullptr;
+    if (bump) {
+        env->CallVoidMethod(bitmap, bump_id);
+        return nullptr;
+    }
+    *generation = env->CallIntMethod(bitmap, gen);
+    *mutable_bitmap = !env->ExceptionCheck() && env->CallBooleanMethod(bitmap, mut) == JNI_TRUE;
+    return env->ExceptionCheck() ? nullptr :
+        static_cast<jintArray>(env->CallObjectMethod(bitmap, array));
+}
+
+static int32_t arm64_bitmap_lock_pixels(Arm64ReferenceCall *ctx, const uint64_t *x,
+                                        afw_arm64_call_result *result) {
+    JNIEnv *env = ctx->env;
+    result->x[0] = static_cast<uint32_t>(-1);
+    if (x[2] < 4096 || ctx->bitmap_leases.size() >= 8) return 0;
+    Arm64ReferenceCall::BitmapLease lease{};
+    int rc = arm64_bitmap_read_info(ctx, x[1], lease.info);
+    if (rc <= 0) return rc;
+    size_t n = 0, bytes = 0, used = 0;
+    for (const auto &other : ctx->bitmap_leases) used += other.rgba.size();
+    if (afw_bitmap_rgba_size(lease.info[0], lease.info[1], &n, &bytes) ||
+        n > INT32_MAX || bytes > 64u * 1024u * 1024u - used) {
+        result->x[0] = static_cast<uint32_t>(-3);
+        return 0;
+    }
+    jobject bitmap = arm64_object(ctx, x[1]);
+    lease.bitmap = arm64_bitmap_pin(env, bitmap);
+    if (!lease.bitmap) return env->ExceptionCheck() ? -1 : 0;
+    bool mutable_bitmap = false;
+    lease.array = arm64_bitmap_array(env, lease.bitmap, &lease.generation, &mutable_bitmap, false);
+    bool ok = lease.array && !env->ExceptionCheck() && mutable_bitmap &&
+              env->GetArrayLength(lease.array) >= static_cast<jsize>(n);
+    if (ok && !env->ExceptionCheck()) {
+        try {
+            lease.argb.resize(n);
+            lease.rgba.resize(bytes);
+            env->GetIntArrayRegion(lease.array, 0, static_cast<jsize>(n), lease.argb.data());
+            if (!env->ExceptionCheck()) {
+                afw_bitmap_argb_to_rgba(reinterpret_cast<const uint32_t *>(lease.argb.data()),
+                                       lease.rgba.data(), n, lease.info[4] == 1);
+                ctx->bitmap_leases.push_back(std::move(lease));
+                uint64_t ptr = reinterpret_cast<uintptr_t>(ctx->bitmap_leases.back().rgba.data());
+                std::memcpy(reinterpret_cast<void *>(static_cast<uintptr_t>(x[2])), &ptr, sizeof ptr);
+                result->x[0] = 0;
+                return 0;
+            }
+        } catch (...) {
+            result->x[0] = static_cast<uint32_t>(-3);
+        }
+    }
+    if (lease.array) env->DeleteLocalRef(lease.array);
+    arm64_bitmap_unpin(env, lease.bitmap);
+    return env->ExceptionCheck() ? -1 : 0;
+}
+
+static int32_t arm64_bitmap_unlock_pixels(Arm64ReferenceCall *ctx, const uint64_t *x,
+                                          afw_arm64_call_result *result) {
+    JNIEnv *env = ctx->env;
+    result->x[0] = static_cast<uint32_t>(-1);
+    if (!arm64_ref_is(ctx, x[1], "android/graphics/Bitmap"))
+        return env->ExceptionCheck() ? -1 : 0;
+    jobject bitmap = arm64_object(ctx, x[1]);
+    for (auto it = ctx->bitmap_leases.begin(); it != ctx->bitmap_leases.end(); ++it) {
+        if (!env->IsSameObject(it->bitmap, bitmap)) continue;
+        uint32_t info[5] = {};
+        int rc = arm64_bitmap_read_info(ctx, x[1], info);
+        jint generation = 0;
+        bool mutable_bitmap = false;
+        jintArray current = rc > 0 ? arm64_bitmap_array(env, bitmap, &generation, &mutable_bitmap, false) : nullptr;
+        if (current && !env->ExceptionCheck() && mutable_bitmap &&
+            env->IsSameObject(current, it->array) && generation == it->generation &&
+            std::memcmp(info, it->info, sizeof info) == 0 &&
+            env->GetArrayLength(current) >= static_cast<jsize>(it->argb.size())) {
+            afw_bitmap_rgba_to_argb(it->rgba.data(), reinterpret_cast<uint32_t *>(it->argb.data()),
+                                   it->argb.size(), info[4] == 1);
+            env->SetIntArrayRegion(current, 0, static_cast<jsize>(it->argb.size()), it->argb.data());
+            if (!env->ExceptionCheck()) {
+                arm64_bitmap_array(env, bitmap, &generation, &mutable_bitmap, true);
+                if (!env->ExceptionCheck()) result->x[0] = 0;
+            }
+        }
+        if (current) env->DeleteLocalRef(current);
+        env->DeleteLocalRef(it->array);
+        arm64_bitmap_unpin(env, it->bitmap);
+        ctx->bitmap_leases.erase(it);
+        return env->ExceptionCheck() ? -1 : 0;
     }
     return 0;
 }
@@ -1684,10 +1831,8 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     }
     if (env->ExceptionCheck()) return -1;
     if (slot == AFW_ARM64_BITMAP_GET_INFO) return arm64_bitmap_get_info(ctx, x, result);
-    if (slot == AFW_ARM64_BITMAP_LOCK || slot == AFW_ARM64_BITMAP_UNLOCK) {
-        result->x[0] = static_cast<uint32_t>(-1); // not yet supported
-        return 0;
-    }
+    if (slot == AFW_ARM64_BITMAP_LOCK) return arm64_bitmap_lock_pixels(ctx, x, result);
+    if (slot == AFW_ARM64_BITMAP_UNLOCK) return arm64_bitmap_unlock_pixels(ctx, x, result);
     if (slot == AFW_JNI_SLOT(UnregisterNatives)) {
         if (!arm64_ref_is(ctx, x[1], "java/lang/Class")) return -1;
         bool ok = arm64_unregister_class(ctx, static_cast<jclass>(object(x[1])));
