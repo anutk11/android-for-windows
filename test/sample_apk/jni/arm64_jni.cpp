@@ -239,3 +239,25 @@ Java_com_afw_sample_PlayerActivity_nativeArm64WrongConstructor(JNIEnv *env, jcla
     arg.l = input;
     env->CallVoidMethodA(receiver, ctor, &arg);
 }
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Nonvirtual(JNIEnv *env, jclass,
+        jclass base, jobject receiver, jint input) {
+    jmethodID method = env->GetMethodID(base, "value", "(I)I");
+    if (!method) return 0;
+    jvalue arg = {};
+    arg.i = input;
+    jint virtual_value = env->CallIntMethodA(receiver, method, &arg);
+    if (env->ExceptionCheck()) return 0;
+    jint base_value = env->CallNonvirtualIntMethodA(receiver, base, method, &arg);
+    return virtual_value * 100 + base_value;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64WrongNonvirtual(JNIEnv *env, jclass,
+        jclass base, jclass wrong, jobject receiver) {
+    jmethodID method = env->GetMethodID(base, "value", "(I)I");
+    if (!method) return 0;
+    jvalue arg = {};
+    return env->CallNonvirtualIntMethodA(receiver, wrong, method, &arg);
+}
