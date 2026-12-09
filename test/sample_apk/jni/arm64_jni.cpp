@@ -511,6 +511,55 @@ Java_com_afw_sample_PlayerActivity_nativeArm64WrongUnregister(JNIEnv *env, jclas
     return unrelated ? env->UnregisterNatives(unrelated) : JNI_ERR;
 }
 
+/* Resolve member IDs in one invocation, release the lookup class and
+ * exercise the IDs later with fresh local references. */
+static jmethodID persistent_concat;
+static jfieldID persistent_int;
+static jfieldID persistent_object;
+static jfieldID persistent_static;
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64SaveMembers(JNIEnv *env, jclass,
+        jstring text, jobject fields) {
+    jclass str = env->GetObjectClass(text);
+    jclass cls = env->GetObjectClass(fields);
+    if (!str || !cls) return JNI_FALSE;
+    persistent_concat = env->GetMethodID(str, "concat", "(Ljava/lang/String;)Ljava/lang/String;");
+    persistent_int = env->GetFieldID(cls, "vInt", "I");
+    persistent_object = env->GetFieldID(cls, "vObject", "Ljava/lang/String;");
+    persistent_static = env->GetStaticFieldID(cls, "sInt", "I");
+    env->DeleteLocalRef(str);
+    env->DeleteLocalRef(cls);
+    return persistent_concat && persistent_int && persistent_object && persistent_static;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64UseMembers(JNIEnv *env, jclass,
+        jstring text, jstring suffix, jobject fields) {
+    jclass str = env->GetObjectClass(text);
+    jclass cls = env->GetObjectClass(fields);
+    if (!str || !cls || env->GetMethodID(str, "concat", "(Ljava/lang/String;)Ljava/lang/String;") != persistent_concat ||
+        env->GetFieldID(cls, "vInt", "I") != persistent_int) return nullptr;
+    env->SetIntField(fields, persistent_int, 2468);
+    env->SetStaticIntField(cls, persistent_static, 1357);
+    env->SetObjectField(fields, persistent_object, suffix);
+    if (env->GetIntField(fields, persistent_int) != 2468 ||
+        env->GetStaticIntField(cls, persistent_static) != 1357 ||
+        !env->IsSameObject(env->GetObjectField(fields, persistent_object), suffix)) return nullptr;
+    jvalue arg = {};
+    arg.l = suffix;
+    return static_cast<jstring>(env->CallObjectMethodA(text, persistent_concat, &arg));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64MisuseMember(JNIEnv *env, jclass, jobject wrong) {
+    return env->GetIntField(wrong, persistent_int);
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64ForgedMember(JNIEnv *env, jclass, jobject fields) {
+    return env->GetIntField(fields, reinterpret_cast<jfieldID>(UINT64_C(0xaf6600000000ffff)));
+}
+
 static JavaVM *arm64_loaded_vm;
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     JNIEnv *env = nullptr;
