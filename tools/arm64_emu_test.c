@@ -1165,7 +1165,64 @@ done:
     remove(root); remove(dep);
 }
 
+typedef struct {
+    int calls, fail, reentry_ok, thread_blocked;
+} unload_hook_probe;
+
+static void unload_hook_other_thread(void *ud) {
+    unload_hook_probe *probe = (unload_hook_probe *)ud;
+    static const uint32_t ret[] = {0xd65f03c0u};
+    uint64_t out = 0;
+    probe->thread_blocked = afw_arm64_exec((uint64_t)(uintptr_t)ret, NULL, NULL,
+                                           NULL, NULL, &out, NULL) == -2;
+}
+
+static SYSV int32_t test_unload_callback(int32_t handle, void *ud) {
+    unload_hook_probe *probe = (unload_hook_probe *)ud;
+    static const uint32_t ret[] = {0xd65f03c0u};
+    uint64_t out = 0;
+    afw_os_thread thread;
+    ++probe->calls;
+    probe->reentry_ok =
+        afw_arm64_exec((uint64_t)(uintptr_t)ret, NULL, NULL, NULL, NULL, &out, NULL) == 0 &&
+        afw_arm64_unload(handle) == -2 &&
+        afw_arm64_load("not-opened-during-hook.tmp") == -2;
+    if (afw_os_thread_start(unload_hook_other_thread, probe, &thread) == 0)
+        (void)afw_os_thread_join(thread);
+    return probe->fail ? -14 : 0;
+}
+
+static void test_unload_hook(void) {
+    uint8_t b[512];
+    elf_symbol_fixture(b, 0);
+    elf_put(b + 68, 5, 4);
+    int h = load_dependency_fixture(b);
+    unload_hook_probe probe = {0};
+    check("unload hook fixture loads", h > 0);
+    if (h <= 0) return;
+    uint64_t pc = afw_arm64_sym(h, "real");
+    int pinned = pc && afw_arm64_pin_native(h, pc) == 0;
+    check("unload hook fixture pin", pinned);
+    if (pinned) {
+        check("busy unload never calls hook",
+              afw_arm64_unload_with_hook(h, test_unload_callback, &probe) == -2 &&
+              probe.calls == 0);
+        check("release fixture pin", afw_arm64_unpin_native(h) == 0);
+    }
+    probe.fail = 1;
+    check("failed unload hook retains mapping",
+          afw_arm64_unload_with_hook(h, test_unload_callback, &probe) == -14 &&
+          probe.calls == 1 && afw_arm64_sym(h, "real") == pc);
+    check("hook thread can execute but recursive lifecycle operations blocked", probe.reentry_ok);
+    check("concurrent execution rejected during cleanup", probe.thread_blocked);
+    probe.fail = 0;
+    check("successful unload hook releases mapping",
+          afw_arm64_unload_with_hook(h, test_unload_callback, &probe) == 0 &&
+          probe.calls == 2 && afw_arm64_sym(h, "real") == 0);
+}
+
 int main(void) {
+    test_unload_hook();
     test_needed_graph();
     test_native_pin();
     test_elf_large_alignment();
