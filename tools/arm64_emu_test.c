@@ -1660,6 +1660,42 @@ int main(void) {
         }
     }
 
+    /* Widening multiplies: independently assembled AArch64 opcodes.
+     * Inputs have different low/high halves and signed/unsigned interpretations. */
+    {
+        static const struct {
+            const char *name;
+            uint32_t code[6];
+            uint16_t expected[8];
+        } cases[] = {
+            {"ARM64 UMULL2 APK opcode", {0x3DC00016u,0x3DC00025u,0x3DC00055u,0x6E25C2D5u,0x3D800055u,0xD65F03C0u},
+                {2295,2550,2805,3060,3315,3570,3825,4080}},
+            {"ARM64 UMULL low half", {0x3DC00016u,0x3DC00025u,0x3DC00055u,0x2E25C2D5u,0x3D800055u,0xD65F03C0u},
+                {255,510,765,1020,1275,1530,1785,2040}},
+            {"ARM64 SMULL2 signed byte", {0x3DC00016u,0x3DC00025u,0x3DC00055u,0x4E25C2D5u,0x3D800055u,0xD65F03C0u},
+                {65527,65526,65525,65524,65523,65522,65521,65520}},
+            {"ARM64 UMLAL2 wrapping accumulator", {0x3DC00016u,0x3DC00025u,0x3DC00055u,0x6E2582D5u,0x3D800055u,0xD65F03C0u},
+                {2294,2549,2804,3059,3314,3569,3824,4079}},
+            {"ARM64 SMLSL signed subtract", {0x3DC00016u,0x3DC00025u,0x3DC00055u,0x0E25A2D5u,0x3D800055u,0xD65F03C0u},
+                {0,1,2,3,4,5,6,7}},
+        };
+        uint8_t a[16], b[16];
+        uint16_t out[8];
+        uint64_t args[8] = {(uint64_t)(uintptr_t)a, (uint64_t)(uintptr_t)b, (uint64_t)(uintptr_t)out};
+        for (int i = 0; i < 16; i++) { a[i] = (uint8_t)(i + 1); b[i] = 255; }
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            int ok = 1;
+            for (int jit = 0; jit <= 1; jit++) {
+                uint64_t r = 0;
+                memset(out, 0xFF, sizeof(out));
+                afw_arm64_set_jit(jit);
+                if (afw_arm64_exec((uint64_t)(uintptr_t)cases[i].code, args, NULL, NULL, NULL, &r, NULL) != 0 ||
+                    memcmp(out, cases[i].expected, sizeof(out)) != 0) ok = 0;
+            }
+            check(cases[i].name, ok);
+        }
+    }
+
     /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
     {
         static const uint64_t ro_val = 100ULL;
