@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "../src/arm64_emu.h"
+#include "../src/arm64_bitmap_pixels.h"
 
 static int g_pass = 0, g_fail = 0;
 static void check(const char *what, int ok) {
@@ -1944,6 +1945,35 @@ int main(void) {
             check("ARM64 interpreter rejects low-address memory access",
                 afw_arm64_exec((uint64_t)(uintptr_t)code[i], args, NULL, NULL, NULL, &r, NULL) == -12);
         afw_arm64_set_jit(1);
+    }
+
+    /* Pixel codec for the future AndroidBitmap JNI bridge.
+     * Exact opaque colors; premultiplied RGBA with bounded rounding. */
+    {
+        static const uint32_t argb[] = {0xff123456u, 0x80ff8040u, 0x00123456u};
+        static const uint8_t want[] = {0x12,0x34,0x56,0xff,0x80,0x40,0x20,0x80,0,0,0,0};
+        uint8_t rgba[14];
+        uint32_t roundtrip[3];
+        size_t pixels = 0, bytes = 0;
+        memset(rgba, 0xaa, sizeof(rgba));
+        afw_bitmap_argb_to_rgba(argb, rgba+1, 3, 1);
+        check("AndroidBitmap RGBA premultiplication and byte order",
+              memcmp(rgba+1,want,sizeof(want))==0 && rgba[0]==0xaa && rgba[13]==0xaa);
+        afw_bitmap_rgba_to_argb(rgba+1, roundtrip, 3, 1);
+        check("AndroidBitmap RGBA to Java ARGB with transparent pixel normalization",
+              roundtrip[0]==0xff123456u && roundtrip[1]==0x80ff8040u && roundtrip[2]==0);
+        afw_bitmap_argb_to_rgba(argb, rgba+1, 3, 0);
+        afw_bitmap_rgba_to_argb(rgba+1, roundtrip, 3, 0);
+        check("AndroidBitmap opaque RGB channels unchanged",
+              roundtrip[0]==0xff123456u && roundtrip[1]==0xffff8040u && roundtrip[2]==0xff123456u);
+        static const uint8_t malformed[] = {255, 128, 0, 1};
+        afw_bitmap_rgba_to_argb(malformed, roundtrip, 1, 1);
+        check("AndroidBitmap unpremultiplication clamps invalid components", roundtrip[0]==0x01ffff00u);
+        check("AndroidBitmap RGBA size accepts ordinary bitmap",
+              afw_bitmap_rgba_size(640,480,&pixels,&bytes)==0 && pixels==307200 && bytes==1228800);
+        check("AndroidBitmap RGBA size rejects zero dimensions and overflowing stride",
+              afw_bitmap_rgba_size(0,480,&pixels,&bytes)==-1 &&
+              afw_bitmap_rgba_size(UINT32_MAX,1,&pixels,&bytes)==-1);
     }
 
     /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
