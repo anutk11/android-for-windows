@@ -1080,6 +1080,7 @@ struct Arm64ReferenceCall {
     jint library_handle;
     std::vector<Arm64NativeBatch> registration_batches;
     size_t registration_total;
+    bool named_exports;
 };
 
 /* VM-wide strong references use opaque, never-recycled guest tokens.
@@ -2450,18 +2451,32 @@ static bool arm64_publish_batch(Arm64ReferenceCall *ctx, Arm64NativeBatch &batch
         }
     };
     if (!success) { release_pins(); return false; }
-    // Caller serializes the entire publication transaction.
+    // Caller serializes the entire publication transaction. Named
+    // exports supplement explicit registration from the same library,
+    // without replacing an already registered name+descriptor pair.
+    std::vector<bool> skip(batch.methods.size(), false);
     {
         std::lock_guard<std::mutex> lock(g_arm64_native_lock);
         for (size_t i = 0; i < g_arm64_native_used; ++i) {
             const auto &old = g_arm64_native_bindings[i];
-            if (old.pinned && !old.retired &&
-                env->IsSameObject(old.owner, batch.owner)) {
+            if (!old.pinned || old.retired ||
+                !env->IsSameObject(old.owner, batch.owner)) continue;
+            if (!ctx->named_exports || old.library_handle != ctx->library_handle ||
+                !old.active) {
                 release_pins();
                 return false;
             }
+            for (size_t j = 0; j < batch.methods.size(); ++j)
+                if (old.name == batch.methods[j].name &&
+                    old.descriptor == batch.methods[j].descriptor) skip[j] = true;
         }
     }
+    for (size_t j = skip.size(); j > 0; --j) {
+        if (!skip[j - 1]) continue;
+        g_arm64_unpin_native(ctx->library_handle);
+        batch.methods.erase(batch.methods.begin() + (j - 1));
+    }
+    if (batch.methods.empty()) return true;
     jclass owner = static_cast<jclass>(env->NewGlobalRef(batch.owner));
     jclass bridge = owner && !env->ExceptionCheck()
         ? static_cast<jclass>(env->NewGlobalRef(ctx->bridge_class)) : nullptr;
@@ -2572,16 +2587,6 @@ static jboolean JNICALL jni_arm64_bind_exported_class(JNIEnv *env, jclass bridge
         jint handle, jclass owner, jobjectArray triples) {
     if (!owner || !triples || !g_arm64_sym || !g_arm64_pin_native ||
         !g_arm64_unpin_native) return JNI_FALSE;
-    // Explicit OnLoad registrations take precedence for their entire
-    // class in this initial implementation. Do not overwrite ART entries.
-    {
-        std::lock_guard<std::mutex> lock(g_arm64_native_lock);
-        for (size_t i = 0; i < g_arm64_native_used; ++i) {
-            const auto &old = g_arm64_native_bindings[i];
-            if (old.pinned && !old.retired && env->IsSameObject(owner, old.owner))
-                return old.library_handle == handle && old.active ? JNI_TRUE : JNI_FALSE;
-        }
-    }
     jsize n = env->GetArrayLength(triples);
     if (n <= 0 || n % 3 || n > 1536) return JNI_FALSE;
     if (env->EnsureLocalCapacity(1536) < 0) return JNI_FALSE;
@@ -2610,6 +2615,7 @@ static jboolean JNICALL jni_arm64_bind_exported_class(JNIEnv *env, jclass bridge
     ctx.declaring_class = owner;
     ctx.library_handle = handle;
     ctx.initializing = true;
+    ctx.named_exports = true;
     if (!arm64_stage_registration(&ctx, owner, reinterpret_cast<uintptr_t>(methods.data()),
                                   static_cast<jint>(methods.size()))) return JNI_FALSE;
     return arm64_publish_registration(&ctx, true) ? JNI_TRUE : JNI_FALSE;
