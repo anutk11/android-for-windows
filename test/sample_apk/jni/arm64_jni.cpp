@@ -481,6 +481,24 @@ static void JNICALL registered_void(JNIEnv *env, jclass cls) {
     if (field) env->SetStaticIntField(cls, field, 99);
 }
 
+/* Distinct weights catch register/stack permutation, including the
+ * differing integer register capacities of SysV and AAPCS64. */
+static jdouble JNICALL registered_spills(JNIEnv *env, jclass,
+        jint a, jdouble p, jint b, jdouble q, jint c, jdouble r,
+        jint d, jdouble s, jint e, jdouble t, jint f, jdouble u,
+        jint g, jdouble v, jint h, jdouble w, jint i, jdouble x,
+        jfloat y, jobject obj) {
+    return a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*i +
+           p + 2*q + 3*r + 4*s + 5*t + 6*u + 7*v + 8*w + 9*x +
+           4*y + (obj && env->GetArrayLength(static_cast<jarray>(obj)) == 3 ? 100 : -100);
+}
+static jfloat JNICALL registered_float(JNIEnv *, jclass, jfloat value) { return value; }
+static jlong JNICALL registered_long(JNIEnv *, jclass, jlong value) { return value; }
+static jbyte JNICALL registered_byte(JNIEnv *, jclass, jbyte value) { return value; }
+static jboolean JNICALL registered_bool(JNIEnv *, jclass, jboolean value) { return value; }
+static jobject JNICALL registered_array(JNIEnv *, jclass, jobject array) { return array; }
+static jobject JNICALL registered_bad_return(JNIEnv *, jclass, jobject wrong) { return wrong; }
+
 static JavaVM *arm64_loaded_vm;
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     JNIEnv *env = nullptr;
@@ -498,9 +516,16 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
         {"plus", "(I)I", reinterpret_cast<void *>(registered_int)},
         {"mixed", "(ID)D", reinterpret_cast<void *>(registered_double)},
         {"identity", "(Ljava/lang/String;)Ljava/lang/String;", reinterpret_cast<void *>(registered_string)},
-        {"setFlag", "()V", reinterpret_cast<void *>(registered_void)}
+        {"setFlag", "()V", reinterpret_cast<void *>(registered_void)},
+        {"spills", "(IDIDIDIDIDIDIDIDIDFLjava/lang/Object;)D", reinterpret_cast<void *>(registered_spills)},
+        {"floatBits", "(F)F", reinterpret_cast<void *>(registered_float)},
+        {"longBits", "(J)J", reinterpret_cast<void *>(registered_long)},
+        {"byteBits", "(B)B", reinterpret_cast<void *>(registered_byte)},
+        {"boolBits", "(Z)Z", reinterpret_cast<void *>(registered_bool)},
+        {"arrayIdentity", "([I)[I", reinterpret_cast<void *>(registered_array)},
+        {"wrongReturn", "(Ljava/lang/Object;)[I", reinterpret_cast<void *>(registered_bad_return)}
     };
-    if (env->RegisterNatives(owner, methods, 5) != JNI_OK) return JNI_ERR;
+    if (env->RegisterNatives(owner, methods, sizeof methods / sizeof methods[0]) != JNI_OK) return JNI_ERR;
     env->DeleteLocalRef(owner);
     arm64_loaded_vm = vm;
     return JNI_VERSION_1_6;
