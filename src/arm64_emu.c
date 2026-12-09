@@ -1510,6 +1510,11 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx) {
         fprintf(stderr, "[arm64] guest called %s\n", nm);
         return -1;
     } else {
+        /* A missing implementation must be visible in diagnostics.
+         * Strict mode is opt-in while legacy compatibility is audited. */
+        const char *strict = getenv("AFW_ARM64_STRICT_IMPORTS");
+        fprintf(stderr, "[arm64] unsupported host import: %s\n", nm);
+        if (strict && strcmp(strict, "1") == 0) return -1;
         c->x[0] = 0;
     }
     return 0;
@@ -1539,6 +1544,8 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
     size_t exclusive_bytes = 0;
     int32_t  ret_code = -11;
 
+    const char *interp_env = getenv("AFW_ARM64_INTERPRETER_ONLY");
+    const int interpreter_only = interp_env && strcmp(interp_env, "1") == 0;
     size_t spill = raw_args ? raw_args->stack_bytes : 0;
     if (!fn_addr || spill > 65536u || (spill & 7u) ||
         (spill && !raw_args->stack)) return -1;
@@ -1677,7 +1684,7 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
 
         /* Fast path: execute native x86_64 JIT-translated basic block / tight loop */
         {
-            uint32_t ran = afw_arm64_jit_exec_block(&cpu);
+            uint32_t ran = interpreter_only ? 0 : afw_arm64_jit_exec_block(&cpu);
             if (ran > 0) {
                 steps += ran;
                 jit_steps += ran;
@@ -1935,6 +1942,12 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
                 else if (idxm == 3) { addr = (uint64_t)((int64_t)base + imm9); wb = 1; wboff = imm9; }
             }
 
+            if (addr < 4096u) {
+                fprintf(stderr, "[arm64] low-address memory fault: insn=0x%08x address=0x%llx\n",
+                        insn, (unsigned long long)addr);
+                ret_code = -12;
+                goto done;
+            }
             if (is_fp) {
                 int load = (opc & 1);
                 if (load) {
