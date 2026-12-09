@@ -208,6 +208,8 @@ def native_evidence(stdout: str, stderr: str) -> dict:
         "arm64_routes": [l.strip() for l in lines if "[afw] ARM64 auto load:" in l],
         "arm64_bindings": [l.strip() for l in lines if "[afw] ARM64 named exports:" in l],
         "arm64_calls": [l.strip() for l in lines if "[afw] ARM64 native first return:" in l],
+        "arm64_call_trace_tail": [l.strip() for l in lines if any(k in l for k in
+            ("[afw] ARM64 native enter:", "[afw] ARM64 native leave:"))][-40:],
         "arm64_faults": [l.strip() for l in lines if "[arm64]" in l and any(
             k in l.lower() for k in ("unsupported", "unresolved", "failed", "malformed", "fault"))][:40],
         "activity_lifecycle": [l.strip() for l in lines if any(k in l for k in ("[afw] activity create", "[afw] activity finish:", "[afw] implicit activity request:"))][:30],
@@ -478,7 +480,7 @@ def main():
                     # Independent process, original unmodified APK, separate
                     # results: never replace or inflate the default score.
                     shutil.rmtree(os.path.join(work, ".afw_data"), ignore_errors=True)
-                    env = dict(os.environ, AFW_PREFER_ARM64="1")
+                    env = dict(os.environ, AFW_PREFER_ARM64="1", AFW_TRACE_ARM64_NATIVE="1")
                     try:
                         diag = run_probe_cmd("antennapod_arm64_first", base_cmd + ["--auto-exit=3000"],
                                              bmp, os.path.join(shots, "antennapod_arm64_first.png"), env=env)
