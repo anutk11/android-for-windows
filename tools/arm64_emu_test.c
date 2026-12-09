@@ -737,6 +737,89 @@ static void test_raw_call_abi(void) {
     afw_arm64_set_jit(1);
 }
 
+
+static void test_jni_descriptor_packing(void) {
+    afw_arm64_call_args args;
+    afw_arm64_call_result out;
+    uint64_t spill[16], vals[20];
+    char kind = '?';
+    for (size_t i = 0; i < 20; ++i) vals[i] = UINT64_C(0xabc0000000000000) + i;
+    check("JNI empty descriptor reserves env and receiver",
+          afw_arm64_pack_jni_args("()V",77,NULL,0,NULL,0,&args,&kind)==0 &&
+          kind=='V' && args.x[0]==0 && args.x[1]==77 && args.stack_bytes==0);
+    {
+        const uint64_t v[] = {UINT64_C(0xffffffffffffff80),UINT64_C(0xffffffffffffff01),
+            UINT64_C(0xffffffffffffabcd),UINT64_C(0xffffffffffff8000),
+            UINT64_C(0xffffffff80000000),UINT64_C(0xfedcba9876543210),
+            UINT64_C(0xaaaaaaaaffc01234),UINT64_C(0x8000000000000000)};
+        check("JNI scalar descriptors preserve meaningful bits",
+              afw_arm64_pack_jni_args("(BZCSIJFD)D",19,v,8,spill,16,&args,&kind)==0 &&
+              args.x[2]==0x80 && args.x[3]==1 && args.x[4]==0xabcd && args.x[5]==0x8000 &&
+              args.x[6]==UINT64_C(0x80000000) && args.x[7]==v[5] &&
+              args.v[0][0]==UINT64_C(0xffc01234) && args.v[1][0]==v[7] &&
+              args.v[0][1]==0 && args.stack_bytes==0 && kind=='D');
+    }
+    check("JNI arrays and objects are opaque integer handles",
+          afw_arm64_pack_jni_args("([F[[DLjava/lang/String;[Ljava/lang/Object;)[[I",
+                                  5,vals,4,spill,16,&args,&kind)==0 &&
+          args.x[2]==vals[0] && args.x[3]==vals[1] && args.x[4]==vals[2] &&
+          args.x[5]==vals[3] && kind=='L' && args.v[0][0]==0);
+    check("JNI independent GP and FP banks with ordered overflow",
+          afw_arm64_pack_jni_args("(JJJJJJJDDDDDDDDDIFJ)J",
+                                  9,vals,19,spill,16,&args,&kind)==0 &&
+          args.x[2]==vals[0] && args.x[7]==vals[5] &&
+          args.v[0][0]==vals[7] && args.v[7][0]==vals[14] &&
+          args.stack_bytes==40 && spill[0]==vals[6] && spill[1]==vals[15] &&
+          spill[2]==(uint32_t)vals[16] && spill[3]==(uint32_t)vals[17] &&
+          spill[4]==vals[18] && kind=='J');
+    {
+        static const uint32_t code[] = {0xF94003E0u,0xF94007E1u,0xD65F03C0u};
+        for (int mode=0; mode<=1; ++mode) {
+            afw_arm64_set_jit(mode);
+            check("packed JNI spill executes in AArch64 ABI order",
+                  afw_arm64_exec_raw((uint64_t)(uintptr_t)code,&args,NULL,NULL,&out)==0 &&
+                  out.x[0]==vals[6] && out.x[1]==vals[15]);
+        }
+    }
+    {
+        static const char *const bad[] = {
+            "", "I", "(V)V", "([V)V", "(L;)V", "(Ljava//lang/X;)V",
+            "(Ljava/lang/;)V", "(Ljava.lang.X;)V", "(Ljava/lang/X)V",
+            "(I", "(I)", "(I)VV", "()Q", "(Q)V", "()[", "()[V"
+        };
+        for (size_t i=0;i<sizeof bad/sizeof bad[0];++i) {
+            afw_arm64_call_args before;
+            memset(&args,0xa5,sizeof args);
+            memcpy(&before,&args,sizeof args);
+            kind='?'; spill[0]=1234;
+            /* Give malformed argument types a value to ensure parser checks them. */
+            size_t n = (i==0 || i==1 || i==12 || i==14 || i==15) ? 0 : 1;
+            check("malformed JNI descriptor rejects without output writes",
+                  afw_arm64_pack_jni_args(bad[i],0,vals,n,spill,16,&args,&kind)<0 &&
+                  memcmp(&args,&before,sizeof args)==0 && kind=='?' && spill[0]==1234);
+        }
+    }
+    check("JNI missing argument rejected",afw_arm64_pack_jni_args("(II)V",0,vals,1,spill,16,&args,&kind)<0);
+    check("JNI surplus argument rejected",afw_arm64_pack_jni_args("(I)V",0,vals,2,spill,16,&args,&kind)<0);
+    spill[0]=4321;
+    check("JNI insufficient spill storage does not write",
+          afw_arm64_pack_jni_args("(JJJJJJJJ)V",0,vals,8,spill,1,&args,&kind)<0 && spill[0]==4321);
+    {
+        char sig[260];
+        uint64_t many[255]={0}, large_spill[255];
+        sig[0]='('; memset(sig+1,'J',128); memcpy(sig+129,")V",3);
+        check("JNI rejects descriptor exceeding JVM parameter slot limit",
+              afw_arm64_pack_jni_args(sig,0,many,128,large_spill,255,&args,&kind)<0);
+    }
+    {
+        char sig[262];
+        sig[0]='('; memset(sig+1,'[',256); memcpy(sig+257,"I)V",4);
+        check("JNI rejects array dimension overflow",
+              afw_arm64_pack_jni_args(sig,0,vals,1,spill,16,&args,&kind)<0);
+    }
+    afw_arm64_set_jit(1);
+}
+
 int main(void) {
     test_elf_validation();
     test_elf_symbols();
@@ -747,6 +830,7 @@ int main(void) {
     test_exclusive_reservations();
     test_jit_source_identity();
     test_raw_call_abi();
+    test_jni_descriptor_packing();
     /* Test 1: ARM64 tight loop sum(1..n) = n*(n+1)/2 for n=10 (JIT + Interp) and n=100000 (JIT)
      *   mov x1, #0          ; 0xD2800001
      * loop:

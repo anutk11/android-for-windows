@@ -2235,3 +2235,95 @@ SYSV int32_t afw_arm64_exec_raw(uint64_t fn_addr,
     return arm64_exec_impl(fn_addr, NULL, NULL, NULL, jni_ud,
                            NULL, NULL, args, jni_cb, result);
 }
+
+
+/* Consume exactly one JVM field type. Method descriptors are trusted
+ * NUL-terminated input from the bridge, not lengthless guest pointers. */
+static int jni_descriptor_type(const char **cursor, int allow_void, char *kind) {
+    const char *p = *cursor;
+    unsigned dims = 0;
+    while (*p == '[') {
+        if (++dims > 255u) return -1;
+        ++p;
+    }
+    switch (*p) {
+    case 'V':
+        if (dims || !allow_void) return -1;
+        *kind = 'V'; ++p; break;
+    case 'Z': case 'B': case 'C': case 'S': case 'I':
+    case 'J': case 'F': case 'D':
+        *kind = dims ? 'L' : *p;
+        ++p; break;
+    case 'L': {
+        int nonempty = 0;
+        ++p;
+        while (*p && *p != ';') {
+            if (*p == '.' || *p == '[' || *p == '(' || *p == ')')
+                return -1;
+            if (*p == '/') {
+                if (!nonempty) return -1;
+                nonempty = 0;
+            } else {
+                nonempty = 1;
+            }
+            ++p;
+        }
+        if (*p != ';' || !nonempty) return -1;
+        ++p;
+        *kind = 'L';
+        break;
+    }
+    default: return -1;
+    }
+    *cursor = p;
+    return 0;
+}
+
+SYSV int32_t afw_arm64_pack_jni_args(const char *descriptor,
+                                     uint64_t receiver_or_class,
+                                     const uint64_t *values, size_t value_count,
+                                     uint64_t *spill, size_t spill_slots,
+                                     afw_arm64_call_args *out, char *return_kind) {
+    afw_arm64_call_args packed = {0};
+    uint64_t temporary[255];
+    size_t gp = 2, fp = 0, used = 0, index = 0, java_slots = 0;
+    const char *p = descriptor;
+    char kind;
+    if (!p || !out || !return_kind || (value_count && !values) ||
+        value_count > 255 || *p++ != '(') return -1;
+    packed.x[1] = receiver_or_class;
+    while (*p != ')') {
+        uint64_t bits;
+        int floating;
+        if (index >= value_count || jni_descriptor_type(&p, 0, &kind))
+            return -1;
+        java_slots += (kind == 'J' || kind == 'D') ? 2u : 1u;
+        if (java_slots > 255u) return -1;
+        bits = values[index++];
+        /* JNI's declared scalar types determine the meaningful low bits.
+         * AAPCS64 does not require extension to all 64 bits for narrow
+         * arguments. Leave high bits zero rather than passing caller junk. */
+        switch (kind) {
+        case 'Z': case 'B': bits &= UINT64_C(0xff); break;
+        case 'C': case 'S': bits &= UINT64_C(0xffff); break;
+        case 'I': case 'F': bits &= UINT64_C(0xffffffff); break;
+        default: break;
+        }
+        floating = kind == 'F' || kind == 'D';
+        if (floating && fp < 8) packed.v[fp++][0] = bits;
+        else if (!floating && gp < 8) packed.x[gp++] = bits;
+        else {
+            if (used >= spill_slots || !spill || used >= 255u) return -1;
+            temporary[used++] = bits;
+        }
+    }
+    ++p;
+    if (index != value_count || jni_descriptor_type(&p, 1, &kind) || *p)
+        return -1;
+    if (used) memcpy(spill, temporary, used * sizeof temporary[0]);
+    packed.stack = used ? spill : NULL;
+    packed.stack_bytes = used * sizeof temporary[0];
+    *out = packed;
+    *return_kind = kind;
+    return 0;
+}
