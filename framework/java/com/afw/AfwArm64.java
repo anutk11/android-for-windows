@@ -43,6 +43,20 @@ public final class AfwArm64 {
         }
     }
 
+    /** Resolve an actual declared native method, not a guessed reference
+     * return type. Called before exposing a host thunk to ART. */
+    private static Class<?> registeredNativeReturn(Class<?> owner, String name, String signature) {
+        for (java.lang.reflect.Method method : owner.getDeclaredMethods()) {
+            if (!method.getName().equals(name) ||
+                    !java.lang.reflect.Modifier.isNative(method.getModifiers())) continue;
+            StringBuilder sig = new StringBuilder("(");
+            for (Class<?> arg : method.getParameterTypes()) sig.append(descriptor(arg));
+            sig.append(')').append(descriptor(method.getReturnType()));
+            if (signature.equals(sig.toString())) return method.getReturnType();
+        }
+        throw new NoSuchMethodError(name + signature);
+    }
+
     private static String descriptor(Class<?> type) {
         if (!type.isPrimitive()) {
             String name = type.getName().replace('.', '/');
