@@ -327,8 +327,26 @@ static int apply_rela_table_locked(arm64_lib *lib, const elf64_rela *rela, size_
                 if (s.st_shndx != 0) {
                     val = lib->bias + s.st_value + (uint64_t)r.r_addend;
                 } else {
-                    val = register_import_locked(lib, lib_sym_name(lib, s.st_name), r.r_addend);
-                    if (!val) return -1;
+                    const char *name = lib_sym_name(lib, s.st_name);
+                    if (!name || !name[0]) return -1;
+                    /* BoringSSL's optional weak allocator overrides must remain
+                     * null if no actual provider exists. A host-call sentinel
+                     * would incorrectly activate the custom allocator path.
+                     * Do not synthesize an allocator or override strong imports.
+                     * Other weak host imports retain the existing bridge policy. */
+                    if ((s.st_info >> 4) == 2 &&
+                        (!strcmp(name, "OPENSSL_memory_alloc") ||
+                         !strcmp(name, "OPENSSL_memory_free") ||
+                         !strcmp(name, "OPENSSL_memory_get_size"))) {
+                        int provider = -1;
+                        uint64_t cross = find_global_arm64_sym_locked(name, &provider,
+                            lib->scoped_imports ? lib->dependencies : UINT32_MAX);
+                        if (cross) lib->dependencies |= UINT32_C(1) << (unsigned)provider;
+                        val = cross + (uint64_t)r.r_addend;
+                    } else {
+                        val = register_import_locked(lib, name, r.r_addend);
+                        if (!val) return -1;
+                    }
                 }
                 memcpy((void *)(uintptr_t)dst_a, &val, 8);
             } else return -1;
