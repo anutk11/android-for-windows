@@ -70,6 +70,14 @@ import java.nio.FloatBuffer;
  *   - Real-time AudioTrack PCM audio streaming to Windows WinMM waveOut
  */
 public class PlayerActivity extends AppCompatActivity {
+    public static double arm64VariadicTarget(int a, int b, int c, int d, int e, int f,
+            double g, double h, double i, double j, double k, double l, double m,
+            double n, double o, float p, String q) {
+        return a + 2*b + 3*c + 4*d + 5*e + 6*f +
+                g + 2*h + 3*i + 4*j + 5*k + 6*l + 7*m + 8*n + 9*o +
+                8*p + q.length();
+    }
+
     public static class Arm64Base {
         public int value(int input) { return input + 10; }
     }
@@ -543,6 +551,13 @@ public class PlayerActivity extends AppCompatActivity {
                 }
                 if (!wrongNonvirtualRejected) return "RAW_NONVIRTUAL_ABI_ERR";
                 Log.i(TAG, "ARM64 JNI NonvirtualA: override bypass and wrong-class rejection PASS");
+                Object variadic = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Variadic",
+                        PlayerActivity.class, double.class,
+                        new Class<?>[] {String.class}, new Object[] {"input"});
+                if (!Double.valueOf(385.0).equals(variadic))
+                    return "RAW_VARIADIC_ERR";
+                Log.i(TAG, "ARM64 JNI variadic/V: mixed registers, promotions and stack spills PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 AfwArm64.unload(h);
