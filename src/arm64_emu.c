@@ -1811,6 +1811,41 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
             uint64_t r = (imms == 0) ? lo : ((lo >> imms) | (hi << (w - imms)));
             set_reg_zr(&cpu, rd, r, sf);
         }
+        /* Advanced SIMD multiple-structure LD1/ST1 through LD4/ST4.
+         * LD1/ST1 register lists are contiguous; LD2-4/ST2-4 interleave lanes. */
+        else if ((insn & 0xBF200000u) == 0x0C000000u) {
+            int Q = (int)((insn >> 30) & 1u), post = (int)((insn >> 23) & 1u);
+            int load = (int)((insn >> 22) & 1u), rm = (int)((insn >> 16) & 31u);
+            int opc = (int)((insn >> 12) & 15u), esz = 1 << ((insn >> 10) & 3u);
+            int rn = (int)((insn >> 5) & 31u), rt = (int)(insn & 31u);
+            int count, interleave = 0, nbytes = Q ? 16 : 8;
+            switch (opc) {
+                case 0: count = 4; interleave = 1; break;
+                case 2: count = 4; break;
+                case 4: count = 3; interleave = 1; break;
+                case 6: count = 3; break;
+                case 7: count = 1; break;
+                case 8: count = 2; interleave = 1; break;
+                case 10: count = 2; break;
+                default: goto unsupported_insn;
+            }
+            if ((!post && rm != 0) || (interleave && !Q && esz == 8))
+                goto unsupported_insn;
+            uint64_t base = get_reg_sp(&cpu, rn, 1);
+            uint64_t increment = post && rm != 31 ? get_reg_zr(&cpu, rm, 1) : (uint64_t)(count * nbytes);
+            if (load)
+                for (int r = 0; r < count; r++) memset(&cpu.v[(rt + r) & 31], 0, 16);
+            for (int r = 0; r < count; r++) {
+                for (int l = 0; l < nbytes / esz; l++) {
+                    size_t off = (size_t)(interleave ? (l * count + r) * esz : r * nbytes + l * esz);
+                    uint8_t *lane = cpu.v[(rt + r) & 31].b + l * esz;
+                    void *mem = (void *)(uintptr_t)(base + off);
+                    if (load) memcpy(lane, mem, (size_t)esz);
+                    else memcpy(mem, lane, (size_t)esz);
+                }
+            }
+            if (post) set_reg_sp(&cpu, rn, base + increment, 1);
+        }
         /* 12. LDP / STP (integer & FP/SIMD) */
         else if ((insn & 0x3A000000u) == 0x28000000u) {
             int opc = (int)((insn >> 30) & 3u), is_fp = (int)((insn >> 26) & 1u);
