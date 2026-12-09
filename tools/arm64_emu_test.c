@@ -1737,6 +1737,33 @@ int main(void) {
         }
     }
 
+    /* Scalar SIMD lane copies (MOV aliases of DUP): clear all other bits. */
+    {
+        static const struct {
+            const char *name;
+            uint32_t code[5];
+            uint8_t expected[16];
+        } cases[] = {
+            {"ARM64 scalar MOV B25 exact APK opcode", {0x3DC00017u,0x3DC00039u,0x5E0306F9u,0x3D800059u,0xD65F03C0u}, {1}},
+            {"ARM64 scalar MOV H0 self alias", {0x3DC00000u,0x5E1E0400u,0x3D800040u,0xD65F03C0u,0}, {14,15}},
+            {"ARM64 scalar MOV S1", {0x3DC00002u,0x3DC00021u,0x5E1C0441u,0x3D800041u,0xD65F03C0u}, {12,13,14,15}},
+            {"ARM64 scalar MOV D3", {0x3DC00004u,0x3DC00023u,0x5E180483u,0x3D800043u,0xD65F03C0u}, {8,9,10,11,12,13,14,15}},
+        };
+        uint8_t a[16], b[16], out[16];
+        uint64_t args[8] = {(uint64_t)(uintptr_t)a, (uint64_t)(uintptr_t)b, (uint64_t)(uintptr_t)out};
+        for (int i = 0; i < 16; i++) { a[i] = (uint8_t)i; b[i] = 255; }
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            for (int jit = 0; jit <= 1; jit++) {
+                uint64_t r = 0;
+                memset(out, 0xFF, sizeof(out));
+                afw_arm64_set_jit(jit);
+                check(cases[i].name,
+                    afw_arm64_exec((uint64_t)(uintptr_t)cases[i].code, args, NULL, NULL, NULL, &r, NULL) == 0 &&
+                    memcmp(out, cases[i].expected, sizeof(out)) == 0);
+            }
+        }
+    }
+
     /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
     {
         static const uint64_t ro_val = 100ULL;
