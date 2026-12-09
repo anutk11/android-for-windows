@@ -296,10 +296,31 @@ public class PlayerActivity extends AppCompatActivity {
         try {
             int h = AfwArm64.loadLibrary("arm64_jni");
             if (h <= 0) return "LOAD_ERR:" + h;
-            int sum = AfwArm64.callInt2(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Checksum", 10, 32);
-            String tag = AfwArm64.callString0(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Tag");
-            AfwArm64.unload(h);
-            return (tag != null ? tag : "NULL") + ":" + sum;
+            try {
+                int sum = AfwArm64.callInt2(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Checksum", 10, 32);
+                String tag = AfwArm64.callString0(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Tag");
+                long mixed = AfwArm64.callPrimitive(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Mixed", "(IFDJIIIII)D",
+                        PlayerActivity.class, new long[] {1, Float.floatToRawIntBits(1.5f),
+                            Double.doubleToRawLongBits(2.25), 2, 3, 4, 5, 6, 7});
+                long f = AfwArm64.callPrimitive(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64Float", "(F)F",
+                        PlayerActivity.class, new long[] {0x80000000L});
+                if (mixed != Double.doubleToRawLongBits(10.75) || f != 0x80000000L)
+                    return "RAW_ABI_ERR";
+                boolean invalidRejected = false;
+                try {
+                    AfwArm64.callPrimitive(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Float",
+                            "(Ljava/lang/Object;)F", PlayerActivity.class, new long[] {0});
+                } catch (IllegalArgumentException expected) {
+                    invalidRejected = true;
+                }
+                if (!invalidRejected) return "RAW_SIGNATURE_ERR";
+                Log.i(TAG, "ARM64 primitive ABI: mixed stack/FP and raw float PASS");
+                return (tag != null ? tag : "NULL") + ":" + sum;
+            } finally {
+                AfwArm64.unload(h);
+            }
         } catch (Throwable t) {
             Log.e(TAG, "ARM64 test failed", t);
             return "ERR:" + t.getClass().getSimpleName();

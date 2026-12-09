@@ -20,6 +20,7 @@
 #include <string>
 #include <type_traits>
 #include <vector>
+#include "../src/arm64_emu.h"
 
 struct AfwHostEvent {
     int32_t type;
@@ -206,6 +207,8 @@ static fn_arm64_load           g_arm64_load = nullptr;
 static fn_arm64_unload         g_arm64_unload = nullptr;
 static fn_arm64_sym            g_arm64_sym = nullptr;
 static fn_arm64_exec           g_arm64_exec = nullptr;
+static decltype(&afw_arm64_exec_raw) g_arm64_exec_raw = nullptr;
+static decltype(&afw_arm64_pack_jni_args) g_arm64_pack_jni_args = nullptr;
 static fn_net_resolve_host     g_net_resolve_host = nullptr;
 static fn_sqlite_open          g_sqlite_open = nullptr;
 static fn_sqlite_close         g_sqlite_close = nullptr;
@@ -295,6 +298,8 @@ static bool resolve_host_shims() {
     g_arm64_unload         = reinterpret_cast<fn_arm64_unload>(dlsym(RTLD_DEFAULT, "__afw_arm64_unload"));
     g_arm64_sym            = reinterpret_cast<fn_arm64_sym>(dlsym(RTLD_DEFAULT, "__afw_arm64_sym"));
     g_arm64_exec           = reinterpret_cast<fn_arm64_exec>(dlsym(RTLD_DEFAULT, "__afw_arm64_exec"));
+    g_arm64_exec_raw = reinterpret_cast<decltype(g_arm64_exec_raw)>(dlsym(RTLD_DEFAULT, "__afw_arm64_exec_raw"));
+    g_arm64_pack_jni_args = reinterpret_cast<decltype(g_arm64_pack_jni_args)>(dlsym(RTLD_DEFAULT, "__afw_arm64_pack_jni_args"));
     g_net_resolve_host     = reinterpret_cast<fn_net_resolve_host>(dlsym(RTLD_DEFAULT, "__afw_net_resolve_host"));
     g_sqlite_open          = reinterpret_cast<fn_sqlite_open>(dlsym(RTLD_DEFAULT, "__afw_sqlite_open"));
     g_sqlite_close         = reinterpret_cast<fn_sqlite_close>(dlsym(RTLD_DEFAULT, "__afw_sqlite_close"));
@@ -849,9 +854,11 @@ static jint JNICALL jni_gles_get_error(JNIEnv *, jclass) {
 }
 
 /* ---------- In-Process ARM64 (arm64-v8a) JNI Bridge (com.afw.AfwArm64) ---------- */
-static uint64_t arm64_jni_dispatch(int32_t slot, const uint64_t *xargs, const double *, void *ud) {
+static uint64_t arm64_jni_dispatch_impl(int32_t slot, const uint64_t *xargs, void *ud, bool *supported) {
     JNIEnv *env = static_cast<JNIEnv *>(ud);
+    *supported = false;
     if (!env || !xargs) return 0;
+    *supported = true;
     using JniTable = std::remove_const_t<std::remove_pointer_t<decltype(env->functions)>>;
     constexpr int32_t kGetVersion              = static_cast<int32_t>(offsetof(JniTable, GetVersion) / sizeof(void *));
     constexpr int32_t kNewStringUTF            = static_cast<int32_t>(offsetof(JniTable, NewStringUTF) / sizeof(void *));
@@ -916,7 +923,98 @@ static uint64_t arm64_jni_dispatch(int32_t slot, const uint64_t *xargs, const do
         if (a && buf) env->SetIntArrayRegion(a, static_cast<jsize>(xargs[2]), static_cast<jsize>(xargs[3]), buf);
         return 0;
     }
+    *supported = false;
     return 0;
+}
+
+static uint64_t arm64_jni_dispatch(int32_t slot, const uint64_t *xargs, const double *, void *ud) {
+    bool supported;
+    return arm64_jni_dispatch_impl(slot, xargs, ud, &supported);
+}
+
+/* Reuse the existing supported JNI slots, but fail explicitly on unknown
+ * calls on the new path instead of manufacturing a successful zero result. */
+static int32_t arm64_jni_raw_dispatch(int32_t slot, const afw_arm64_call_args *frame,
+                                      afw_arm64_call_result *result, void *ud) {
+    bool supported;
+    result->x[0] = arm64_jni_dispatch_impl(slot, frame->x, ud, &supported);
+    return supported ? 0 : -1;
+}
+
+static void arm64_throw(JNIEnv *env, const char *type, const char *message) {
+    if (env->ExceptionCheck()) return;
+    jclass cls = env->FindClass(type);
+    if (cls) {
+        env->ThrowNew(cls, message);
+        env->DeleteLocalRef(cls);
+    }
+}
+
+/* Explicit, static primitive-only calls. Do not accept raw numeric object
+ * references from Java: reference arguments need a dedicated JNI bridge. */
+static jlong JNICALL jni_arm64_call_primitive(JNIEnv *env, jclass, jint handle,
+                                              jstring jsym, jstring jdesc,
+                                              jclass receiver, jlongArray jvalues) {
+    if (!g_arm64_sym || !g_arm64_exec_raw || !g_arm64_pack_jni_args) {
+        arm64_throw(env, "java/lang/UnsupportedOperationException", "ARM64 raw bridge unavailable");
+        return 0;
+    }
+    if (!jsym || !jdesc || !receiver || !jvalues) {
+        arm64_throw(env, "java/lang/IllegalArgumentException", "Missing ARM64 call argument");
+        return 0;
+    }
+    jsize count = env->GetArrayLength(jvalues);
+    if (count < 0 || count > 255) {
+        arm64_throw(env, "java/lang/IllegalArgumentException", "Too many ARM64 arguments");
+        return 0;
+    }
+    jlong java_values[255] = {};
+    uint64_t values[255] = {}, spill[255] = {};
+    if (count) env->GetLongArrayRegion(jvalues, 0, count, java_values);
+    if (env->ExceptionCheck()) return 0;
+    std::memcpy(values, java_values, static_cast<size_t>(count) * sizeof(jlong));
+    const char *desc = env->GetStringUTFChars(jdesc, nullptr);
+    if (!desc) return 0;
+    bool scalar = std::strspn(desc, "()VZBCSIJFD") == std::strlen(desc);
+    afw_arm64_call_args args{};
+    afw_arm64_call_result result{};
+    char kind = 0;
+    int rc = scalar ? g_arm64_pack_jni_args(desc,
+        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(receiver)), values,
+        static_cast<size_t>(count), spill, 255, &args, &kind) : -1;
+    env->ReleaseStringUTFChars(jdesc, desc);
+    if (rc != 0) {
+        arm64_throw(env, "java/lang/IllegalArgumentException", "Invalid primitive JNI signature or arguments");
+        return 0;
+    }
+    const char *sym = env->GetStringUTFChars(jsym, nullptr);
+    if (!sym) return 0;
+    uint64_t addr = g_arm64_sym(handle, sym);
+    env->ReleaseStringUTFChars(jsym, sym);
+    if (!addr) {
+        arm64_throw(env, "java/lang/UnsatisfiedLinkError", "ARM64 symbol not found");
+        return 0;
+    }
+    rc = g_arm64_exec_raw(addr, &args, arm64_jni_raw_dispatch, env, &result);
+    if (env->ExceptionCheck()) return 0;
+    if (rc != 0) {
+        arm64_throw(env, "java/lang/IllegalStateException", "ARM64 execution failed");
+        return 0;
+    }
+    uint64_t bits = 0;
+    switch (kind) {
+    case 'V': break;
+    case 'Z': case 'B': bits = result.x[0] & UINT64_C(0xff); break;
+    case 'C': case 'S': bits = result.x[0] & UINT64_C(0xffff); break;
+    case 'I': bits = result.x[0] & UINT64_C(0xffffffff); break;
+    case 'J': bits = result.x[0]; break;
+    case 'F': bits = result.v[0][0] & UINT64_C(0xffffffff); break;
+    case 'D': bits = result.v[0][0]; break;
+    default: return 0;
+    }
+    jlong out;
+    std::memcpy(&out, &bits, sizeof out);
+    return out;
 }
 
 static jint JNICALL jni_arm64_load(JNIEnv *env, jclass, jstring jpath) {
@@ -1517,6 +1615,7 @@ int main(int argc, char **argv) {
             { const_cast<char *>("unload"),      const_cast<char *>("(I)I"),                                     reinterpret_cast<void *>(jni_arm64_unload) },
             { const_cast<char *>("callInt2"),    const_cast<char *>("(ILjava/lang/String;II)I"),                 reinterpret_cast<void *>(jni_arm64_call_int2) },
             { const_cast<char *>("callString0"), const_cast<char *>("(ILjava/lang/String;)Ljava/lang/String;"),  reinterpret_cast<void *>(jni_arm64_call_string0) },
+            { const_cast<char *>("callPrimitive"), const_cast<char *>("(ILjava/lang/String;Ljava/lang/String;Ljava/lang/Class;[J)J"), reinterpret_cast<void *>(jni_arm64_call_primitive) },
         };
         if (env->RegisterNatives(arm64_cls, arm64_methods,
                                  static_cast<jint>(sizeof(arm64_methods) / sizeof(arm64_methods[0]))) != 0) {

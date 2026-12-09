@@ -694,6 +694,8 @@ static const shim_entry g_shims[] = {
     S("__afw_arm64_sym", afw_arm64_sym),
     S("__afw_arm64_list_exports", afw_arm64_list_exports),
     S("__afw_arm64_exec", afw_arm64_exec),
+    S("__afw_arm64_exec_raw", afw_arm64_exec_raw),
+    S("__afw_arm64_pack_jni_args", afw_arm64_pack_jni_args),
     /* Host OS DNS resolution (Winsock2/POSIX getaddrinfo) */
     S("__afw_net_resolve_host", afw_net_resolve_host),
     /* Host real SQLite 3 engine (sqlite3.c / libsqlite3) */
