@@ -46,8 +46,12 @@ public final class AfwArm64 {
         if (autoFailures.containsKey(armPath)) return autoFailures.get(armPath);
         if (!autoLoading.add(armPath)) return "Recursive ARM64 library load: " + armPath;
         try {
+            System.out.println("[afw] ARM64 auto load: begin " + armPath);
             int handle = loadInitialized(armPath, caller);
-            if (handle <= 0) return "ARM64 load failed (" + handle + "): " + armPath;
+            if (handle <= 0) {
+                System.out.println("[afw] ARM64 auto load: failed rc=" + handle + " " + armPath);
+                return "ARM64 load failed (" + handle + "): " + armPath;
+            }
             try {
                 bindNamedExports(handle, loader);
             } catch (LinkageError | RuntimeException failure) {
@@ -55,11 +59,14 @@ public final class AfwArm64 {
                 // Retain the mapping and do not retry a partial publication.
                 String error = "ARM64 export binding failed: " + failure;
                 autoFailures.put(armPath, error);
+                System.out.println("[afw] ARM64 auto load: " + error);
                 return error;
             }
             autoLoaded.put(armPath, handle);
+            System.out.println("[afw] ARM64 auto load: success handle=" + handle + " " + armPath);
             return "";
         } catch (LinkageError | RuntimeException failure) {
+            System.out.println("[afw] ARM64 auto load: failed " + failure);
             return "ARM64 load failed: " + failure;
         } finally {
             autoLoading.remove(armPath);
@@ -145,8 +152,11 @@ public final class AfwArm64 {
                 triples.add(sig.toString());
                 triples.add(symbol);
             }
-            if (!triples.isEmpty() && !bindExportedClass(handle, owner, triples.toArray(new String[0])))
-                throw new UnsatisfiedLinkError("Cannot bind ARM64 JNI exports for " + name);
+            if (!triples.isEmpty()) {
+                if (!bindExportedClass(handle, owner, triples.toArray(new String[0])))
+                    throw new UnsatisfiedLinkError("Cannot bind ARM64 JNI exports for " + name);
+                System.out.println("[afw] ARM64 named exports: handle=" + handle + " class=" + name + " candidates=" + triples.size() / 3);
+            }
         }
     }
 
