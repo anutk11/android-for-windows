@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main, g3-art-runtime]
+    branches: [main, g3-art-runtime, review/checker2-stage6-arm64-native]
   pull_request:
   workflow_dispatch:
 
