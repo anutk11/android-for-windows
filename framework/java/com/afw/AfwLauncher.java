@@ -68,6 +68,18 @@ public final class AfwLauncher {
         String key = libName.endsWith(".so") ? libName : ("lib" + libName + ".so");
         return sArm64Libs.get(key);
     }
+    static String matchArm64LibraryPath(String path) {
+        if (path == null) return null;
+        // No basename-only match: only accept a path from this APK's
+        // extraction map, including its equivalent absolute spelling.
+        File candidate = new File(path);
+        if (!candidate.isAbsolute()) return null;
+        String absolute = candidate.getAbsolutePath();
+        for (String extracted : sArm64Libs.values()) {
+            if (absolute.equals(new File(extracted).getAbsolutePath())) return extracted;
+        }
+        return null;
+    }
     public static ClassLoader getAppClassLoader() {
         return sAppClassLoader != null ? sAppClassLoader : ClassLoader.getSystemClassLoader();
     }
@@ -380,7 +392,7 @@ public final class AfwLauncher {
         return apks;
     }
 
-    private static ClassLoader createUnifiedAppClassLoader(java.util.List<String> dexPaths, File libDir) {
+    private static ClassLoader createUnifiedAppClassLoader(java.util.List<String> dexPaths, File libDir, File arm64Dir) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < dexPaths.size(); i++) {
             if (i > 0) sb.append(':');
@@ -389,8 +401,15 @@ public final class AfwLauncher {
         String joined = sb.toString();
         try {
             Class<?> pcl = Class.forName("dalvik.system.PathClassLoader");
+            String nativePaths = libDir.getPath();
+            if (!sArm64Libs.isEmpty() && AfwArm64.installRuntimeHook()) {
+                // Preserve native x86-64 preference. ART resolves the exact
+                // extracted ARM64 path only when x86-64 is unavailable.
+                nativePaths += ":" + arm64Dir.getPath();
+                System.out.println("[afw] ARM64 Runtime.nativeLoad routing enabled");
+            }
             return (ClassLoader) pcl.getConstructor(String.class, String.class, ClassLoader.class)
-                .newInstance(joined, libDir.getPath(), ClassLoader.getSystemClassLoader());
+                .newInstance(joined, nativePaths, ClassLoader.getSystemClassLoader());
         } catch (Throwable t) {
             System.err.println("[afw] PathClassLoader init fallback: " + t);
             return ClassLoader.getSystemClassLoader();
@@ -578,7 +597,7 @@ public final class AfwLauncher {
             Resources res = new Resources(am, dm, sResStrings, sResInts, sResNames, sResTypes,
                 sResStringArrays, sResIntArrays, sResStyles, sResTypeNames);
 
-            sAppClassLoader = createUnifiedAppClassLoader(dexClassPaths, libDir);
+            sAppClassLoader = createUnifiedAppClassLoader(dexClassPaths, libDir, arm64Dir);
             Thread.currentThread().setContextClassLoader(sAppClassLoader);
 
             if (sManifest.applicationClass != null) {
