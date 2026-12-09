@@ -2526,12 +2526,16 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
                         handled = 1;
                     }
                 } else if (imm4 == 7 || imm4 == 5) { /* UMOV (7) / SMOV (5) */
-                    int idx = imm5 >> (esz == 1 ? 1 : esz == 2 ? 2 : esz == 4 ? 3 : 4);
-                    if ((idx + 1) * esz <= 16) {
+                    int idx = imm5 / (2 * esz);
+                    /* UMOV Wd accepts B/H/S; Xd accepts D only.
+                     * SMOV Wd accepts B/H; Xd accepts B/H/S. */
+                    int valid = imm4 == 7 ? (Q ? esz == 8 : esz < 8)
+                                          : (Q ? esz < 8 : esz < 4);
+                    if (valid && (idx + 1) * esz <= 16) {
                         uint64_t v = 0;
                         memcpy(&v, cpu.v[rn].b + idx * esz, (size_t)esz);
                         if (imm4 == 5) v = (uint64_t)sext(v, esz * 8);
-                        set_reg_zr(&cpu, rd, v, Q || esz == 8);
+                        set_reg_zr(&cpu, rd, v, Q);
                         handled = 1;
                     }
                 }
