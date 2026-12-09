@@ -376,3 +376,39 @@ Java_com_afw_sample_PlayerActivity_nativeArm64ArrayTypes(JNIEnv *env, jclass, jo
     }
     return count;
 }
+
+/* Separate exported functions intentionally cross Java/native call frames. */
+static jobject arm64_saved_global;
+static jobject arm64_deleted_global;
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64GlobalSave(JNIEnv *env, jclass, jobject input) {
+    if (arm64_saved_global) return JNI_FALSE;
+    arm64_saved_global = env->NewGlobalRef(input);
+    return arm64_saved_global != nullptr && env->NewGlobalRef(nullptr) == nullptr;
+}
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64GlobalGet(JNIEnv *env, jclass, jobject expected) {
+    if (!arm64_saved_global || !env->IsSameObject(arm64_saved_global, expected)) return nullptr;
+    jclass cls = env->GetObjectClass(arm64_saved_global);
+    jmethodID equals = env->GetMethodID(cls, "equals", "(Ljava/lang/Object;)Z");
+    jvalue arg = {};
+    arg.l = arm64_saved_global;
+    if (!equals || !env->CallBooleanMethodA(expected, equals, &arg)) return nullptr;
+    env->DeleteLocalRef(env->NewLocalRef(arm64_saved_global));
+    return arm64_saved_global;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64GlobalDelete(JNIEnv *env, jclass) {
+    arm64_deleted_global = arm64_saved_global;
+    env->DeleteGlobalRef(arm64_saved_global);
+    env->DeleteGlobalRef(nullptr);
+    arm64_saved_global = nullptr;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64GlobalStale(JNIEnv *env, jclass, jobject expected) {
+    return env->IsSameObject(arm64_deleted_global, expected);
+}
