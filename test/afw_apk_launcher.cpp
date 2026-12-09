@@ -23,6 +23,7 @@
 #include <type_traits>
 #include <vector>
 #include "../src/arm64_emu.h"
+#include "../src/arm64_bitmap_pixels.h"
 
 struct AfwHostEvent {
     int32_t type;
@@ -1586,6 +1587,58 @@ static bool arm64_stage_registration(Arm64ReferenceCall *ctx, jclass owner,
 
 static bool arm64_unregister_class(Arm64ReferenceCall *ctx, jclass owner);
 
+/* AndroidBitmap ABI: width, height, stride, format, flags (five u32).
+ * Only the actually backed ARGB_8888 format is accepted. Other Java
+ * Bitmap.Config values must not be advertised as native pixel storage. */
+static int32_t arm64_bitmap_get_info(Arm64ReferenceCall *ctx, const uint64_t *x,
+                                     afw_arm64_call_result *result) {
+    JNIEnv *env = ctx->env;
+    result->x[0] = static_cast<uint32_t>(-1); // ANDROID_BITMAP_RESULT_BAD_PARAMETER
+    if (x[2] < 4096 || !arm64_ref_is(ctx, x[1], "android/graphics/Bitmap"))
+        return env->ExceptionCheck() ? -1 : 0;
+    jobject bitmap = arm64_object(ctx, x[1]);
+    if (env->PushLocalFrame(16) < 0) return -1;
+    jclass cls = env->GetObjectClass(bitmap);
+    bool ok = false;
+    uint32_t info[5] = {};
+    if (cls && !env->ExceptionCheck()) {
+        jmethodID width = env->GetMethodID(cls, "getWidth", "()I");
+        jmethodID height = width ? env->GetMethodID(cls, "getHeight", "()I") : nullptr;
+        jmethodID recycled = height ? env->GetMethodID(cls, "isRecycled", "()Z") : nullptr;
+        jmethodID config = recycled ? env->GetMethodID(cls, "getConfig", "()Landroid/graphics/Bitmap$Config;") : nullptr;
+        jmethodID alpha = config ? env->GetMethodID(cls, "hasAlpha", "()Z") : nullptr;
+        if (alpha && !env->ExceptionCheck()) {
+            jint w = env->CallIntMethod(bitmap, width);
+            jint h = env->ExceptionCheck() ? 0 : env->CallIntMethod(bitmap, height);
+            jboolean dead = env->ExceptionCheck() ? JNI_TRUE : env->CallBooleanMethod(bitmap, recycled);
+            jobject cfg = env->ExceptionCheck() ? nullptr : env->CallObjectMethod(bitmap, config);
+            jboolean has_alpha = env->ExceptionCheck() ? JNI_FALSE : env->CallBooleanMethod(bitmap, alpha);
+            jclass cfg_cls = cfg && !env->ExceptionCheck() ? env->GetObjectClass(cfg) : nullptr;
+            jfieldID argb = cfg_cls && !env->ExceptionCheck() ?
+                env->GetStaticFieldID(cfg_cls, "ARGB_8888", "Landroid/graphics/Bitmap$Config;") : nullptr;
+            jobject expected = argb && !env->ExceptionCheck() ? env->GetStaticObjectField(cfg_cls, argb) : nullptr;
+            size_t pixels = 0, bytes = 0;
+            if (!env->ExceptionCheck() && expected && env->IsSameObject(cfg, expected) &&
+                !dead && w > 0 && h > 0 &&
+                afw_bitmap_rgba_size(static_cast<uint32_t>(w), static_cast<uint32_t>(h), &pixels, &bytes) == 0) {
+                info[0] = static_cast<uint32_t>(w);
+                info[1] = static_cast<uint32_t>(h);
+                info[2] = static_cast<uint32_t>(w) * 4u;
+                info[3] = 1; // ANDROID_BITMAP_FORMAT_RGBA_8888
+                info[4] = has_alpha ? 1u : 2u; // PREMUL / OPAQUE
+                ok = true;
+            }
+        }
+    }
+    env->PopLocalFrame(nullptr);
+    if (env->ExceptionCheck()) return -1;
+    if (ok) {
+        std::memcpy(reinterpret_cast<void *>(static_cast<uintptr_t>(x[2])), info, sizeof(info));
+        result->x[0] = 0;
+    }
+    return 0;
+}
+
 static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args *frame,
                                         afw_arm64_call_result *result, void *ud) {
     auto *ctx = static_cast<Arm64ReferenceCall *>(ud);
@@ -1624,6 +1677,11 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     default: break;
     }
     if (env->ExceptionCheck()) return -1;
+    if (slot == AFW_ARM64_BITMAP_GET_INFO) return arm64_bitmap_get_info(ctx, x, result);
+    if (slot == AFW_ARM64_BITMAP_LOCK || slot == AFW_ARM64_BITMAP_UNLOCK) {
+        result->x[0] = static_cast<uint32_t>(-1); // not yet supported
+        return 0;
+    }
     if (slot == AFW_JNI_SLOT(UnregisterNatives)) {
         if (!arm64_ref_is(ctx, x[1], "java/lang/Class")) return -1;
         bool ok = arm64_unregister_class(ctx, static_cast<jclass>(object(x[1])));
