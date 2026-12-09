@@ -1037,6 +1037,8 @@ struct Arm64MethodEntry {
 
 struct Arm64ReferenceCall {
     JNIEnv *env;
+    jclass bridge_class;
+    jclass declaring_class;
     uint64_t known[512];
     bool deletable[512];
     size_t used;
@@ -1490,6 +1492,23 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         }
         return env->ExceptionCheck() ? -1 : 0;
     }
+    case AFW_JNI_SLOT(FindClass): {
+        if (!x[1]) return -1;
+        const char *name = reinterpret_cast<const char *>(static_cast<uintptr_t>(x[1]));
+        // Raw guest pointers are trusted, as in GetMethodID.
+        if (!*name) return -1;
+        jmethodID resolve = env->GetStaticMethodID(ctx->bridge_class, "resolveNativeClass",
+                "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Class;");
+        if (!resolve || env->ExceptionCheck()) return -1;
+        jstring text = env->NewStringUTF(name);
+        if (!text || env->ExceptionCheck()) return -1;
+        jvalue args[2] = {};
+        args[0].l = ctx->declaring_class;
+        args[1].l = text;
+        jobject resolved = env->CallStaticObjectMethodA(ctx->bridge_class, resolve, args);
+        env->DeleteLocalRef(text);
+        return track(resolved);
+    }
     case AFW_JNI_SLOT(NewLocalRef):
         if (!arm64_known_ref(ctx, x[1])) return -1;
         return track(env->NewLocalRef(object(x[1])));
@@ -1584,7 +1603,7 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
 /* Java constructs the descriptor from actual Class objects and validates
  * argument types. Independently parse it with the existing packer, then
  * replace reference positions with scoped local JNI handles. */
-static jobject JNICALL jni_arm64_call_typed(JNIEnv *env, jclass, jint handle,
+static jobject JNICALL jni_arm64_call_typed(JNIEnv *env, jclass bridge_class, jint handle,
     jstring jsym, jstring jdesc, jclass receiver, jlongArray jvalues,
     jobjectArray jrefs, jclass return_class, jlongArray result_bits) {
     if (!g_arm64_sym || !g_arm64_exec_raw || !g_arm64_pack_jni_args) {
@@ -1628,6 +1647,8 @@ static jobject JNICALL jni_arm64_call_typed(JNIEnv *env, jclass, jint handle,
     }
     Arm64ReferenceCall ctx{};
     ctx.env = env;
+    ctx.bridge_class = bridge_class;
+    ctx.declaring_class = receiver;
     arm64_track_ref(&ctx, cls);
     const char *cursor = desc + 1;
     for (jsize i = 0; i < count; ++i) {
