@@ -493,7 +493,8 @@ static int arm64_platform_needed(const char *name) {
     /* These are serviced by the existing host-import bridge, not loaded
      * as x86-64 Android ELF files into the ARM64 interpreter. */
     return !strcmp(name, "libc.so") || !strcmp(name, "libm.so") ||
-           !strcmp(name, "libdl.so") || !strcmp(name, "liblog.so");
+           !strcmp(name, "libdl.so") || !strcmp(name, "liblog.so") ||
+           !strcmp(name, "libjnigraphics.so");
 }
 
 static int arm64_sibling_path(const char *parent, const char *name,
