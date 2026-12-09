@@ -1031,6 +1031,7 @@ struct Arm64MethodEntry {
     bool is_static;
     bool is_constructor;
     bool reference_args[255];
+    char argument_kinds[255];
     jobjectArray parameter_types;
 };
 
@@ -1090,7 +1091,9 @@ static bool arm64_method_signature(const char *sig, Arm64MethodEntry *entry) {
     size_t n = 0;
     while (*p && *p != ')') {
         if (n == 255) return false;
-        entry->reference_args[n++] = *p == '[' || *p == 'L';
+        entry->reference_args[n] = *p == '[' || *p == 'L';
+        entry->argument_kinds[n] = entry->reference_args[n] ? 'L' : *p;
+        ++n;
         while (*p == '[') ++p;
         if (*p == 'L') {
             p = std::strchr(p, ';');
@@ -1133,6 +1136,85 @@ static bool arm64_method_parameter_types(JNIEnv *env, Arm64MethodEntry *entry) {
     return true;
 }
 
+/* Convert the Android AArch64 variadic ABI to host jvalue[]; never pass
+ * a guest va_list to host ART. Only scalar/reference descriptors are accepted.
+ * The V form is a 32-byte AAPCS64 structure passed indirectly. Restrict its
+ * save areas and argument reads to the live engine-owned stack. */
+static bool arm64_variadic_args(const afw_arm64_call_args *frame,
+                                const Arm64MethodEntry *method, unsigned first,
+                                bool list, jvalue *argv) {
+    struct GuestVaList {
+        uint64_t stack, gr_top, vr_top;
+        int32_t gr_offs, vr_offs;
+    };
+    static_assert(sizeof(GuestVaList) == 32, "AAPCS64 va_list layout");
+    const uintptr_t base = reinterpret_cast<uintptr_t>(frame->stack);
+    auto read_stack = [&](uint64_t addr, void *dst, size_t size) {
+        if (addr < base || addr - base > frame->stack_bytes ||
+            size > frame->stack_bytes - static_cast<size_t>(addr - base))
+            return false;
+        std::memcpy(dst, reinterpret_cast<const void *>(static_cast<uintptr_t>(addr)), size);
+        return true;
+    };
+    if (!method->argument_count) return true;
+    GuestVaList va{};
+    if (list) {
+        if (!frame->x[first] || !read_stack(frame->x[first], &va, sizeof va) ||
+            va.gr_offs < -64 || va.gr_offs > 0 || va.gr_offs % 8 ||
+            va.vr_offs < -128 || va.vr_offs > 0 || va.vr_offs % 16)
+            return false;
+    }
+    unsigned gr = first, vr = 0;
+    size_t spill = 0;
+    for (size_t i = 0; i < method->argument_count; ++i) {
+        const char k = method->argument_kinds[i];
+        const bool fp = k == 'F' || k == 'D';
+        uint64_t bits = 0;
+        if (list) {
+            int32_t &off = fp ? va.vr_offs : va.gr_offs;
+            uint64_t top = fp ? va.vr_top : va.gr_top;
+            if (off < 0) {
+                uint64_t distance = static_cast<uint64_t>(-off);
+                if (top < distance || !read_stack(top - distance, &bits, sizeof bits))
+                    return false;
+                off += fp ? 16 : 8;
+            } else {
+                if (!read_stack(va.stack, &bits, sizeof bits) ||
+                    va.stack > UINT64_MAX - 8) return false;
+                va.stack += 8;
+            }
+        } else if (fp && vr < 8) {
+            bits = frame->v[vr++][0];
+        } else if (!fp && gr < 8) {
+            bits = frame->x[gr++];
+        } else {
+            if (spill > frame->stack_bytes || frame->stack_bytes - spill < 8)
+                return false;
+            std::memcpy(&bits, static_cast<const unsigned char *>(frame->stack) + spill, 8);
+            spill += 8;
+        }
+        // C default argument promotions: float -> double, narrow ints -> int.
+        switch (k) {
+        case 'F': {
+            double d;
+            std::memcpy(&d, &bits, sizeof d);
+            argv[i].f = static_cast<jfloat>(d);
+            break;
+        }
+        case 'D': std::memcpy(&argv[i].d, &bits, sizeof bits); break;
+        case 'J': std::memcpy(&argv[i].j, &bits, sizeof bits); break;
+        case 'L': argv[i].l = reinterpret_cast<jobject>(static_cast<uintptr_t>(bits)); break;
+        case 'Z': argv[i].z = static_cast<jboolean>(bits); break;
+        case 'B': argv[i].b = static_cast<jbyte>(bits); break;
+        case 'C': argv[i].c = static_cast<jchar>(bits); break;
+        case 'S': argv[i].s = static_cast<jshort>(bits); break;
+        case 'I': argv[i].i = static_cast<jint>(bits); break;
+        default: return false;
+        }
+    }
+    return true;
+}
+
 static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args *frame,
                                         afw_arm64_call_result *result, void *ud) {
     auto *ctx = static_cast<Arm64ReferenceCall *>(ud);
@@ -1155,6 +1237,73 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         return 0;
     }
     if (env->ExceptionCheck()) return -1;
+    enum class ArgMode { Array, Variadic, VaList };
+    ArgMode mode = ArgMode::Array;
+    switch (slot) {
+    case AFW_JNI_SLOT(NewObject): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(NewObjectA); break;
+    case AFW_JNI_SLOT(NewObjectV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(NewObjectA); break;
+    case AFW_JNI_SLOT(CallObjectMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallObjectMethodA); break;
+    case AFW_JNI_SLOT(CallObjectMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallObjectMethodA); break;
+    case AFW_JNI_SLOT(CallBooleanMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallBooleanMethodA); break;
+    case AFW_JNI_SLOT(CallBooleanMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallBooleanMethodA); break;
+    case AFW_JNI_SLOT(CallByteMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallByteMethodA); break;
+    case AFW_JNI_SLOT(CallByteMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallByteMethodA); break;
+    case AFW_JNI_SLOT(CallCharMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallCharMethodA); break;
+    case AFW_JNI_SLOT(CallCharMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallCharMethodA); break;
+    case AFW_JNI_SLOT(CallShortMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallShortMethodA); break;
+    case AFW_JNI_SLOT(CallShortMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallShortMethodA); break;
+    case AFW_JNI_SLOT(CallIntMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallIntMethodA); break;
+    case AFW_JNI_SLOT(CallIntMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallIntMethodA); break;
+    case AFW_JNI_SLOT(CallLongMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallLongMethodA); break;
+    case AFW_JNI_SLOT(CallLongMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallLongMethodA); break;
+    case AFW_JNI_SLOT(CallFloatMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallFloatMethodA); break;
+    case AFW_JNI_SLOT(CallFloatMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallFloatMethodA); break;
+    case AFW_JNI_SLOT(CallDoubleMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallDoubleMethodA); break;
+    case AFW_JNI_SLOT(CallDoubleMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallDoubleMethodA); break;
+    case AFW_JNI_SLOT(CallVoidMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallVoidMethodA); break;
+    case AFW_JNI_SLOT(CallVoidMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallVoidMethodA); break;
+    case AFW_JNI_SLOT(CallStaticObjectMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallStaticObjectMethodA); break;
+    case AFW_JNI_SLOT(CallStaticObjectMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallStaticObjectMethodA); break;
+    case AFW_JNI_SLOT(CallStaticBooleanMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallStaticBooleanMethodA); break;
+    case AFW_JNI_SLOT(CallStaticBooleanMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallStaticBooleanMethodA); break;
+    case AFW_JNI_SLOT(CallStaticByteMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallStaticByteMethodA); break;
+    case AFW_JNI_SLOT(CallStaticByteMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallStaticByteMethodA); break;
+    case AFW_JNI_SLOT(CallStaticCharMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallStaticCharMethodA); break;
+    case AFW_JNI_SLOT(CallStaticCharMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallStaticCharMethodA); break;
+    case AFW_JNI_SLOT(CallStaticShortMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallStaticShortMethodA); break;
+    case AFW_JNI_SLOT(CallStaticShortMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallStaticShortMethodA); break;
+    case AFW_JNI_SLOT(CallStaticIntMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallStaticIntMethodA); break;
+    case AFW_JNI_SLOT(CallStaticIntMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallStaticIntMethodA); break;
+    case AFW_JNI_SLOT(CallStaticLongMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallStaticLongMethodA); break;
+    case AFW_JNI_SLOT(CallStaticLongMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallStaticLongMethodA); break;
+    case AFW_JNI_SLOT(CallStaticFloatMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallStaticFloatMethodA); break;
+    case AFW_JNI_SLOT(CallStaticFloatMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallStaticFloatMethodA); break;
+    case AFW_JNI_SLOT(CallStaticDoubleMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallStaticDoubleMethodA); break;
+    case AFW_JNI_SLOT(CallStaticDoubleMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallStaticDoubleMethodA); break;
+    case AFW_JNI_SLOT(CallStaticVoidMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallStaticVoidMethodA); break;
+    case AFW_JNI_SLOT(CallStaticVoidMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallStaticVoidMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualObjectMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallNonvirtualObjectMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualObjectMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallNonvirtualObjectMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualBooleanMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallNonvirtualBooleanMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualBooleanMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallNonvirtualBooleanMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualByteMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallNonvirtualByteMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualByteMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallNonvirtualByteMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualCharMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallNonvirtualCharMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualCharMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallNonvirtualCharMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualShortMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallNonvirtualShortMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualShortMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallNonvirtualShortMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualIntMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallNonvirtualIntMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualIntMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallNonvirtualIntMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualLongMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallNonvirtualLongMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualLongMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallNonvirtualLongMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualFloatMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallNonvirtualFloatMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualFloatMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallNonvirtualFloatMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualDoubleMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallNonvirtualDoubleMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualDoubleMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallNonvirtualDoubleMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualVoidMethod): mode = ArgMode::Variadic; slot = AFW_JNI_SLOT(CallNonvirtualVoidMethodA); break;
+    case AFW_JNI_SLOT(CallNonvirtualVoidMethodV): mode = ArgMode::VaList; slot = AFW_JNI_SLOT(CallNonvirtualVoidMethodA); break;
+    default: break;
+    }
     switch (slot) {
     case AFW_JNI_SLOT(GetMethodID):
     case AFW_JNI_SLOT(GetStaticMethodID): {
@@ -1267,13 +1416,18 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
                 compatible = env->IsSameObject(object(x[2]), m.owner) == JNI_TRUE;
             if (compatible) { method = &m; break; }
         }
-        if (!method || env->ExceptionCheck() || (method->argument_count && !argv_bits))
+        if (!method || env->ExceptionCheck() ||
+            (mode == ArgMode::Array && method->argument_count && !argv_bits))
             return -1;
         static_assert(sizeof(jvalue) == 8, "JNI A argument layout");
         jvalue argv[255] = {};
-        if (method->argument_count)
+        if (mode != ArgMode::Array) {
+            if (!arm64_variadic_args(frame, method, is_nonvirtual ? 4 : 3,
+                                     mode == ArgMode::VaList, argv)) return -1;
+        } else if (method->argument_count) {
             std::memcpy(argv, reinterpret_cast<const void *>(static_cast<uintptr_t>(argv_bits)),
                         method->argument_count * sizeof(jvalue));
+        }
         for (size_t i = 0; i < method->argument_count; ++i) {
             if (!method->reference_args[i]) continue;
             uint64_t bits = 0;
