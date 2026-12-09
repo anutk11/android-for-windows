@@ -1976,6 +1976,35 @@ int main(void) {
               afw_bitmap_rgba_size(UINT32_MAX,1,&pixels,&bytes)==-1);
     }
 
+    /* Optional BoringSSL allocator hooks: a missing weak definition must
+     * not be turned into a callable synthetic host sentinel. */
+    {
+        static const char *const hooks[] = {"OPENSSL_memory_alloc", "OPENSSL_memory_free",
+                                           "OPENSSL_memory_get_size"};
+        for (size_t i = 0; i < sizeof(hooks)/sizeof(hooks[0]); ++i) {
+            uint8_t b[512];
+            size_t len = strlen(hooks[i]);
+            for (int weak = 0; weak <= 1; ++weak) {
+                elf_dependency_fixture(b, 0);
+                /* Move dynstr to the free region before PT_DYNAMIC. */
+                elf_put(b + 0xc8, 0x80, 8);
+                elf_put(b + 0xd8, len + 7, 8);
+                memset(b + 0x80, 0, 48);
+                memcpy(b + 0x81, hooks[i], len);
+                memcpy(b + 0x82 + len, "fake", 5);
+                elf_put(b + 0x1b0, len + 2, 4);
+                b[0x19c] = weak ? 0x22 : 0x12;
+                int h = load_dependency_fixture(b);
+                uint64_t value = 0, slot = h > 0 ? afw_arm64_sym(h, "fake") : 0;
+                if (slot) memcpy(&value, (const void *)(uintptr_t)slot, 8);
+                check(weak ? "absent weak BoringSSL override resolves to null" :
+                             "strong BoringSSL import does not silently resolve to null",
+                      slot && (weak ? value == 0 : value != 0));
+                if (h > 0) check("allocator fixture unload", afw_arm64_unload(h) == 0);
+            }
+        }
+    }
+
     /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
     {
         static const uint64_t ro_val = 100ULL;
