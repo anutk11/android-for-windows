@@ -1063,10 +1063,6 @@ struct Arm64ReferenceCall {
     uint64_t known[512];
     bool deletable[512];
     size_t used;
-    Arm64MethodEntry methods[128];
-    size_t method_count;
-    Arm64FieldEntry fields[128];
-    size_t field_count;
     struct { uint64_t token; jobject pin; } globals[512];
     size_t global_count;
     bool initializing;
@@ -1200,12 +1196,6 @@ static bool arm64_track_ref(Arm64ReferenceCall *ctx, uint64_t ref,
  * handing an invalid or stale handle to ART. */
 static bool arm64_delete_ref(Arm64ReferenceCall *ctx, uint64_t ref) {
     if (!ref) return true;
-    for (size_t i = 0; i < ctx->method_count; ++i)
-        if (reinterpret_cast<uintptr_t>(ctx->methods[i].owner) == ref)
-            return false;
-    for (size_t i = 0; i < ctx->field_count; ++i)
-        if (reinterpret_cast<uintptr_t>(ctx->fields[i].owner) == ref)
-            return false;
     for (size_t i = 0; i < ctx->used; ++i) {
         if (ctx->known[i] != ref) continue;
         if (!ctx->deletable[i]) return false;
@@ -1316,6 +1306,87 @@ static bool arm64_method_signature(const char *sig, Arm64MethodEntry *entry) {
         return false;
     entry->argument_count = n;
     return true;
+}
+
+/* JNI IDs are not local references. Keep their metadata immutable and
+ * VM-wide, rooting the actual lookup class and reflected reference types.
+ * Opaque guest tokens distinguish lookup classes even when ART uses the
+ * same underlying ID for inherited members. Slots are never recycled.
+ * This deliberately pins classes until process exit; no class unloading
+ * or unbounded ID growth is supported by this launcher. */
+static constexpr size_t kArm64MemberLimit = 1024;
+static constexpr uint64_t kArm64MethodTag = UINT64_C(0xaf65000000000000);
+static constexpr uint64_t kArm64FieldTag = UINT64_C(0xaf66000000000000);
+static std::mutex g_arm64_member_lock;
+static Arm64MethodEntry g_arm64_methods[kArm64MemberLimit];
+static Arm64FieldEntry g_arm64_fields[kArm64MemberLimit];
+static size_t g_arm64_method_count, g_arm64_field_count;
+
+static uint64_t arm64_save_method(JNIEnv *env, const Arm64MethodEntry &entry) {
+    std::lock_guard<std::mutex> lock(g_arm64_member_lock);
+    for (size_t i = 0; i < g_arm64_method_count; ++i) {
+        const auto &old = g_arm64_methods[i];
+        if (old.id == entry.id && old.is_static == entry.is_static &&
+            old.is_constructor == entry.is_constructor &&
+            env->IsSameObject(old.owner, entry.owner))
+            return kArm64MethodTag | (i + 1);
+    }
+    if (g_arm64_method_count == kArm64MemberLimit) return 0;
+    Arm64MethodEntry saved = entry;
+    saved.owner = static_cast<jclass>(env->NewGlobalRef(entry.owner));
+    if (!saved.owner || env->ExceptionCheck()) {
+        if (saved.owner) env->DeleteGlobalRef(saved.owner);
+        return 0;
+    }
+    saved.parameter_types = entry.parameter_types ? static_cast<jobjectArray>(
+        env->NewGlobalRef(entry.parameter_types)) : nullptr;
+    if (env->ExceptionCheck() || (entry.parameter_types && !saved.parameter_types)) {
+        if (saved.parameter_types) env->DeleteGlobalRef(saved.parameter_types);
+        env->DeleteGlobalRef(saved.owner);
+        return 0;
+    }
+    g_arm64_methods[g_arm64_method_count++] = saved;
+    return kArm64MethodTag | g_arm64_method_count;
+}
+
+static uint64_t arm64_save_field(JNIEnv *env, const Arm64FieldEntry &entry) {
+    std::lock_guard<std::mutex> lock(g_arm64_member_lock);
+    for (size_t i = 0; i < g_arm64_field_count; ++i) {
+        const auto &old = g_arm64_fields[i];
+        if (old.id == entry.id && old.is_static == entry.is_static &&
+            env->IsSameObject(old.owner, entry.owner))
+            return kArm64FieldTag | (i + 1);
+    }
+    if (g_arm64_field_count == kArm64MemberLimit) return 0;
+    Arm64FieldEntry saved = entry;
+    saved.owner = static_cast<jclass>(env->NewGlobalRef(entry.owner));
+    if (!saved.owner || env->ExceptionCheck()) {
+        if (saved.owner) env->DeleteGlobalRef(saved.owner);
+        return 0;
+    }
+    saved.reference_type = entry.reference_type ? static_cast<jclass>(
+        env->NewGlobalRef(entry.reference_type)) : nullptr;
+    if (env->ExceptionCheck() || (entry.reference_type && !saved.reference_type)) {
+        if (saved.reference_type) env->DeleteGlobalRef(saved.reference_type);
+        env->DeleteGlobalRef(saved.owner);
+        return 0;
+    }
+    g_arm64_fields[g_arm64_field_count++] = saved;
+    return kArm64FieldTag | g_arm64_field_count;
+}
+
+static const Arm64MethodEntry *arm64_find_method(uint64_t token) {
+    if ((token & UINT64_C(0xffff000000000000)) != kArm64MethodTag) return nullptr;
+    uint64_t index = token & UINT64_C(0x0000ffffffffffff);
+    std::lock_guard<std::mutex> lock(g_arm64_member_lock);
+    return index && index <= g_arm64_method_count ? &g_arm64_methods[index - 1] : nullptr;
+}
+
+static const Arm64FieldEntry *arm64_find_field(uint64_t token) {
+    if ((token & UINT64_C(0xffff000000000000)) != kArm64FieldTag) return nullptr;
+    uint64_t index = token & UINT64_C(0x0000ffffffffffff);
+    std::lock_guard<std::mutex> lock(g_arm64_member_lock);
+    return index && index <= g_arm64_field_count ? &g_arm64_fields[index - 1] : nullptr;
 }
 
 static bool arm64_method_parameter_types(JNIEnv *env, Arm64MethodEntry *entry) {
@@ -1627,8 +1698,7 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     switch (slot) {
     case AFW_JNI_SLOT(GetMethodID):
     case AFW_JNI_SLOT(GetStaticMethodID): {
-        if (!arm64_ref_is(ctx, x[1], "java/lang/Class") || !x[2] || !x[3] ||
-            ctx->method_count >= sizeof ctx->methods / sizeof ctx->methods[0])
+        if (!arm64_ref_is(ctx, x[1], "java/lang/Class") || !x[2] || !x[3])
             return -1;
         const char *name = reinterpret_cast<const char *>(static_cast<uintptr_t>(x[2]));
         const char *sig = reinterpret_cast<const char *>(static_cast<uintptr_t>(x[3]));
@@ -1644,9 +1714,9 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
                                    : env->GetMethodID(entry.owner, name, sig);
         if (env->ExceptionCheck()) return 0; // GetMethodID may fail normally.
         if (!entry.id || !arm64_method_parameter_types(env, &entry)) return -1;
-        ctx->methods[ctx->method_count++] = entry;
-        result->x[0] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(entry.id));
-        return 0;
+        result->x[0] = arm64_save_method(env, entry);
+        if (entry.parameter_types) env->DeleteLocalRef(entry.parameter_types);
+        return result->x[0] || env->ExceptionCheck() ? 0 : -1;
     }
     case AFW_JNI_SLOT(NewObjectA):
     case AFW_JNI_SLOT(CallObjectMethodA):
@@ -1723,22 +1793,17 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         const uint64_t id_bits = x[is_nonvirtual ? 3 : 2];
         const uint64_t argv_bits = x[is_nonvirtual ? 4 : 3];
         if (!id_bits) return -1;
-        jmethodID id = reinterpret_cast<jmethodID>(static_cast<uintptr_t>(id_bits));
-        const Arm64MethodEntry *method = nullptr;
-        for (size_t i = 0; i < ctx->method_count; ++i) {
-            const auto &m = ctx->methods[i];
-            if (m.id != id || m.return_kind != kind || m.is_static != is_static ||
-                m.is_constructor != is_constructor)
-                continue;
-            bool compatible = (is_static || is_constructor) ? env->IsSameObject(receiver, m.owner)
-                                        : env->IsInstanceOf(receiver, m.owner);
-            if (compatible && is_nonvirtual)
-                compatible = env->IsSameObject(object(x[2]), m.owner) == JNI_TRUE;
-            if (compatible) { method = &m; break; }
-        }
-        if (!method || env->ExceptionCheck() ||
+        const Arm64MethodEntry *method = arm64_find_method(id_bits);
+        if (!method || method->return_kind != kind || method->is_static != is_static ||
+            method->is_constructor != is_constructor) return -1;
+        bool compatible = (is_static || is_constructor) ? env->IsSameObject(receiver, method->owner)
+                                    : env->IsInstanceOf(receiver, method->owner);
+        if (compatible && is_nonvirtual)
+            compatible = env->IsSameObject(object(x[2]), method->owner) == JNI_TRUE;
+        if (!compatible || env->ExceptionCheck() ||
             (mode == ArgMode::Array && method->argument_count && !argv_bits))
             return -1;
+        jmethodID id = method->id;
         static_assert(sizeof(jvalue) == 8, "JNI A argument layout");
         jvalue argv[255] = {};
         if (mode != ArgMode::Array) {
@@ -1790,8 +1855,7 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     }
     case AFW_JNI_SLOT(GetFieldID):
     case AFW_JNI_SLOT(GetStaticFieldID): {
-        if (!arm64_ref_is(ctx, x[1], "java/lang/Class") || !x[2] || !x[3] ||
-            ctx->field_count >= sizeof ctx->fields / sizeof ctx->fields[0])
+        if (!arm64_ref_is(ctx, x[1], "java/lang/Class") || !x[2] || !x[3])
             return -1;
         const char *name = reinterpret_cast<const char *>(static_cast<uintptr_t>(x[2]));
         const char *sig = reinterpret_cast<const char *>(static_cast<uintptr_t>(x[3]));
@@ -1820,9 +1884,9 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
             env->DeleteLocalRef(reflected);
             if (!field.reference_type || env->ExceptionCheck()) return -1;
         }
-        ctx->fields[ctx->field_count++] = field;
-        result->x[0] = reinterpret_cast<uintptr_t>(field.id);
-        return 0;
+        result->x[0] = arm64_save_field(env, field);
+        if (field.reference_type) env->DeleteLocalRef(field.reference_type);
+        return result->x[0] || env->ExceptionCheck() ? 0 : -1;
     }
     case AFW_JNI_SLOT(GetObjectField):
     case AFW_JNI_SLOT(SetObjectField):
@@ -1861,7 +1925,6 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     case AFW_JNI_SLOT(GetStaticDoubleField):
     case AFW_JNI_SLOT(SetStaticDoubleField): {
         if (!x[1] || !arm64_known_ref(ctx, x[1]) || !x[2]) return -1;
-        const jfieldID id = reinterpret_cast<jfieldID>(static_cast<uintptr_t>(x[2]));
         const jobject receiver = object(x[1]);
         char kind = 0;
         bool is_static = false, set = false;
@@ -1904,16 +1967,12 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         case AFW_JNI_SLOT(SetStaticDoubleField): kind = 'D'; is_static = true; set = true; break;
         default: return -1;
         }
-        const Arm64FieldEntry *field = nullptr;
-        for (size_t i = 0; i < ctx->field_count; ++i) {
-            const auto &f = ctx->fields[i];
-            if (f.id != id || f.kind != kind || f.is_static != is_static) continue;
-            if (is_static ? env->IsSameObject(receiver, f.owner) :
-                            env->IsInstanceOf(receiver, f.owner)) {
-                field = &f; break;
-            }
-        }
-        if (!field || env->ExceptionCheck()) return -1;
+        const Arm64FieldEntry *field = arm64_find_field(x[2]);
+        if (!field || field->kind != kind || field->is_static != is_static) return -1;
+        bool compatible = is_static ? env->IsSameObject(receiver, field->owner) :
+                                      env->IsInstanceOf(receiver, field->owner);
+        if (!compatible || env->ExceptionCheck()) return -1;
+        jfieldID id = field->id;
         jclass owner = field->owner;
         if (set) {
             switch (kind) {
