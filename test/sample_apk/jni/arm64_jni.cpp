@@ -298,3 +298,22 @@ Java_com_afw_sample_PlayerActivity_nativeArm64DeletedRef(JNIEnv *env, jclass, jo
     // No intervening allocations: a stale handle must be rejected.
     return env->IsSameObject(copy, input);
 }
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64FindClass(JNIEnv *env, jclass cls, jclass array_cls) {
+    jclass app = env->FindClass("com/afw/sample/PlayerActivity");
+    if (!app || !env->IsSameObject(app, cls)) return JNI_FALSE;
+    jclass array = env->FindClass("[Lcom/afw/sample/PlayerActivity;");
+    if (!array || !env->IsSameObject(array, array_cls)) return JNI_FALSE;
+    jclass string = env->FindClass("java/lang/String");
+    if (!string) return JNI_FALSE;
+    env->DeleteLocalRef(app);
+    env->DeleteLocalRef(array);
+    env->DeleteLocalRef(string);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64MissingClass(JNIEnv *env, jclass) {
+    return env->FindClass("com/afw/sample/MissingArm64ClassProbe");
+}
