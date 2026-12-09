@@ -2214,6 +2214,8 @@ static struct Arm64NativeBinding {
     jclass owner, bridge, return_type;
     std::string descriptor;
     Arm64MethodEntry signature;
+    std::string name;
+    bool logged_return;
 } g_arm64_native_bindings[kArm64NativeSlots];
 static size_t g_arm64_native_used;
 
@@ -2345,6 +2347,14 @@ void afw_arm64_registered_dispatch(uint32_t slot, Arm64HostNativeFrame *frame) {
     } else if (kind != 'V') {
         frame->integer_result = out.x[0];
     }
+    if (!env->ExceptionCheck()) {
+        std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+        if (!binding->logged_return) {
+            binding->logged_return = true;
+            std::fprintf(stdout, "[afw] ARM64 native first return: handle=%d %s%s\n",
+                         binding->library_handle, binding->name.c_str(), binding->descriptor.c_str());
+        }
+    }
 }
 
 asm(
@@ -2462,7 +2472,7 @@ static bool arm64_publish_registration(Arm64ReferenceCall *ctx, bool success) {
             size_t slot = g_arm64_native_used++;
             g_arm64_native_bindings[slot] = {true, true, false, 0, ctx->library_handle,
                                              entry.target, owner, bridge,
-                                             return_types[slot - base], entry.descriptor, entry.signature};
+                                             return_types[slot - base], entry.descriptor, entry.signature, entry.name, false};
             methods.push_back({const_cast<char *>(entry.name.c_str()),
                                const_cast<char *>(entry.descriptor.c_str()),
                                arm64_native_thunk(slot)});
