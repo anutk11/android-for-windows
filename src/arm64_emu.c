@@ -519,7 +519,11 @@ SYSV int32_t afw_arm64_load(const char *path) {
         return -8;
     }
     tmp.memsz = (size_t)((max_va - tmp.min_vaddr + 0xFFFULL) & ~0xFFFULL);
-    tmp.mem = (uint8_t *)calloc(1, tmp.memsz);
+    /* AArch64 ADRP derives a 4 KiB page address from the actual PC.
+     * Since guest addresses are host addresses, a page-aligned virtual
+     * base requires a page-aligned host allocation too. calloc does not
+     * provide that guarantee and can silently misaddress constant data. */
+    tmp.mem = (uint8_t *)afw_os_aligned_alloc_zero(4096u, tmp.memsz);
     if (!tmp.mem) { free(filebuf); return -9; }
     tmp.bias = (uint64_t)(uintptr_t)tmp.mem - tmp.min_vaddr;
 
@@ -541,7 +545,7 @@ SYSV int32_t afw_arm64_load(const char *path) {
     for (i = 0; i < MAX_ARM64_LIBS; i++) if (!g_libs[i].used) { slot = i; break; }
     if (slot < 0) {
         afw_libs_wrunlock();
-        free(tmp.mem);
+        afw_os_aligned_free(tmp.mem);
         return -2;
     }
 
@@ -702,7 +706,7 @@ invalid_dynamic:
     /* No slot was published. Undo import entries allocated by this attempt. */
     g_nimports = imports_before;
     afw_libs_wrunlock();
-    free(tmp.mem);
+    afw_os_aligned_free(tmp.mem);
     fprintf(stderr, "[arm64] malformed or unsupported ELF dynamic metadata\n");
     return -10;
 }
@@ -732,7 +736,7 @@ SYSV int32_t afw_arm64_unload(int32_t handle) {
     afw_libs_wrunlock();
 
     afw_arm64_jit_flush_all();
-    free(mem_to_free);
+    afw_os_aligned_free(mem_to_free);
     return 0;
 }
 

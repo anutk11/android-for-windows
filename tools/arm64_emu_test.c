@@ -887,6 +887,39 @@ static void test_reference_callback_sequence(void) {
     afw_arm64_set_jit(1);
 }
 
+
+/* A real ELF-loaded ADRP+ADD sequence must reconstruct the address of
+ * file-backed data from the guest PC, irrespective of host allocator
+ * placement. The load bias must preserve all 12 low address bits. */
+static void test_elf_page_bias(void) {
+    uint8_t b[512];
+    const uint64_t expected = UINT64_C(0x1122334455667788);
+    elf_symbol_fixture(b, 0);
+    elf_put(b + 0x1a0, 0x170, 8); /* real symbol points to code */
+    elf_put(b + 0x170, 0x90000000u, 4); /* adrp x0, current page */
+    elf_put(b + 0x174, 0x91072000u, 4); /* add x0, x0, #0x1c8 */
+    elf_put(b + 0x178, 0xf9400000u, 4); /* ldr x0, [x0] */
+    elf_put(b + 0x17c, 0xd65f03c0u, 4); /* ret */
+    elf_put(b + 0x1c8, expected, 8);
+    /* Hold several mappings at once; a coincidentally aligned malloc
+     * must not hide the incorrect allocation contract. */
+    int handles[4] = {0};
+    for (size_t i = 0; i < 4; ++i) {
+        handles[i] = load_dependency_fixture(b);
+        check("ELF page-bias fixture loads", handles[i] > 0);
+        if (handles[i] <= 0) continue;
+        uint64_t pc = afw_arm64_sym(handles[i], "real");
+        int aligned = pc && (pc & UINT64_C(0xfff)) == UINT64_C(0x170);
+        check("ELF load bias preserves guest low 12 bits", aligned);
+        if (!aligned) continue; /* don't dereference an invalid ADRP target */
+        run_both_modes("ELF ADRP+ADD resolves file-backed data", (const uint32_t *)(uintptr_t)pc,
+                       NULL, NULL, expected, 0, 0);
+    }
+    for (size_t i = 0; i < 4; ++i)
+        if (handles[i] > 0)
+            check("page-aligned ELF allocation unloads", afw_arm64_unload(handles[i]) == 0);
+}
+
 int main(void) {
     test_elf_validation();
     test_elf_symbols();
@@ -899,6 +932,7 @@ int main(void) {
     test_raw_call_abi();
     test_jni_descriptor_packing();
     test_reference_callback_sequence();
+    test_elf_page_bias();
     /* Test 1: ARM64 tight loop sum(1..n) = n*(n+1)/2 for n=10 (JIT + Interp) and n=100000 (JIT)
      *   mov x1, #0          ; 0xD2800001
      * loop:
