@@ -1509,7 +1509,7 @@ static bool arm64_variadic_args(const afw_arm64_call_args *frame,
 static bool arm64_stage_registration(Arm64ReferenceCall *ctx, jclass owner,
                                      uint64_t methods, jint count) {
     if (!ctx->initializing || !g_arm64_pin_native ||
-        !g_arm64_unpin_native || !methods || count <= 0 || count > 256 ||
+        !g_arm64_unpin_native || !methods || count <= 0 || count > 512 ||
         ctx->registration_total + static_cast<size_t>(count) > 1024)
         return false;
     Arm64NativeBatch *existing = nullptr;
@@ -1518,6 +1518,7 @@ static bool arm64_stage_registration(Arm64ReferenceCall *ctx, jclass owner,
     if ((!existing && ctx->registration_batches.size() >= 64) ||
         (existing && existing->methods.size() + static_cast<size_t>(count) > 512))
         return false;
+    if (ctx->env->EnsureLocalCapacity(count + 8) < 0) return false;
     // Guest JNINativeMethod contains three 64-bit pointers, as on host.
     // Raw guest memory is trusted, not a sandbox.
     struct GuestMethod { uint64_t name, sig, target; };
@@ -2582,7 +2583,7 @@ static jboolean JNICALL jni_arm64_bind_exported_class(JNIEnv *env, jclass bridge
         }
     }
     jsize n = env->GetArrayLength(triples);
-    if (n <= 0 || n % 3 || n > 768) return JNI_FALSE;
+    if (n <= 0 || n % 3 || n > 1536) return JNI_FALSE;
     if (env->EnsureLocalCapacity(1536) < 0) return JNI_FALSE;
     std::vector<std::string> strings;
     strings.reserve(static_cast<size_t>(n));
