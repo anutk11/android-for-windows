@@ -1833,6 +1833,63 @@ int main(void) {
         }
     }
 
+    /* SIMD structure transfers: encodings verified with clang/llvm-objdump.
+     * Distinct lanes, guard bytes, vector register wraparound and writeback. */
+    {
+        static const uint32_t st3[] = {
+            0x3DC00010u, 0x3DC00031u, 0x3DC00052u, 0x4C9F4CF0u, 0xAA0703E0u, 0xD65F03C0u
+        };
+        static const uint32_t ld3[] = {
+            0x0CDF401Fu, 0x3D80003Fu, 0x3D800040u, 0x3D800061u, 0xD65F03C0u
+        };
+        static const uint32_t ld2[] = {
+            0x0CC48000u, 0x3D800020u, 0x3D800041u, 0xD65F03C0u
+        };
+        static const uint32_t ld1_st1[] = {
+            0x4C40AC00u, 0x4C9FAC20u, 0xAA0103E0u, 0xD65F03C0u
+        };
+        uint8_t input[48], out[50], expected[48], vec[3][16], want[3][16];
+        for (int i = 0; i < 48; i++) input[i] = (uint8_t)i;
+        for (int l = 0; l < 2; l++)
+            for (int v = 0; v < 3; v++)
+                memcpy(expected + (l * 3 + v) * 8, input + v * 16 + l * 8, 8);
+        for (int jit = 0; jit <= 1; jit++) {
+            uint64_t r = 0, args[8] = {(uint64_t)(uintptr_t)input,
+                (uint64_t)(uintptr_t)(input + 16), (uint64_t)(uintptr_t)(input + 32),
+                0, 0, 0, 0, (uint64_t)(uintptr_t)(out + 1)};
+            afw_arm64_set_jit(jit);
+            memset(out, 0xAA, sizeof(out));
+            check("ARM64 ST3 exact APK opcode interleaves doublewords and advances base",
+                afw_arm64_exec((uint64_t)(uintptr_t)st3, args, NULL, NULL, NULL, &r, NULL) == 0 &&
+                r == (uint64_t)(uintptr_t)(out + 49) &&
+                memcmp(out + 1, expected, 48) == 0 && out[0] == 0xAA && out[49] == 0xAA);
+            args[1] = (uint64_t)(uintptr_t)vec[0];
+            args[2] = (uint64_t)(uintptr_t)vec[1];
+            args[3] = (uint64_t)(uintptr_t)vec[2];
+            memset(vec, 0xAA, sizeof(vec));
+            memset(want, 0, sizeof(want));
+            for (int v = 0; v < 3; v++)
+                for (int l = 0; l < 8; l++) want[v][l] = input[l * 3 + v];
+            check("ARM64 LD3 wraps register list and clears upper halves",
+                afw_arm64_exec((uint64_t)(uintptr_t)ld3, args, NULL, NULL, NULL, &r, NULL) == 0 &&
+                r == (uint64_t)(uintptr_t)(input + 24) && memcmp(vec, want, sizeof(vec)) == 0);
+            args[4] = 19;
+            memset(vec, 0xAA, sizeof(vec));
+            memset(want, 0, sizeof(want));
+            for (int v = 0; v < 2; v++)
+                for (int l = 0; l < 8; l++) want[v][l] = input[l * 2 + v];
+            check("ARM64 LD2 uses register post-index increment",
+                afw_arm64_exec((uint64_t)(uintptr_t)ld2, args, NULL, NULL, NULL, &r, NULL) == 0 &&
+                r == (uint64_t)(uintptr_t)(input + 19) && memcmp(vec, want, 32) == 0);
+            args[1] = (uint64_t)(uintptr_t)(out + 1);
+            memset(out, 0xAA, sizeof(out));
+            check("ARM64 LD1/ST1 register lists remain contiguous",
+                afw_arm64_exec((uint64_t)(uintptr_t)ld1_st1, args, NULL, NULL, NULL, &r, NULL) == 0 &&
+                r == (uint64_t)(uintptr_t)(out + 33) && memcmp(out + 1, input, 32) == 0 &&
+                out[0] == 0xAA && out[33] == 0xAA);
+        }
+    }
+
     /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
     {
         static const uint64_t ro_val = 100ULL;
