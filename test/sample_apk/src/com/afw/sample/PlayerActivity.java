@@ -321,9 +321,22 @@ public class PlayerActivity extends AppCompatActivity {
 
     private String testArm64NativeLib() {
         try {
-            int h = AfwArm64.loadLibrary("arm64_jni");
+            boolean initRejected = false;
+            try {
+                int bad = AfwArm64.loadLibrary("arm64_jni", String.class);
+                if (bad > 0) AfwArm64.unload(bad);
+            } catch (NoClassDefFoundError expected) {
+                initRejected = true;
+            }
+            if (!initRejected) return "RAW_ONLOAD_LOADER_ERR";
+            int h = AfwArm64.loadLibrary("arm64_jni", PlayerActivity.class);
             if (h <= 0) return "LOAD_ERR:" + h;
             try {
+                Object loadedVM = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64LoadedVM",
+                        PlayerActivity.class, boolean.class, new Class<?>[0], new Object[0]);
+                if (!Boolean.TRUE.equals(loadedVM)) return "RAW_ONLOAD_VM_ERR";
+                Log.i(TAG, "ARM64 JNI OnLoad: wrong-loader rejection, app class and stable VM PASS");
                 int sum = AfwArm64.callInt2(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Checksum", 10, 32);
                 String tag = AfwArm64.callString0(h, "Java_com_afw_sample_PlayerActivity_nativeArm64Tag");
                 long mixed = AfwArm64.callPrimitive(h,
