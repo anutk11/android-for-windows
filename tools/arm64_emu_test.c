@@ -1564,6 +1564,30 @@ int main(void) {
             run_both_modes(cases[i].name, cases[i].code, NULL, NULL, cases[i].expected, 0, 0.0);
     }
 
+    /* Vector-element copy: encodings assembled with clang --target=aarch64-linux-gnu. */
+    {
+        static const uint32_t dup_alias[] = {
+            0x4F00E620u, 0x52824681u, 0x4E1E1C20u,
+            0x4E1E0400u, 0x0E1C3C00u, 0xD65F03C0u,
+        };
+        static const uint32_t dup_q0[] = {
+            0x4F00E620u, 0x52824681u, 0x4E1E1C20u,
+            0x0E1E0400u, 0x4E183C00u, 0xD65F03C0u,
+        };
+        static const uint32_t ins_alias[] = {
+            0x4F00E620u, 0x52824681u, 0x4E1E1C20u,
+            0x6E067400u, 0x0E043C00u, 0xD65F03C0u,
+        };
+        static const uint32_t ins_byte[] = {
+            0x4F00E620u, 0x4F01E441u, 0x6E077C20u,
+            0x0E043C00u, 0xD65F03C0u,
+        };
+        run_both_modes("ARM64 DUP vector element with source alias", dup_alias, NULL, NULL, 0x12341234ULL, 0, 0.0);
+        run_both_modes("ARM64 DUP Q=0 zeroes upper vector", dup_q0, NULL, NULL, 0, 0, 0.0);
+        run_both_modes("ARM64 INS vector element with source alias", ins_alias, NULL, NULL, 0x12341111ULL, 0, 0.0);
+        run_both_modes("ARM64 INS byte from highest source lane", ins_byte, NULL, NULL, 0x22111111ULL, 0, 0.0);
+    }
+
     /* Test 14: ARMv8.3 LDAPR (read-only) + ARMv8.1 LDSMAX (signed) */
     {
         static const uint64_t ro_val = 100ULL;
