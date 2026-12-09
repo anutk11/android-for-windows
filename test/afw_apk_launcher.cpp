@@ -1038,6 +1038,7 @@ struct Arm64MethodEntry {
 struct Arm64ReferenceCall {
     JNIEnv *env;
     uint64_t known[512];
+    bool deletable[512];
     size_t used;
     Arm64MethodEntry methods[128];
     size_t method_count;
@@ -1050,11 +1051,34 @@ static bool arm64_known_ref(const Arm64ReferenceCall *ctx, uint64_t ref) {
     return false;
 }
 
-static bool arm64_track_ref(Arm64ReferenceCall *ctx, uint64_t ref) {
+static bool arm64_track_ref(Arm64ReferenceCall *ctx, uint64_t ref,
+                            bool deletable = false) {
     if (arm64_known_ref(ctx, ref)) return true;
     if (ctx->used == sizeof ctx->known / sizeof ctx->known[0]) return false;
-    ctx->known[ctx->used++] = ref;
+    ctx->known[ctx->used] = ref;
+    ctx->deletable[ctx->used++] = deletable;
     return true;
+}
+
+/* Only refs created within the guest call may be explicitly deleted.
+ * Keep the initial receiver/arguments and lookup classes live: a cached
+ * method entry retains the actual lookup-class handle. Reject rather than
+ * handing an invalid or stale handle to ART. */
+static bool arm64_delete_ref(Arm64ReferenceCall *ctx, uint64_t ref) {
+    if (!ref) return true;
+    for (size_t i = 0; i < ctx->method_count; ++i)
+        if (reinterpret_cast<uintptr_t>(ctx->methods[i].owner) == ref)
+            return false;
+    for (size_t i = 0; i < ctx->used; ++i) {
+        if (ctx->known[i] != ref) continue;
+        if (!ctx->deletable[i]) return false;
+        ctx->env->DeleteLocalRef(reinterpret_cast<jobject>(static_cast<uintptr_t>(ref)));
+        --ctx->used;
+        ctx->known[i] = ctx->known[ctx->used];
+        ctx->deletable[i] = ctx->deletable[ctx->used];
+        return true;
+    }
+    return false;
 }
 
 /* Standard bootstrap classes only; no app class-loader lookup is implied.
@@ -1228,7 +1252,7 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     auto track = [&](jobject ref) -> int32_t {
         result->x[0] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ref));
         if (env->ExceptionCheck()) return -1;
-        return arm64_track_ref(ctx, result->x[0]) ? 0 : -1;
+        return arm64_track_ref(ctx, result->x[0], true) ? 0 : -1;
     };
     // Successful guest calls may query the exception state. Pending Java
     // exceptions still abort translated execution at the originating slot.
@@ -1466,6 +1490,11 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         }
         return env->ExceptionCheck() ? -1 : 0;
     }
+    case AFW_JNI_SLOT(NewLocalRef):
+        if (!arm64_known_ref(ctx, x[1])) return -1;
+        return track(env->NewLocalRef(object(x[1])));
+    case AFW_JNI_SLOT(DeleteLocalRef):
+        return arm64_delete_ref(ctx, x[1]) && !env->ExceptionCheck() ? 0 : -1;
     case AFW_JNI_SLOT(GetObjectClass):
         if (!x[1] || !arm64_known_ref(ctx, x[1])) return -1;
         return track(env->GetObjectClass(object(x[1])));
@@ -1547,7 +1576,7 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     bool supported = false;
     result->x[0] = arm64_jni_dispatch_impl(slot, x, env, &supported);
     if (!supported || env->ExceptionCheck()) return -1;
-    if (creates && !arm64_track_ref(ctx, result->x[0])) return -1;
+    if (creates && !arm64_track_ref(ctx, result->x[0], true)) return -1;
 #undef AFW_JNI_SLOT
     return 0;
 }
