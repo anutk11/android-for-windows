@@ -2491,6 +2491,32 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
             if (!handled) goto unsupported_insn;
             memcpy(cpu.v[rd].b, out, 16);
         }
+        /* Widening integer multiply: SMULL/UMULL, SMLAL/UMLAL,
+         * SMLSL/UMLSL, including the upper-half (2) forms. */
+        else if ((insn & 0x9F20FC00u) == 0x0E20C000u ||
+                 (insn & 0x9F20FC00u) == 0x0E208000u ||
+                 (insn & 0x9F20FC00u) == 0x0E20A000u) {
+            int Q = (int)((insn >> 30) & 1u), U = (int)((insn >> 29) & 1u);
+            int esz = 1 << ((insn >> 22) & 3u);
+            int opc = (int)((insn >> 12) & 15u);
+            int rm = (int)((insn >> 16) & 31u);
+            int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+            uint8_t out[16] = {0};
+            if (esz > 4) goto unsupported_insn;
+            for (int i = 0; i < 8 / esz; i++) {
+                uint64_t a = 0, b = 0, acc = 0, v;
+                int off = (Q ? 8 : 0) + i * esz;
+                memcpy(&a, cpu.v[rn].b + off, (size_t)esz);
+                memcpy(&b, cpu.v[rm].b + off, (size_t)esz);
+                v = U ? a * b : (uint64_t)(sext(a, esz * 8) * sext(b, esz * 8));
+                if (opc != 12) {
+                    memcpy(&acc, cpu.v[rd].b + i * 2 * esz, (size_t)(2 * esz));
+                    v = opc == 8 ? acc + v : acc - v;
+                }
+                memcpy(out + i * 2 * esz, &v, (size_t)(2 * esz));
+            }
+            memcpy(cpu.v[rd].b, out, 16);
+        }
         /* Advanced SIMD permute: UZP1/2, TRN1/2, ZIP1/2. */
         else if ((insn & 0xBF208C00u) == 0x0E000800u) {
             int Q = (int)((insn >> 30) & 1u);
