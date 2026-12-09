@@ -424,6 +424,7 @@ public class PlayerActivity extends AppCompatActivity {
         public static native int[] arrayIdentity(int[] value);
         public static native int[] wrongReturn(Object value);
         public static native int retire();
+        public static native int namedOnly(int n);
     }
 
     public static class Arm64Fields {
@@ -1182,6 +1183,9 @@ public class PlayerActivity extends AppCompatActivity {
                 }
                 if (!missingRejected) return "RAW_AUTOMATIC_MISSING_ERR";
                 Log.i(TAG, "ARM64 System.loadLibrary: direct registered calls, duplicate load and missing rejection PASS");
+                if (Arm64Registered.zero() != 314 || Arm64Registered.namedOnly(5) != 82)
+                    return "RAW_MIXED_EXPORT_ERR";
+                Log.i(TAG, "ARM64 named JNI exports: mixed explicit and named class binding PASS");
                 if (Arm64Exports.add_one(41) != 42 ||
                         Arm64Exports.overloaded(42) != 142 ||
                         Arm64Exports.overloaded(0x100000000L) != 0x1000000c8L ||
