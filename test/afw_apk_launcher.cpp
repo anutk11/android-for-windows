@@ -1148,6 +1148,12 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         if (env->ExceptionCheck()) return -1;
         return arm64_track_ref(ctx, result->x[0]) ? 0 : -1;
     };
+    // Successful guest calls may query the exception state. Pending Java
+    // exceptions still abort translated execution at the originating slot.
+    if (slot == AFW_JNI_SLOT(ExceptionCheck)) {
+        result->x[0] = env->ExceptionCheck() == JNI_TRUE ? 1 : 0;
+        return 0;
+    }
     if (env->ExceptionCheck()) return -1;
     switch (slot) {
     case AFW_JNI_SLOT(GetMethodID):
