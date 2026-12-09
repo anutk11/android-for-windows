@@ -23,9 +23,22 @@ public final class AfwArm64 {
             Class<?> caller) {
         String armPath = AfwLauncher.matchArm64LibraryPath(path);
         if (armPath == null) return null;
-        if (loader != AfwLauncher.getAppClassLoader() || caller == null ||
-                caller.getClassLoader() != loader)
-            return "AFW ARM64 load requires the application's declaring class";
+        if (loader == null || loader != AfwLauncher.getAppClassLoader())
+            return "AFW ARM64 load requires the application loader";
+        if (caller != null && caller.getClassLoader() != loader)
+            return "AFW ARM64 load caller/loader mismatch";
+        // Android's ClassLoader-based loadLibrary overload deliberately
+        // passes a null callerClass. FindClass only needs the actual loader.
+        // Resolve a class from the current APK without running its initializer.
+        if (caller == null) {
+            try {
+                caller = Class.forName(AfwLauncher.getManifest().mainActivity, false, loader);
+                if (caller.getClassLoader() != loader)
+                    return "AFW ARM64 load anchor/loader mismatch";
+            } catch (ClassNotFoundException | LinkageError failure) {
+                return "AFW ARM64 load cannot resolve application anchor: " + failure;
+            }
+        }
         if (autoLoaded.containsKey(armPath)) return "";
         if (!autoLoading.add(armPath)) return "Recursive ARM64 library load: " + armPath;
         try {
