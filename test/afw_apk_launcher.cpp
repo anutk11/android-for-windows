@@ -1052,6 +1052,8 @@ struct Arm64FieldEntry {
 struct Arm64NativeSpec {
     std::string name, descriptor;
     uint64_t target;
+    Arm64MethodEntry signature;
+    jclass return_type;
 };
 
 struct Arm64ReferenceCall {
@@ -1422,13 +1424,6 @@ static bool arm64_variadic_args(const afw_arm64_call_args *frame,
  * compiler-generated host ABI thunks for explicitly supported descriptors.
  * Never give ART an ARM64 instruction address. Defer publication until
  * OnLoad has returned a supported JNI version. */
-static bool arm64_registration_signature(const char *sig) {
-    return std::strcmp(sig, "()I") == 0 || std::strcmp(sig, "(I)I") == 0 ||
-           std::strcmp(sig, "(ID)D") == 0 ||
-           std::strcmp(sig, "(Ljava/lang/String;)Ljava/lang/String;") == 0 ||
-           std::strcmp(sig, "()V") == 0;
-}
-
 static bool arm64_stage_registration(Arm64ReferenceCall *ctx, jclass owner,
                                      uint64_t methods, jint count) {
     if (!ctx->initializing || ctx->registration_class || !g_arm64_pin_native ||
@@ -1447,11 +1442,27 @@ static bool arm64_stage_registration(Arm64ReferenceCall *ctx, jclass owner,
         if (!entry.name || !entry.sig || !entry.target) return false;
         const char *name = reinterpret_cast<const char *>(static_cast<uintptr_t>(entry.name));
         const char *sig = reinterpret_cast<const char *>(static_cast<uintptr_t>(entry.sig));
+        Arm64MethodEntry signature{};
         if (!*name || *name == '<' || std::strlen(name) > 255 ||
-            !arm64_registration_signature(sig)) return false;
+            !arm64_method_signature(sig, &signature)) return false;
         for (const auto &old : staged)
             if (old.name == name && old.descriptor == sig) return false;
-        staged.push_back({name, sig, entry.target});
+        JNIEnv *env = ctx->env;
+        jmethodID resolve = env->GetStaticMethodID(ctx->bridge_class, "registeredNativeReturn",
+                "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Class;");
+        if (!resolve || env->ExceptionCheck()) return false;
+        jstring jname = env->NewStringUTF(name);
+        if (!jname || env->ExceptionCheck()) return false;
+        jstring jsig = env->NewStringUTF(sig);
+        if (!jsig || env->ExceptionCheck()) { env->DeleteLocalRef(jname); return false; }
+        jvalue argv[3] = {};
+        argv[0].l = owner; argv[1].l = jname; argv[2].l = jsig;
+        jclass return_type = static_cast<jclass>(
+            env->CallStaticObjectMethodA(ctx->bridge_class, resolve, argv));
+        env->DeleteLocalRef(jname);
+        env->DeleteLocalRef(jsig);
+        if (!return_type || env->ExceptionCheck()) return false;
+        staged.push_back({name, sig, entry.target, signature, return_type});
     }
     jclass saved = static_cast<jclass>(ctx->env->NewLocalRef(owner));
     if (!saved || ctx->env->ExceptionCheck()) return false;
@@ -2110,105 +2121,149 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
  * its thunks permanently: ART may have accepted a prefix of the batch.
  * Keep those libraries pinned and do not recycle potentially visible slots.
  * The immutable owner/bridge references live for the VM lifetime. */
-static constexpr size_t kArm64NativeSlots = 32;
+/* SysV x86-64 scalar JNI ABI. The launcher itself is an Android x86-64
+ * ELF, not a Windows-ABI executable. The fixed, linked RX stubs capture
+ * the two independent argument banks and original stack arguments;
+ * no executable heap or dynamically generated host code is required. */
+static constexpr size_t kArm64NativeSlots = 128;
+static constexpr size_t kArm64NativeStubSize = 16;
 static std::mutex g_arm64_native_lock;
 static struct Arm64NativeBinding {
     bool active;
     uint64_t target;
-    jclass owner, bridge;
+    jclass owner, bridge, return_type;
+    std::string descriptor;
+    Arm64MethodEntry signature;
 } g_arm64_native_bindings[kArm64NativeSlots];
 static size_t g_arm64_native_used;
 
-static bool arm64_invoke_registered(size_t slot, JNIEnv *env, jobject receiver,
-        const char *sig, const uint64_t *values, size_t count,
-        afw_arm64_call_result *out, jobject *reference) {
-    Arm64NativeBinding binding{};
+struct Arm64HostNativeFrame {
+    uint64_t gp[6];
+    uint64_t fp[8];
+    const uint64_t *stack;
+    uint64_t integer_result, floating_result;
+};
+static_assert(offsetof(Arm64HostNativeFrame, fp) == 48 &&
+              offsetof(Arm64HostNativeFrame, stack) == 112 &&
+              offsetof(Arm64HostNativeFrame, integer_result) == 120 &&
+              offsetof(Arm64HostNativeFrame, floating_result) == 128 &&
+              sizeof(Arm64HostNativeFrame) == 136, "host thunk ABI layout");
+static_assert(kArm64NativeSlots == 128 && kArm64NativeStubSize == 16,
+              "host thunk assembly table layout");
+
+extern "C" const unsigned char afw_arm64_native_stubs[];
+extern "C" __attribute__((visibility("hidden"), used))
+void afw_arm64_registered_dispatch(uint32_t slot, Arm64HostNativeFrame *frame) {
+    frame->integer_result = frame->floating_result = 0;
+    JNIEnv *env = reinterpret_cast<JNIEnv *>(frame->gp[0]);
+    jobject receiver = reinterpret_cast<jobject>(frame->gp[1]);
+    if (!env || slot >= kArm64NativeSlots) return;
+    const Arm64NativeBinding *binding;
     {
         std::lock_guard<std::mutex> lock(g_arm64_native_lock);
-        binding = g_arm64_native_bindings[slot];
+        binding = &g_arm64_native_bindings[slot];
+        if (!binding->active) {
+            arm64_throw(env, "java/lang/UnsatisfiedLinkError", "Inactive ARM64 native binding");
+            return;
+        }
     }
-    if (!binding.active || !receiver) {
-        arm64_throw(env, "java/lang/UnsatisfiedLinkError", "Inactive ARM64 native binding");
-        return false;
-    }
-    if (env->EnsureLocalCapacity(1536) < 0) return false;
+    // Published metadata is immutable; slots, pins and global refs are
+    // never reclaimed, including after an unsuccessful ART publication.
+    if (!receiver || env->EnsureLocalCapacity(1536) < 0) return;
     Arm64ReferenceCall ctx{};
     ctx.env = env;
-    ctx.bridge_class = binding.bridge;
-    ctx.declaring_class = binding.owner;
+    ctx.bridge_class = binding->bridge;
+    ctx.declaring_class = binding->owner;
     uint64_t self = reinterpret_cast<uintptr_t>(receiver);
-    if (!arm64_track_ref(&ctx, self)) return false;
-    const char *p = sig + 1;
-    for (size_t i = 0; i < count; ++i) {
-        if (*p == 'L') {
-            if (!arm64_track_ref(&ctx, values[i])) return false;
-            p = std::strchr(p, ';') + 1;
-        } else ++p;
+    if (!arm64_track_ref(&ctx, self)) return;
+    uint64_t values[255] = {}, spill[255] = {};
+    size_t gp = 2, fp = 0, stk = 0;
+    const auto &sig = binding->signature;
+    for (size_t i = 0; i < sig.argument_count; ++i) {
+        char kind = sig.argument_kinds[i];
+        bool floating = kind == 'F' || kind == 'D';
+        if (floating && fp < 8) values[i] = frame->fp[fp++];
+        else if (!floating && gp < 6) values[i] = frame->gp[gp++];
+        else values[i] = frame->stack[stk++];
+        if (kind == 'L' && !arm64_track_ref(&ctx, values[i])) return;
     }
-    uint64_t spill[255] = {};
     afw_arm64_call_args args{};
+    afw_arm64_call_result out{};
     char kind = 0;
-    if (g_arm64_pack_jni_args(sig, self, values, count, spill, 255, &args, &kind) != 0 ||
-        g_arm64_exec_raw(binding.target, &args, arm64_reference_dispatch, &ctx, out) != 0) {
+    if (g_arm64_pack_jni_args(binding->descriptor.c_str(), self, values,
+            sig.argument_count, spill, 255, &args, &kind) != 0 ||
+        g_arm64_exec_raw(binding->target, &args, arm64_reference_dispatch, &ctx, &out) != 0) {
         arm64_throw(env, "java/lang/IllegalStateException", "Registered ARM64 execution failed");
-        return false;
+        return;
     }
-    if (env->ExceptionCheck()) return false;
+    if (env->ExceptionCheck()) return;
     if (kind == 'L') {
-        if (!arm64_known_ref(&ctx, out->x[0]) ||
-            (out->x[0] && !arm64_ref_is(&ctx, out->x[0], "java/lang/String"))) {
+        jobject ref = nullptr;
+        if (!arm64_resolve_ref(&ctx, out.x[0], &ref) ||
+            (ref && !env->IsInstanceOf(ref, binding->return_type))) {
             arm64_throw(env, "java/lang/ClassCastException", "ARM64 native returned invalid reference");
-            return false;
+            return;
         }
-        *reference = arm64_object(&ctx, out->x[0]);
+        frame->integer_result = reinterpret_cast<uintptr_t>(ref);
+    } else if (kind == 'F' || kind == 'D') {
+        frame->floating_result = out.v[0][0];
+    } else if (kind != 'V') {
+        frame->integer_result = out.x[0];
     }
-    return true;
 }
 
-template<size_t I> static jint JNICALL arm64_thunk_int0(JNIEnv *env, jobject self) {
-    afw_arm64_call_result out{};
-    return arm64_invoke_registered(I, env, self, "()I", nullptr, 0, &out, nullptr)
-        ? static_cast<jint>(out.x[0]) : 0;
-}
-template<size_t I> static jint JNICALL arm64_thunk_int1(JNIEnv *env, jobject self, jint arg) {
-    afw_arm64_call_result out{};
-    uint64_t values[] = {static_cast<uint32_t>(arg)};
-    return arm64_invoke_registered(I, env, self, "(I)I", values, 1, &out, nullptr)
-        ? static_cast<jint>(out.x[0]) : 0;
-}
-template<size_t I> static jdouble JNICALL arm64_thunk_double(JNIEnv *env, jobject self, jint arg, jdouble d) {
-    afw_arm64_call_result out{};
-    uint64_t values[] = {static_cast<uint32_t>(arg), 0};
-    std::memcpy(&values[1], &d, sizeof d);
-    if (!arm64_invoke_registered(I, env, self, "(ID)D", values, 2, &out, nullptr)) return 0;
-    std::memcpy(&d, &out.v[0][0], sizeof d);
-    return d;
-}
-template<size_t I> static jstring JNICALL arm64_thunk_string(JNIEnv *env, jobject self, jstring str) {
-    afw_arm64_call_result out{};
-    uint64_t values[] = {reinterpret_cast<uintptr_t>(str)};
-    jobject ref = nullptr;
-    return arm64_invoke_registered(I, env, self, "(Ljava/lang/String;)Ljava/lang/String;",
-                                    values, 1, &out, &ref) ? static_cast<jstring>(ref) : nullptr;
-}
-template<size_t I> static void JNICALL arm64_thunk_void(JNIEnv *env, jobject self) {
-    afw_arm64_call_result out{};
-    (void)arm64_invoke_registered(I, env, self, "()V", nullptr, 0, &out, nullptr);
-}
+asm(
+    ".pushsection .text.afw_arm64_native_stubs,\"ax\",@progbits\n"
+    ".balign 16\n"
+    ".globl afw_arm64_native_stubs\n"
+    ".hidden afw_arm64_native_stubs\n"
+    ".type afw_arm64_native_stubs,@function\n"
+    "afw_arm64_native_stubs:\n"
+    ".set afw_native_slot,0\n"
+    ".rept 128\n"
+    ".byte 0xf3,0x0f,0x1e,0xfa\n" // endbr64
+    ".byte 0x41,0xba\n"           // mov imm32,r10d
+    ".long afw_native_slot\n"
+    ".byte 0xe9\n"                // fixed-width rel32 jmp
+    ".long .Lafw_native_entry - . - 4\n"
+    ".byte 0x90\n"
+    ".set afw_native_slot,afw_native_slot+1\n"
+    ".endr\n"
+    ".size afw_arm64_native_stubs,.-afw_arm64_native_stubs\n"
+    ".Lafw_native_entry:\n"
+    ".cfi_startproc\n"
+    "subq $152,%rsp\n"
+    ".cfi_def_cfa_offset 160\n"
+    "movq %rdi,0(%rsp)\n"
+    "movq %rsi,8(%rsp)\n"
+    "movq %rdx,16(%rsp)\n"
+    "movq %rcx,24(%rsp)\n"
+    "movq %r8,32(%rsp)\n"
+    "movq %r9,40(%rsp)\n"
+    "movq %xmm0,48(%rsp)\n"
+    "movq %xmm1,56(%rsp)\n"
+    "movq %xmm2,64(%rsp)\n"
+    "movq %xmm3,72(%rsp)\n"
+    "movq %xmm4,80(%rsp)\n"
+    "movq %xmm5,88(%rsp)\n"
+    "movq %xmm6,96(%rsp)\n"
+    "movq %xmm7,104(%rsp)\n"
+    "leaq 160(%rsp),%rax\n"
+    "movq %rax,112(%rsp)\n"
+    "movl %r10d,%edi\n"
+    "movq %rsp,%rsi\n"
+    "call afw_arm64_registered_dispatch\n"
+    "movq 120(%rsp),%rax\n"
+    "movq 128(%rsp),%xmm0\n"
+    "addq $152,%rsp\n"
+    ".cfi_def_cfa_offset 8\n"
+    "ret\n"
+    ".cfi_endproc\n"
+    ".popsection\n");
 
-template<size_t... I>
-static void *arm64_native_thunk(size_t slot, const char *sig, std::index_sequence<I...>) {
-    static void *const int0[] = {reinterpret_cast<void *>(&arm64_thunk_int0<I>)...};
-    static void *const int1[] = {reinterpret_cast<void *>(&arm64_thunk_int1<I>)...};
-    static void *const dbl[] = {reinterpret_cast<void *>(&arm64_thunk_double<I>)...};
-    static void *const str[] = {reinterpret_cast<void *>(&arm64_thunk_string<I>)...};
-    static void *const vd[] = {reinterpret_cast<void *>(&arm64_thunk_void<I>)...};
-    if (std::strcmp(sig, "()I") == 0) return int0[slot];
-    if (std::strcmp(sig, "(I)I") == 0) return int1[slot];
-    if (std::strcmp(sig, "(ID)D") == 0) return dbl[slot];
-    if (std::strcmp(sig, "(Ljava/lang/String;)Ljava/lang/String;") == 0) return str[slot];
-    if (std::strcmp(sig, "()V") == 0) return vd[slot];
-    return nullptr;
+static void *arm64_native_thunk(size_t slot) {
+    return reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(afw_arm64_native_stubs) +
+                                     slot * kArm64NativeStubSize);
 }
 
 static bool arm64_publish_registration(Arm64ReferenceCall *ctx, bool success) {
@@ -2230,11 +2285,25 @@ static bool arm64_publish_registration(Arm64ReferenceCall *ctx, bool success) {
         release_pins();
         return false;
     }
+    std::vector<jclass> return_types;
+    for (const auto &entry : ctx->registrations) {
+        jclass type = static_cast<jclass>(env->NewGlobalRef(entry.return_type));
+        if (!type || env->ExceptionCheck()) {
+            if (type) env->DeleteGlobalRef(type);
+            for (jclass old : return_types) env->DeleteGlobalRef(old);
+            env->DeleteGlobalRef(owner);
+            env->DeleteGlobalRef(bridge);
+            release_pins();
+            return false;
+        }
+        return_types.push_back(type);
+    }
     std::vector<JNINativeMethod> methods;
     size_t base;
     {
         std::lock_guard<std::mutex> lock(g_arm64_native_lock);
         if (ctx->registrations.size() > kArm64NativeSlots - g_arm64_native_used) {
+            for (jclass type : return_types) env->DeleteGlobalRef(type);
             env->DeleteGlobalRef(owner);
             env->DeleteGlobalRef(bridge);
             release_pins();
@@ -2244,11 +2313,11 @@ static bool arm64_publish_registration(Arm64ReferenceCall *ctx, bool success) {
         methods.reserve(ctx->registrations.size());
         for (auto &entry : ctx->registrations) {
             size_t slot = g_arm64_native_used++;
-            g_arm64_native_bindings[slot] = {true, entry.target, owner, bridge};
+            g_arm64_native_bindings[slot] = {true, entry.target, owner, bridge,
+                                             return_types[slot - base], entry.descriptor, entry.signature};
             methods.push_back({const_cast<char *>(entry.name.c_str()),
                                const_cast<char *>(entry.descriptor.c_str()),
-                               arm64_native_thunk(slot, entry.descriptor.c_str(),
-                                                 std::make_index_sequence<kArm64NativeSlots>{})});
+                               arm64_native_thunk(slot)});
         }
     }
     if (env->RegisterNatives(ctx->registration_class, methods.data(),
