@@ -1062,6 +1062,11 @@ struct Arm64NativeSpec {
     jclass return_type;
 };
 
+struct Arm64NativeBatch {
+    jclass owner;
+    std::vector<Arm64NativeSpec> methods;
+};
+
 struct Arm64ReferenceCall {
     JNIEnv *env;
     jclass bridge_class;
@@ -1073,8 +1078,8 @@ struct Arm64ReferenceCall {
     size_t global_count;
     bool initializing;
     jint library_handle;
-    jclass registration_class;
-    std::vector<Arm64NativeSpec> registrations;
+    std::vector<Arm64NativeBatch> registration_batches;
+    size_t registration_total;
 };
 
 /* VM-wide strong references use opaque, never-recycled guest tokens.
@@ -1503,8 +1508,15 @@ static bool arm64_variadic_args(const afw_arm64_call_args *frame,
  * OnLoad has returned a supported JNI version. */
 static bool arm64_stage_registration(Arm64ReferenceCall *ctx, jclass owner,
                                      uint64_t methods, jint count) {
-    if (!ctx->initializing || ctx->registration_class || !g_arm64_pin_native ||
-        !g_arm64_unpin_native || !methods || count <= 0 || count > 256)
+    if (!ctx->initializing || !g_arm64_pin_native ||
+        !g_arm64_unpin_native || !methods || count <= 0 || count > 256 ||
+        ctx->registration_total + static_cast<size_t>(count) > 1024)
+        return false;
+    Arm64NativeBatch *existing = nullptr;
+    for (auto &batch : ctx->registration_batches)
+        if (ctx->env->IsSameObject(batch.owner, owner)) { existing = &batch; break; }
+    if ((!existing && ctx->registration_batches.size() >= 64) ||
+        (existing && existing->methods.size() + static_cast<size_t>(count) > 512))
         return false;
     // Guest JNINativeMethod contains three 64-bit pointers, as on host.
     // Raw guest memory is trusted, not a sandbox.
@@ -1523,6 +1535,8 @@ static bool arm64_stage_registration(Arm64ReferenceCall *ctx, jclass owner,
         if (!*name || *name == '<' || std::strlen(name) > 255 ||
             !arm64_method_signature(sig, &signature)) return false;
         for (const auto &old : staged)
+            if (old.name == name && old.descriptor == sig) return false;
+        if (existing) for (const auto &old : existing->methods)
             if (old.name == name && old.descriptor == sig) return false;
         JNIEnv *env = ctx->env;
         jmethodID resolve = env->GetStaticMethodID(ctx->bridge_class, "registeredNativeReturn",
@@ -1552,8 +1566,13 @@ static bool arm64_stage_registration(Arm64ReferenceCall *ctx, jclass owner,
         }
         ++pinned;
     }
-    ctx->registration_class = saved;
-    ctx->registrations.swap(staged);
+    if (existing) {
+        existing->methods.insert(existing->methods.end(), staged.begin(), staged.end());
+        ctx->env->DeleteLocalRef(saved);
+    } else {
+        ctx->registration_batches.push_back({saved, std::move(staged)});
+    }
+    ctx->registration_total += static_cast<size_t>(count);
     return true;
 }
 
@@ -2411,11 +2430,11 @@ static void *arm64_native_thunk(size_t slot) {
                                      slot * kArm64NativeStubSize);
 }
 
-static bool arm64_publish_registration(Arm64ReferenceCall *ctx, bool success) {
-    if (ctx->registrations.empty()) return success;
+static bool arm64_publish_batch(Arm64ReferenceCall *ctx, Arm64NativeBatch &batch, bool success) {
+    if (batch.methods.empty()) return success;
     JNIEnv *env = ctx->env;
     auto release_pins = [&]() {
-        for (const auto &entry : ctx->registrations) {
+        for (const auto &entry : batch.methods) {
             (void)entry;
             g_arm64_unpin_native(ctx->library_handle);
         }
@@ -2427,13 +2446,13 @@ static bool arm64_publish_registration(Arm64ReferenceCall *ctx, bool success) {
         for (size_t i = 0; i < g_arm64_native_used; ++i) {
             const auto &old = g_arm64_native_bindings[i];
             if (old.pinned && !old.retired &&
-                env->IsSameObject(old.owner, ctx->registration_class)) {
+                env->IsSameObject(old.owner, batch.owner)) {
                 release_pins();
                 return false;
             }
         }
     }
-    jclass owner = static_cast<jclass>(env->NewGlobalRef(ctx->registration_class));
+    jclass owner = static_cast<jclass>(env->NewGlobalRef(batch.owner));
     jclass bridge = owner && !env->ExceptionCheck()
         ? static_cast<jclass>(env->NewGlobalRef(ctx->bridge_class)) : nullptr;
     if (!owner || !bridge || env->ExceptionCheck()) {
@@ -2443,7 +2462,7 @@ static bool arm64_publish_registration(Arm64ReferenceCall *ctx, bool success) {
         return false;
     }
     std::vector<jclass> return_types;
-    for (const auto &entry : ctx->registrations) {
+    for (const auto &entry : batch.methods) {
         jclass type = static_cast<jclass>(env->NewGlobalRef(entry.return_type));
         if (!type || env->ExceptionCheck()) {
             if (type) env->DeleteGlobalRef(type);
@@ -2459,7 +2478,7 @@ static bool arm64_publish_registration(Arm64ReferenceCall *ctx, bool success) {
     size_t base;
     {
         std::lock_guard<std::mutex> lock(g_arm64_native_lock);
-        if (ctx->registrations.size() > kArm64NativeSlots - g_arm64_native_used) {
+        if (batch.methods.size() > kArm64NativeSlots - g_arm64_native_used) {
             for (jclass type : return_types) env->DeleteGlobalRef(type);
             env->DeleteGlobalRef(owner);
             env->DeleteGlobalRef(bridge);
@@ -2467,8 +2486,8 @@ static bool arm64_publish_registration(Arm64ReferenceCall *ctx, bool success) {
             return false;
         }
         base = g_arm64_native_used;
-        methods.reserve(ctx->registrations.size());
-        for (auto &entry : ctx->registrations) {
+        methods.reserve(batch.methods.size());
+        for (auto &entry : batch.methods) {
             size_t slot = g_arm64_native_used++;
             g_arm64_native_bindings[slot] = {true, true, false, 0, ctx->library_handle,
                                              entry.target, owner, bridge,
@@ -2478,7 +2497,7 @@ static bool arm64_publish_registration(Arm64ReferenceCall *ctx, bool success) {
                                arm64_native_thunk(slot)});
         }
     }
-    if (env->RegisterNatives(ctx->registration_class, methods.data(),
+    if (env->RegisterNatives(batch.owner, methods.data(),
                              static_cast<jint>(methods.size())) != JNI_OK || env->ExceptionCheck()) {
         std::lock_guard<std::mutex> lock(g_arm64_native_lock);
         for (size_t i = 0; i < methods.size(); ++i)
@@ -2488,6 +2507,30 @@ static bool arm64_publish_registration(Arm64ReferenceCall *ctx, bool success) {
         return false;
     }
     return true;
+}
+
+/* Multiple OnLoad registrations are staged before publication. A failed
+ * later ART batch may have exposed a prefix of thunks; disable every
+ * slot published by this transaction and retain those pins permanently.
+ * Unpublished batches release their pins. No stale thunk is recycled. */
+static bool arm64_publish_registration(Arm64ReferenceCall *ctx, bool success) {
+    // Serialize the complete transaction against other publishers/retirement.
+    // Individual batch helper takes the same lock; no outer lock is held.
+    size_t first;
+    {
+        std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+        first = g_arm64_native_used;
+    }
+    bool ok = success;
+    for (auto &batch : ctx->registration_batches)
+        ok = arm64_publish_batch(ctx, batch, ok) && ok;
+    if (!ok) {
+        std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+        for (size_t n = first; n < g_arm64_native_used; ++n)
+            if (g_arm64_native_bindings[n].library_handle == ctx->library_handle)
+                g_arm64_native_bindings[n].active = false;
+    }
+    return ok;
 }
 
 static jobjectArray JNICALL jni_arm64_exported_symbols(JNIEnv *env, jclass, jint handle) {
@@ -2772,6 +2815,9 @@ static jint JNICALL jni_arm64_load_initialized(JNIEnv *env, jclass bridge_class,
     bool ok = rc == 0 && !env->ExceptionCheck() &&
               (version == JNI_VERSION_1_2 || version == JNI_VERSION_1_4 ||
                version == JNI_VERSION_1_6);
+    if (!ok) std::fprintf(stderr, "[afw] ARM64 JNI_OnLoad: exec=%d version=0x%x batches=%zu methods=%zu pending=%d\n",
+                         rc, version, ctx.registration_batches.size(), ctx.registration_total,
+                         env->ExceptionCheck());
     ok = arm64_publish_registration(&ctx, ok);
     arm64_finish_init_globals(&ctx, ok);
     if (!ok) {
