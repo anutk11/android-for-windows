@@ -2021,6 +2021,17 @@ int main(void) {
         check("AndroidBitmap unpremultiplication clamps invalid components", roundtrip[0]==0x01ffff00u);
         check("AndroidBitmap RGBA size accepts ordinary bitmap",
               afw_bitmap_rgba_size(640,480,&pixels,&bytes)==0 && pixels==307200 && bytes==1228800);
+        const size_t limit = 64u * 1024u * 1024u;
+        check("AndroidBitmap lease counts both buffers at exact limit",
+              afw_bitmap_lease_fits(limit / 2, 0, limit) &&
+              !afw_bitmap_lease_fits(limit / 2 + 1, 0, limit));
+        check("AndroidBitmap lease respects remaining aggregate budget",
+              afw_bitmap_lease_fits(4, limit - 8, limit) &&
+              !afw_bitmap_lease_fits(4, limit - 7, limit));
+        check("AndroidBitmap lease rejects overflow and exhausted budgets",
+              !afw_bitmap_lease_fits(SIZE_MAX, 0, limit) &&
+              !afw_bitmap_lease_fits(1, limit, limit) &&
+              !afw_bitmap_lease_fits(1, limit + 1, limit));
         check("AndroidBitmap RGBA size rejects zero dimensions and overflowing stride",
               afw_bitmap_rgba_size(0,480,&pixels,&bytes)==-1 &&
               afw_bitmap_rgba_size(UINT32_MAX,1,&pixels,&bytes)==-1);

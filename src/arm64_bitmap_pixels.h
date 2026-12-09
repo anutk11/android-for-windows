@@ -20,6 +20,12 @@ static inline int afw_bitmap_rgba_size(uint32_t width, uint32_t height,
     return 0;
 }
 
+/* Each live bitmap lease owns two equally sized buffers (ARGB and RGBA).
+ * Check the remaining total budget before multiplying or allocating. */
+static inline int afw_bitmap_lease_fits(size_t bytes, size_t used, size_t limit) {
+    return used <= limit && bytes <= (limit - used) / 2;
+}
+
 static inline uint8_t afw_bitmap_premul(uint8_t c, uint8_t a) {
     return (uint8_t)(((unsigned)c * a + 127u) / 255u);
 }

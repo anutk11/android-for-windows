@@ -1732,9 +1732,9 @@ static int32_t arm64_bitmap_lock_pixels(Arm64ReferenceCall *ctx, const uint64_t 
     int rc = arm64_bitmap_read_info(ctx, x[1], lease.info);
     if (rc <= 0) return rc;
     size_t n = 0, bytes = 0, used = 0;
-    for (const auto &other : ctx->bitmap_leases) used += other.bytes;
+    for (const auto &other : ctx->bitmap_leases) used += 2 * other.bytes;
     if (afw_bitmap_rgba_size(lease.info[0], lease.info[1], &n, &bytes) ||
-        n > INT32_MAX || bytes > 64u * 1024u * 1024u - used) {
+        n > INT32_MAX || !afw_bitmap_lease_fits(bytes, used, 64u * 1024u * 1024u)) {
         result->x[0] = static_cast<uint32_t>(-3);
         return 0;
     }
