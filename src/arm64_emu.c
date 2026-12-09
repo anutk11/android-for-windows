@@ -2449,6 +2449,17 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
                     r = U ? (a - c) : (a + c);
                     memcpy(out + l * esz, &r, (size_t)esz);
                 }
+            } else if (opc == 18 && size <= 2) { /* Int MLA (U=0) / MLS (U=1) */
+                int esz = 1 << size, lanes = nbytes / esz;
+                handled = 1;
+                for (int l = 0; l < lanes; l++) {
+                    uint64_t a = 0, b = 0, acc = 0, r;
+                    memcpy(&a, cpu.v[rn].b + l * esz, (size_t)esz);
+                    memcpy(&b, cpu.v[rm].b + l * esz, (size_t)esz);
+                    memcpy(&acc, cpu.v[rd].b + l * esz, (size_t)esz);
+                    r = U ? acc - a * b : acc + a * b;
+                    memcpy(out + l * esz, &r, (size_t)esz);
+                }
             } else if (opc == 19 && !U && size <= 2) { /* Int MUL .8B/.16B/.4H/.8H/.2S/.4S */
                 int esz = 1 << size, lanes = nbytes / esz;
                 handled = 1;
