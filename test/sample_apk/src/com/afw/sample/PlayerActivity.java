@@ -95,6 +95,7 @@ public class PlayerActivity extends AppCompatActivity {
         public static native boolean boolBits(boolean value);
         public static native int[] arrayIdentity(int[] value);
         public static native int[] wrongReturn(Object value);
+        public static native int retire();
     }
 
     public static class Arm64Fields {
@@ -750,9 +751,32 @@ public class PlayerActivity extends AppCompatActivity {
                         fieldProbe.vInt != -987654 || fieldProbe.vObject != original)
                     return "RAW_FIELD_ABI_ERR";
                 Log.i(TAG, "ARM64 JNI fields: 18 static/instance types, wrong ABI and reference rejection PASS");
+                Object wrongOwner = AfwArm64.callTyped(h,
+                        "Java_com_afw_sample_PlayerActivity_nativeArm64WrongUnregister",
+                        PlayerActivity.class, int.class, new Class<?>[0], new Object[0]);
+                if (!Integer.valueOf(-1).equals(wrongOwner) || Arm64Registered.zero() != 314)
+                    return "RAW_UNREGISTER_OWNER_ERR";
+                if (Arm64Registered.retire() != 1234) return "RAW_UNREGISTER_ACTIVE_ERR";
+                boolean retiredRejected = false;
+                try {
+                    Arm64Registered.zero();
+                } catch (UnsatisfiedLinkError expected) {
+                    retiredRejected = true;
+                }
+                if (!retiredRejected || AfwArm64.unload(h) != 0)
+                    return "RAW_UNREGISTER_UNLOAD_ERR";
+                h = -1;
+                int again = AfwArm64.loadLibrary("arm64_jni", PlayerActivity.class);
+                if (again <= 0) return "RAW_UNREGISTER_RELOAD_ERR";
+                h = again;
+                if (Arm64Registered.zero() != 314 || Arm64Registered.retire() != 1234 ||
+                        AfwArm64.unload(h) != 0)
+                    return "RAW_UNREGISTER_REBIND_ERR";
+                h = -1;
+                Log.i(TAG, "ARM64 JNI UnregisterNatives: ownership, active retirement, unload and rebind PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
-                AfwArm64.unload(h);
+                if (h > 0) AfwArm64.unload(h);
             }
         } catch (Throwable t) {
             Log.e(TAG, "ARM64 test failed", t);
