@@ -2544,6 +2544,19 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
             }
             memcpy(cpu.v[rd].b, out, 16);
         }
+        /* Scalar SIMD DUP (MOV Bd/Hd/Sd/Dd, Vn.<T>[index]).
+         * Capture the lane before clearing Rd, since Rd may alias Rn. */
+        else if ((insn & 0xFFE0FC00u) == 0x5E000400u) {
+            int imm5 = (int)((insn >> 16) & 31u);
+            int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+            int esz = (imm5 & 1) ? 1 : (imm5 & 2) ? 2 : (imm5 & 4) ? 4 : (imm5 & 8) ? 8 : 0;
+            uint64_t v = 0;
+            if (!esz) goto unsupported_insn;
+            int idx = imm5 / (2 * esz);
+            memcpy(&v, cpu.v[rn].b + idx * esz, (size_t)esz);
+            memset(&cpu.v[rd], 0, 16);
+            memcpy(cpu.v[rd].b, &v, (size_t)esz);
+        }
         /* 24b. NEON Copy: DUP, INS, UMOV, SMOV */
         else if ((insn & 0x9FE08400u) == 0x0E000400u) {
             int Q = (int)((insn >> 30) & 1u), op = (int)((insn >> 29) & 1u);
