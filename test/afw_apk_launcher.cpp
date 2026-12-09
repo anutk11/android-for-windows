@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -1044,18 +1045,108 @@ struct Arm64ReferenceCall {
     size_t used;
     Arm64MethodEntry methods[128];
     size_t method_count;
+    struct { uint64_t token; jobject pin; } globals[512];
+    size_t global_count;
 };
 
-static bool arm64_known_ref(const Arm64ReferenceCall *ctx, uint64_t ref) {
-    if (!ref) return true;
-    for (size_t i = 0; i < ctx->used; ++i)
-        if (ctx->known[i] == ref) return true;
+/* VM-wide strong references use opaque, never-recycled guest tokens.
+ * Pin a local copy under the registry lock before use so a concurrent
+ * DeleteGlobalRef cannot free an ART handle currently in a callback.
+ * Tokens are not pointers and must never be passed directly to ART. */
+static constexpr uint64_t kArm64GlobalTag = UINT64_C(0xaf64000000000000);
+static constexpr uint64_t kArm64GlobalMask = UINT64_C(0xffff000000000000);
+static std::mutex g_arm64_global_lock;
+static struct { uint64_t token; jobject ref; } g_arm64_globals[512];
+static uint64_t g_arm64_global_next = 1;
+
+static bool arm64_global_token(uint64_t bits) {
+    return (bits & kArm64GlobalMask) == kArm64GlobalTag;
+}
+
+static bool arm64_new_global(Arm64ReferenceCall *ctx, jobject obj, uint64_t *out) {
+    *out = 0;
+    if (!obj) return true;
+    std::lock_guard<std::mutex> lock(g_arm64_global_lock);
+    for (auto &entry : g_arm64_globals) {
+        if (entry.token) continue;
+        if (g_arm64_global_next > ~kArm64GlobalMask) return false;
+        jobject ref = ctx->env->NewGlobalRef(obj);
+        if (!ref || ctx->env->ExceptionCheck()) return ctx->env->ExceptionCheck();
+        entry.ref = ref;
+        entry.token = kArm64GlobalTag | g_arm64_global_next++;
+        *out = entry.token;
+        return true;
+    }
     return false;
+}
+
+static bool arm64_delete_global(JNIEnv *env, uint64_t token) {
+    if (!token) return true;
+    std::lock_guard<std::mutex> lock(g_arm64_global_lock);
+    for (auto &entry : g_arm64_globals) {
+        if (entry.token != token) continue;
+        env->DeleteGlobalRef(entry.ref);
+        entry.ref = nullptr;
+        entry.token = 0;
+        return true;
+    }
+    return false;
+}
+
+static bool arm64_resolve_ref(Arm64ReferenceCall *ctx, uint64_t bits, jobject *out) {
+    *out = nullptr;
+    if (!bits) return true;
+    if (arm64_global_token(bits)) {
+        std::lock_guard<std::mutex> lock(g_arm64_global_lock);
+        for (const auto &entry : g_arm64_globals) {
+            if (entry.token != bits) continue;
+            for (size_t i = 0; i < ctx->global_count; ++i) {
+                if (ctx->globals[i].token == bits) {
+                    *out = ctx->globals[i].pin;
+                    return true;
+                }
+            }
+            if (ctx->global_count == sizeof ctx->globals / sizeof ctx->globals[0])
+                return false;
+            jobject pin = ctx->env->NewLocalRef(entry.ref);
+            if (!pin || ctx->env->ExceptionCheck()) return false;
+            ctx->globals[ctx->global_count].token = bits;
+            ctx->globals[ctx->global_count++].pin = pin;
+            *out = pin;
+            return true;
+        }
+        return false;
+    }
+    for (size_t i = 0; i < ctx->used; ++i) {
+        if (ctx->known[i] == bits) {
+            *out = reinterpret_cast<jobject>(static_cast<uintptr_t>(bits));
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool arm64_known_ref(Arm64ReferenceCall *ctx, uint64_t ref) {
+    jobject resolved;
+    return arm64_resolve_ref(ctx, ref, &resolved);
+}
+
+static jobject arm64_object(Arm64ReferenceCall *ctx, uint64_t bits) {
+    // The caller has already validated the token and pinned its referent.
+    if (arm64_global_token(bits)) {
+        for (size_t i = 0; i < ctx->global_count; ++i)
+            if (ctx->globals[i].token == bits) return ctx->globals[i].pin;
+        return nullptr;
+    }
+    return reinterpret_cast<jobject>(static_cast<uintptr_t>(bits));
 }
 
 static bool arm64_track_ref(Arm64ReferenceCall *ctx, uint64_t ref,
                             bool deletable = false) {
-    if (arm64_known_ref(ctx, ref)) return true;
+    if (!ref) return true;
+    if (arm64_global_token(ref)) return false;
+    for (size_t i = 0; i < ctx->used; ++i)
+        if (ctx->known[i] == ref) return true;
     if (ctx->used == sizeof ctx->known / sizeof ctx->known[0]) return false;
     ctx->known[ctx->used] = ref;
     ctx->deletable[ctx->used++] = deletable;
@@ -1135,7 +1226,7 @@ static bool arm64_ref_is(Arm64ReferenceCall *ctx, uint64_t bits, const char *nam
     jclass cls = arm64_bootstrap_class(ctx->env, name, &local);
     if (!cls || ctx->env->ExceptionCheck()) return false;
     bool yes = ctx->env->IsInstanceOf(
-        reinterpret_cast<jobject>(static_cast<uintptr_t>(bits)), cls) == JNI_TRUE;
+        arm64_object(ctx, bits), cls) == JNI_TRUE;
     if (local) ctx->env->DeleteLocalRef(cls);
     return yes && !ctx->env->ExceptionCheck();
 }
@@ -1292,9 +1383,7 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     const uint64_t *x = frame->x;
     using JniTable = std::remove_const_t<std::remove_pointer_t<decltype(env->functions)>>;
 #define AFW_JNI_SLOT(name) static_cast<int32_t>(offsetof(JniTable, name) / sizeof(void *))
-    auto object = [](uint64_t bits) -> jobject {
-        return reinterpret_cast<jobject>(static_cast<uintptr_t>(bits));
-    };
+    auto object = [&](uint64_t bits) -> jobject { return arm64_object(ctx, bits); };
     auto track = [&](jobject ref) -> int32_t {
         result->x[0] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ref));
         if (env->ExceptionCheck()) {
@@ -1320,6 +1409,8 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         return 0;
     case AFW_JNI_SLOT(DeleteLocalRef):
         return arm64_delete_ref(ctx, x[1]) ? 0 : -1;
+    case AFW_JNI_SLOT(DeleteGlobalRef):
+        return arm64_delete_global(env, x[1]) ? 0 : -1;
     default: break;
     }
     if (env->ExceptionCheck()) return -1;
@@ -1544,6 +1635,7 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
             bool compatible = env->IsInstanceOf(object(bits), parameter) == JNI_TRUE;
             env->DeleteLocalRef(parameter);
             if (!compatible || env->ExceptionCheck()) return -1;
+            argv[i].l = object(bits);
         }
         jclass owner = method->owner;
         if (is_constructor) return track(env->NewObjectA(owner, id, argv));
@@ -1589,6 +1681,9 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         env->DeleteLocalRef(text);
         return track(resolved);
     }
+    case AFW_JNI_SLOT(NewGlobalRef):
+        if (!arm64_known_ref(ctx, x[1])) return -1;
+        return arm64_new_global(ctx, object(x[1]), &result->x[0]) ? 0 : -1;
     case AFW_JNI_SLOT(NewLocalRef):
         if (!arm64_known_ref(ctx, x[1])) return -1;
         return track(env->NewLocalRef(object(x[1])));
@@ -1671,7 +1766,11 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     if (!creates && slot != AFW_JNI_SLOT(GetVersion) && !arm64_known_ref(ctx, x[1]))
         return -1;
     bool supported = false;
-    result->x[0] = arm64_jni_dispatch_impl(slot, x, env, &supported);
+    uint64_t host_x[8];
+    std::memcpy(host_x, x, sizeof host_x);
+    if (!creates && slot != AFW_JNI_SLOT(GetVersion))
+        host_x[1] = reinterpret_cast<uintptr_t>(object(x[1]));
+    result->x[0] = arm64_jni_dispatch_impl(slot, host_x, env, &supported);
     if (!supported) return -1;
     if (env->ExceptionCheck()) { result->x[0] = 0; return 0; }
     if (creates && !arm64_track_ref(ctx, result->x[0], true)) return -1;
@@ -1720,7 +1819,7 @@ static jobject JNICALL jni_arm64_call_typed(JNIEnv *env, jclass bridge_class, ji
     /* The enclosing Java native method already owns a local reference
      * frame. Returning a local reference directly is standard JNI.
      * Avoid a second frame/promotion across the translated boundary. */
-    if (env->EnsureLocalCapacity(768) < 0) {
+    if (env->EnsureLocalCapacity(1280) < 0) {
         env->ReleaseStringUTFChars(jdesc, desc);
         return nullptr;
     }
@@ -1764,7 +1863,7 @@ static jobject JNICALL jni_arm64_call_typed(JNIEnv *env, jclass bridge_class, ji
         if (!arm64_known_ref(&ctx, result.x[0])) {
             rc = -1; // never hand an untracked guest value to ART
         } else {
-            ret = reinterpret_cast<jobject>(static_cast<uintptr_t>(result.x[0]));
+            ret = arm64_object(&ctx, result.x[0]);
             if (ret && !env->IsInstanceOf(ret, return_class)) {
                 ret = nullptr;
                 arm64_throw(env, "java/lang/ClassCastException", "ARM64 result has wrong reference type");
