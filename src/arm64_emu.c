@@ -121,6 +121,9 @@ static arm64_lib g_libs[MAX_ARM64_LIBS];
 static char      g_imports[MAX_ARM64_IMPORTS][96];
 static int       g_nimports = 0;
 static int32_t   g_exec_active = 0;
+/* Unload hook admission is VM-wide, intentionally conservative. */
+static int g_unload_hook_active;
+static _Thread_local int g_unload_hook_thread;
 
 /* Track posix_memalign() allocations so free()/realloc() never mismatch Windows UCRT heaps */
 #define MAX_ALIGNED_ALLOCS 1024
@@ -866,17 +869,28 @@ invalid_dynamic:
 /* Remove an entire graph atomically with respect to the library registry.
  * A separately loaded consumer or registered JNI target can keep it live.
  * Caller holds the recursive load/unload serialization lock. */
+static int arm64_can_unload_locked(uint32_t mask) {
+    if (!mask || afw_os_atomic_load_i32(&g_exec_active) > 0) return 0;
+    for (int i = 0; i < MAX_ARM64_LIBS; ++i) {
+        uint32_t bit = UINT32_C(1) << (unsigned)i;
+        if (mask & bit) {
+            if (!g_libs[i].used || g_libs[i].native_pins) return 0;
+        } else if (g_libs[i].used && (g_libs[i].dependencies & mask)) return 0;
+    }
+    return 1;
+}
+
+static uint32_t arm64_root_mask_locked(int32_t handle) {
+    const arm64_lib *lib = &g_libs[handle - 1];
+    return !lib->used ? 0 : lib->graph_member ? lib->graph_members :
+           (UINT32_C(1) << (unsigned)(handle - 1));
+}
+
 static int32_t arm64_unload_mask(uint32_t mask) {
     uint8_t *mem[MAX_ARM64_LIBS] = {0};
     if (!mask) return -1;
     afw_libs_wrlock();
-    if (afw_os_atomic_load_i32(&g_exec_active) > 0) goto busy;
-    for (int i = 0; i < MAX_ARM64_LIBS; ++i) {
-        uint32_t bit = UINT32_C(1) << (unsigned)i;
-        if (mask & bit) {
-            if (!g_libs[i].used || g_libs[i].native_pins) goto busy;
-        } else if (g_libs[i].used && (g_libs[i].dependencies & mask)) goto busy;
-    }
+    if (!arm64_can_unload_locked(mask)) goto busy;
     for (int i = 0; i < MAX_ARM64_LIBS; ++i) {
         if (!(mask & (UINT32_C(1) << (unsigned)i))) continue;
         mem[i] = g_libs[i].mem;
@@ -894,7 +908,7 @@ busy:
 
 SYSV int32_t afw_arm64_load(const char *path) {
     afw_dlopen_lock();
-    int32_t h = arm64_load_impl(path, NULL, 0);
+    int32_t h = g_unload_hook_active ? -2 : arm64_load_impl(path, NULL, 0);
     afw_dlopen_unlock();
     return h;
 }
@@ -905,7 +919,7 @@ SYSV int32_t afw_arm64_load_with_needed(const char *path) {
     if (!graph) return -9;
     afw_dlopen_lock();
     uint32_t closure = 0;
-    int32_t h = arm64_graph_visit(graph, path, &closure);
+    int32_t h = g_unload_hook_active ? -2 : arm64_graph_visit(graph, path, &closure);
     if (h > 0) {
         afw_libs_wrlock();
         g_libs[h - 1].graph_members = graph->loaded;
@@ -922,11 +936,42 @@ SYSV int32_t afw_arm64_unload(int32_t handle) {
     if (handle <= 0 || handle > MAX_ARM64_LIBS) return -1;
     afw_dlopen_lock();
     afw_libs_rdlock();
-    const arm64_lib *lib = &g_libs[handle - 1];
-    uint32_t mask = !lib->used ? 0 : lib->graph_member ? lib->graph_members :
-                    (UINT32_C(1) << (unsigned)(handle - 1));
+    uint32_t mask = arm64_root_mask_locked(handle);
     afw_libs_rdunlock();
-    int32_t rc = mask ? arm64_unload_mask(mask) : -1;
+    int32_t rc = g_unload_hook_active ? -2 : mask ? arm64_unload_mask(mask) : -1;
+    afw_dlopen_unlock();
+    return rc;
+}
+
+/* Preflight and reserve the entire engine before running a host cleanup
+ * callback. No loader lock is held across the callback. Only its thread
+ * may execute guest code, and no new native target may be pinned. The
+ * callback must return synchronously; failed cleanup keeps the graph.
+ * Existing raw address lookup/execute races outside this transaction
+ * are not a safe handle-based invocation API. */
+SYSV int32_t afw_arm64_unload_with_hook(int32_t handle,
+                                       afw_arm64_unload_cb callback, void *ud) {
+    if (handle <= 0 || handle > MAX_ARM64_LIBS || !callback) return -1;
+    afw_dlopen_lock();
+    afw_libs_wrlock();
+    uint32_t mask = arm64_root_mask_locked(handle);
+    if (g_unload_hook_active || !arm64_can_unload_locked(mask)) {
+        afw_libs_wrunlock();
+        afw_dlopen_unlock();
+        return mask ? -2 : -1;
+    }
+    g_unload_hook_active = 1;
+    g_unload_hook_thread = 1;
+    afw_libs_wrunlock();
+    afw_dlopen_unlock();
+
+    int32_t rc = callback(handle, ud);
+    afw_dlopen_lock();
+    if (rc == 0) rc = arm64_unload_mask(mask);
+    afw_libs_wrlock();
+    g_unload_hook_thread = 0;
+    g_unload_hook_active = 0;
+    afw_libs_wrunlock();
     afw_dlopen_unlock();
     return rc;
 }
@@ -939,7 +984,7 @@ SYSV int32_t afw_arm64_pin_native(int32_t handle, uint64_t addr) {
         return -1;
     afw_libs_wrlock();
     arm64_lib *lib = &g_libs[handle - 1];
-    if (lib->used == 1 && lib->native_pins != UINT32_MAX) {
+    if (!g_unload_hook_active && lib->used == 1 && lib->native_pins != UINT32_MAX) {
         uint64_t va = addr - lib->bias;
         for (size_t i = 0; i < lib->exec_count; ++i) {
             if (in_range_u64(lib->exec_ranges[i].va, lib->exec_ranges[i].size, va, 4)) {
@@ -1467,7 +1512,14 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
     stack = (uint8_t *)calloc(1, ARM64_STACK_SIZE);
     if (!stack) return -2;
 
+    afw_libs_rdlock();
+    if (g_unload_hook_active && !g_unload_hook_thread) {
+        afw_libs_rdunlock();
+        free(stack);
+        return -2;
+    }
     afw_os_atomic_add_i32(&g_exec_active, 1);
+    afw_libs_rdunlock();
 
     memset(&cpu, 0, sizeof cpu);
     memset(fake_tls, 0, sizeof fake_tls);
