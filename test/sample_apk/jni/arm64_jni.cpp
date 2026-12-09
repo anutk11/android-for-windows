@@ -504,6 +504,9 @@ static jint JNICALL registered_retire(JNIEnv *env, jclass cls) {
     jclass other = env->FindClass("com/afw/sample/PlayerActivity$Arm64SecondRegistered");
     if (!other || env->UnregisterNatives(other) != JNI_OK) return -2;
     env->DeleteLocalRef(other);
+    jclass large = env->FindClass("com/afw/sample/PlayerActivity$Arm64LargeRegistered");
+    if (!large || env->UnregisterNatives(large) != JNI_OK) return -3;
+    env->DeleteLocalRef(large);
     if (env->UnregisterNatives(cls) != JNI_OK) return -1;
     return 1234;
 }
@@ -563,6 +566,8 @@ Java_com_afw_sample_PlayerActivity_nativeArm64ForgedMember(JNIEnv *env, jclass, 
     return env->GetIntField(fields, reinterpret_cast<jfieldID>(UINT64_C(0xaf6600000000ffff)));
 }
 
+// Match the observed real Conscrypt registration count in one JNI call.
+static jint JNICALL registered_large(JNIEnv *, jclass, jint value) { return value + 288; }
 static jint JNICALL registered_second_a(JNIEnv *, jclass) { return 765; }
 static jint JNICALL registered_second_b(JNIEnv *, jclass, jint n) { return n + 432; }
 
@@ -608,6 +613,16 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     if (env->RegisterNatives(other, first, 1) != JNI_OK ||
         env->RegisterNatives(other, second, 1) != JNI_OK) return JNI_ERR;
     env->DeleteLocalRef(other);
+    jclass large = env->FindClass("com/afw/sample/PlayerActivity$Arm64LargeRegistered");
+    if (!large) return JNI_ERR;
+    char names[288][16];
+    JNINativeMethod many[288];
+    for (int i = 0; i < 288; ++i) {
+        snprintf(names[i], sizeof names[i], "probe%d", i);
+        many[i] = {names[i], "(I)I", reinterpret_cast<void *>(registered_large)};
+    }
+    if (env->RegisterNatives(large, many, 288) != JNI_OK) return JNI_ERR;
+    env->DeleteLocalRef(large);
     arm64_loaded_vm = vm;
     return JNI_VERSION_1_6;
 }
