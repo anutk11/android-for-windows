@@ -1698,6 +1698,48 @@ int main(void) {
         afw_arm64_set_jit(1);
     }
 
+    /* ADDV: exact Bitmap opcode, all five legal shapes, modulo overflow,
+     * destination alias/non-alias and zeroing the upper scalar register bits. */
+    {
+        uint8_t a[16], out[16], expected[16];
+        uint64_t args[8] = {(uint64_t)(uintptr_t)a, (uint64_t)(uintptr_t)out};
+        memset(a, 0xff, sizeof a);
+        for (int q = 0; q <= 1; ++q) for (int size = 0; size <= (q ? 2 : 1); ++size) {
+            int esz = 1 << size, lanes = (q ? 16 : 8) / esz;
+            uint32_t sum = (uint32_t)(-lanes);
+            memset(expected, 0, sizeof expected);
+            memcpy(expected, &sum, (size_t)esz);
+            for (int rd = 0; rd <= 1; ++rd) {
+                uint32_t code[] = {0x3DC00000u, 0x3DC00001u,
+                    0x0E31B800u | ((uint32_t)q << 30) | ((uint32_t)size << 22) | (uint32_t)rd,
+                    0x3D800020u | (uint32_t)rd, 0xD65F03C0u};
+                int ok = 1;
+                for (int jit = 0; jit <= 1; ++jit) {
+                    uint64_t r = 0;
+                    memset(out, 0x55, sizeof out);
+                    afw_arm64_set_jit(jit);
+                    if (afw_arm64_exec((uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL) ||
+                        memcmp(out, expected, sizeof out)) ok = 0;
+                }
+                check("ARM64 ADDV scalar sum, wrap and upper clearing", ok);
+            }
+        }
+        static const uint32_t invalid[][2] = {
+            {0x0EB1B800u, 0xD65F03C0u}, /* reserved .2S */
+            {0x0EF1B800u, 0xD65F03C0u}, /* reserved .1D */
+            {0x4EF1B800u, 0xD65F03C0u}, /* reserved .2D */
+        };
+        for (int jit = 0; jit <= 1; ++jit) {
+            afw_arm64_set_jit(jit);
+            for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
+                uint64_t r = 0;
+                check("ARM64 rejects reserved ADDV encoding",
+                    afw_arm64_exec((uint64_t)(uintptr_t)invalid[i], NULL, NULL, NULL, NULL, &r, NULL) == -10);
+            }
+        }
+        afw_arm64_set_jit(1);
+    }
+
     /* SIMD permutes, including the exact UZP1 opcode from JNI_OnLoad.
      * Distinct source bytes detect ordering errors and destination aliasing. */
     {

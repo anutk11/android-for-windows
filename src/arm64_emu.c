@@ -2507,6 +2507,23 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
                 }
             }
         }
+        /* Advanced SIMD ADDV: sum lanes modulo the scalar element width.
+         * The scalar write clears the rest of Vd; read all lanes first for aliases. */
+        else if ((insn & 0xBF3FFC00u) == 0x0E31B800u) {
+            int Q = (int)((insn >> 30) & 1u);
+            int size = (int)((insn >> 22) & 3u);
+            int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+            if (size == 3 || (size == 2 && !Q)) goto unsupported_insn;
+            int esz = 1 << size, nbytes = Q ? 16 : 8;
+            uint64_t sum = 0;
+            for (int off = 0; off < nbytes; off += esz) {
+                uint64_t lane = 0;
+                memcpy(&lane, cpu.v[rn].b + off, (size_t)esz);
+                sum += lane;
+            }
+            memset(cpu.v[rd].b, 0, 16);
+            memcpy(cpu.v[rd].b, &sum, (size_t)esz);
+        }
         /* 24a. 128-bit NEON SIMD 3-same (Int ADD/SUB/MUL/bitwise + FP FADD/FSUB/FMUL/FDIV/FMLA/FMLS) */
         else if ((insn & 0x9F200400u) == 0x0E200400u) {
             int Q = (int)((insn >> 30) & 1u), U = (int)((insn >> 29) & 1u);
