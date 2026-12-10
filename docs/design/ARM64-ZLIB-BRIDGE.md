@@ -245,3 +245,17 @@ process-shared, recursive, priority inheritance, condition variable or
 rwlock support is claimed. Guest pointers are still trusted in-process.
 Tests cover layout canaries, lifecycle, busy/non-owner errors and concurrent
 critical sections. The new code is not yet verified by CI.
+
+## Mutex CI fixture correction
+
+Run 48583487642 verified pthread_once (739 checks and required APK gate).
+Run 48584180501 failed on both hosts before the mutex body was exercised:
+load_checked_import rejected names longer than 19 bytes, including
+pthread_mutex_trylock and pthread_mutex_destroy. This was a fixture limit,
+not evidence that the mutex implementation itself passed or failed.
+The new fixture uses a 1024-byte image with independent dynamic string
+and SysV hash regions, and exercises two distinct 95-byte imports.
+The existing mutex assertions are unchanged and remain mandatory.
+AntennaPod still stops in RAND_bytes, with syscall, sysconf, rwlock and
+pthread_once failure reported in the real-app diagnostic. Do not mark
+that application or MuPDF functional yet.

@@ -397,27 +397,54 @@ static void test_elf_dependencies(void) {
 /* Obtain a real import sentinel through the normal loader, then invoke it
  * with the public CPU interface. No test-only hook into the import table. */
 static int load_checked_import(const char *name, uint64_t *pc) {
-    uint8_t b[512];
+    uint8_t b[1024] = {0};
     size_t n = strlen(name);
     uint64_t slot;
     int handle;
     *pc = 0;
-    if (n > 19) return -1;
+    /* Match the loader's 96-byte import-name slot. Keep dynstr and
+     * DT_HASH in separate regions, outside the relocation destination. */
+    if (!n || n >= 96) return -1;
     elf_dependency_fixture(b, 0);
-    memset(b + 0x1d0, 0, 48);
-    memcpy(b + 0x1d1, name, n);
-    b[0x1d2 + n] = 'p';
+    elf_put(b + 96, sizeof b, 8);
+    elf_put(b + 104, sizeof b, 8);
+    elf_put(b + 0xc8, 0x200, 8); /* DT_STRTAB */
+    memcpy(b + 0x201, name, n);
+    b[0x202 + n] = 'p';
     elf_put(b + 0x1b0, n + 2, 4);
     elf_put(b + 0xd8, n + 4, 8); /* DT_STRSZ */
-    elf_put(b + 0xf8, 0x1e8, 8); /* DT_HASH */
-    elf_put(b + 0x1e8, 1, 4); elf_put(b + 0x1ec, 3, 4);
-    elf_put(b + 0x1f0, 1, 4); elf_put(b + 0x1f8, 2, 4);
-    handle = load_dependency_fixture(b);
+    elf_put(b + 0xf8, 0x300, 8); /* DT_HASH */
+    elf_put(b + 0x300, 1, 4); elf_put(b + 0x304, 3, 4);
+    elf_put(b + 0x308, 1, 4); elf_put(b + 0x310, 2, 4);
+    const char *path = "afw-arm64-import-fixture-test.tmp";
+    FILE *stream = fopen(path, "wb");
+    if (!stream) return -1;
+    int ok = fwrite(b, 1, sizeof b, stream) == sizeof b;
+    if (fclose(stream) != 0) ok = 0;
+    if (!ok) { remove(path); return -1; }
+    handle = afw_arm64_load(path);
+    remove(path);
     if (handle <= 0) return handle;
     slot = afw_arm64_sym(handle, "p");
     if (!slot) { afw_arm64_unload(handle); return -1; }
     memcpy(pc, (const void *)(uintptr_t)slot, 8);
     return handle;
+}
+
+static void test_import_fixture_name_lengths(void) {
+    char name[97];
+    uint64_t first = 0, second = 0, rejected = 1;
+    memset(name, 'a', 95); name[95] = 0;
+    int a = load_checked_import(name, &first);
+    name[94] = 'b';
+    int b = load_checked_import(name, &second);
+    check("95-byte import names relocate without truncation",
+          a > 0 && b > 0 && first != 0 && second != 0 && first != second);
+    name[95] = 'c'; name[96] = 0;
+    check("96-byte import name rejected by fixture contract",
+          load_checked_import(name, &rejected) < 0 && rejected == 0);
+    if (a > 0) check("first long-name fixture unloads", afw_arm64_unload(a) == 0);
+    if (b > 0) check("second long-name fixture unloads", afw_arm64_unload(b) == 0);
 }
 /* Exercise the real relocated import paths. LeakSanitizer detects a
  * regression to the old no-op sdallocx behavior on the Linux gate. */
@@ -2000,6 +2027,7 @@ int main(void) {
     test_elf_dependencies();
     test_zlib_guest_layout();
     test_checked_imports();
+    test_import_fixture_name_lengths();
     test_guest_mutex();
     test_guest_fd_imports();
     test_guest_entropy();
