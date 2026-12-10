@@ -3121,6 +3121,26 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
                 out[i] = (uint8_t)~cpu.v[rn].b[i];
             memcpy(cpu.v[rd].b, out, sizeof out);
         }
+        /* Advanced SIMD TBL/TBX: one to four consecutive 16-byte
+         * tables (register numbers wrap modulo 32), unsigned byte indices.
+         * Q selects output/index width, not table width. TBL zeroes misses;
+         * TBX preserves the original destination lane. Snapshot by building
+         * the full result before modifying any aliased source. */
+        else if ((insn & 0xBFE08C00u) == 0x0E000000u) {
+            int nbytes = (insn & (1u << 30)) ? 16 : 8;
+            unsigned rm = (insn >> 16) & 31u, rn = (insn >> 5) & 31u;
+            unsigned rd = insn & 31u, count = ((insn >> 13) & 3u) + 1u;
+            int extend = (insn & (1u << 12)) != 0;
+            uint8_t out[16] = {0};
+            for (int i = 0; i < nbytes; ++i) {
+                unsigned index = cpu.v[rm].b[i];
+                if (index < 16u * count)
+                    out[i] = cpu.v[(rn + index / 16u) & 31u].b[index % 16u];
+                else if (extend)
+                    out[i] = cpu.v[rd].b[i];
+            }
+            memcpy(cpu.v[rd].b, out, sizeof out);
+        }
         /* Advanced SIMD UMAXV: unsigned maximum across vector lanes.
          * Only five arrangements are allocated. Read all lanes before
          * writing the scalar destination (which clears the remaining bits). */

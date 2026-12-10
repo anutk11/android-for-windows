@@ -292,3 +292,17 @@ SVC instruction or general syscall emulation is claimed. HWCAP masks are
 conservative compatibility values, not a complete feature inventory.
 Unknown selectors and syscall numbers are logged. Tests cover ABI widths,
 errno, real randomness, nonforwarding of x86-64 syscall 318, both modes.
+
+## Advanced SIMD TBL/TBX (pending CI)
+
+Run 48598535433 passed 869 ARM64 checks and the mandatory NDK APK gate.
+Conscrypt RAND_bytes advanced past its former syscall/once failures to
+0x4e010282 (TBL v2.16b, {v20.16b}, v1.16b; independently decoded with
+clang AArch64 assembler and llvm-objdump). Implement TBL and TBX for
+both widths, all four table lengths, wrapping register lists, unsigned
+indices and alias-safe destination updates. Q=0 clears upper 64 bits.
+The exact opcode and all 96 combinations of width/extension/table length/
+destination are tested in both execution modes (98 checks total).
+No change to HWCAP advertisement or required CI gates. Remaining real
+app blockers include mmap/madvise/munmap and pthread-specific data;
+MuPDF still lacks libstdc++.so. Functional success is not yet established.

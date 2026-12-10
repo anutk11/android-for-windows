@@ -2592,6 +2592,71 @@ int main(void) {
         afw_arm64_set_jit(1);
     }
 
+    /* AntennaPod Conscrypt's exact TBL opcode. */
+    {
+        uint8_t table[16], indices[16], out[16], expected[16];
+        for (unsigned i = 0; i < 16; ++i) {
+            table[i] = (uint8_t)(i + 77);
+            indices[i] = (uint8_t)((i & 1) ? 255 : 15 - i);
+            expected[i] = indices[i] < 16 ? table[indices[i]] : 0;
+        }
+        uint32_t code[] = {0x3DC00014u, 0x3DC00021u, 0x4E010282u,
+                           0x3D800042u, 0xD65F03C0u};
+        uint64_t args[8] = {(uint64_t)(uintptr_t)table, (uint64_t)(uintptr_t)indices,
+                            (uint64_t)(uintptr_t)out};
+        for (int jit = 0; jit <= 1; ++jit) {
+            afw_arm64_set_jit(jit);
+            uint64_t r = 0;
+            memset(out, 0x55, sizeof out);
+            check("Conscrypt exact TBL opcode executes",
+                  afw_arm64_exec((uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL) == 0 &&
+                  !memcmp(out, expected, 16));
+        }
+        afw_arm64_set_jit(1);
+    }
+
+    /* All TBL/TBX forms: wrapping table register list, boundary indices,
+     * out-of-range unsigned indices, destination aliasing every input,
+     * and Q=0 clearing the upper half even for TBX. */
+    {
+        uint8_t table[64], indices[16], prior[16], out[16], expected[16];
+        const unsigned dest[] = {30,31,0,1,2,3};
+        for (unsigned i = 0; i < 64; ++i) table[i] = (uint8_t)(101 + i);
+        for (unsigned i = 0; i < 16; ++i) prior[i] = (uint8_t)(210 + i);
+        uint64_t args[8] = {(uint64_t)(uintptr_t)table, (uint64_t)(uintptr_t)indices,
+                            (uint64_t)(uintptr_t)prior, (uint64_t)(uintptr_t)out};
+        for (unsigned count = 1; count <= 4; ++count) {
+            unsigned lim = count * 16;
+            uint8_t pattern[16] = {0,15,16,31,32,47,48,63,
+                (uint8_t)(lim - 1), (uint8_t)lim, 64,127,128,255,1,7};
+            memcpy(indices, pattern, 16);
+            for (unsigned q = 0; q <= 1; ++q) for (unsigned ext = 0; ext <= 1; ++ext)
+                for (unsigned d = 0; d < sizeof dest / sizeof dest[0]; ++d) {
+                    unsigned rd = dest[d];
+                    const uint8_t *old = d < 4 ? table + 16*d : d == 4 ? indices : prior;
+                    memset(expected, 0, 16);
+                    for (unsigned i = 0; i < (q ? 16u : 8u); ++i)
+                        expected[i] = indices[i] < lim ? table[indices[i]] : ext ? old[i] : 0;
+                    uint32_t code[] = {
+                        0x3DC0001Eu, 0x3DC0041Fu, 0x3DC00800u, 0x3DC00C01u,
+                        0x3DC00022u, 0x3DC00043u,
+                        0x0E000000u | (q << 30) | (2u << 16) | ((count-1) << 13) |
+                        (ext << 12) | (30u << 5) | rd,
+                        0x3D800060u | rd, 0xD65F03C0u};
+                    int ok = 1;
+                    for (int jit = 0; jit <= 1; ++jit) {
+                        uint64_t r = 0;
+                        memset(out, 0x55, 16);
+                        afw_arm64_set_jit(jit);
+                        if (afw_arm64_exec((uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL) ||
+                            memcmp(out, expected, 16)) ok = 0;
+                    }
+                    check("ARM64 TBL/TBX table lengths, aliasing and unsigned misses", ok);
+                }
+        }
+        afw_arm64_set_jit(1);
+    }
+
     /* UMAXV: real NDK zlib opcode, all allocated arrangements, unsigned
      * ordering, source/destination aliasing and scalar zero extension. */
     {
