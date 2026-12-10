@@ -213,7 +213,62 @@ static void arm64_zlib_cleanup(uint32_t mask) {
 /* Returns 1 for handled imports, 0 for unrelated names. Like the existing
  * JNI/libc bridge, this is for trusted in-process guest memory, not a sandbox.
  * Numeric range checks reject null/overflow but do not prove accessibility. */
+static int arm64_zlib_name(const char *name) {
+    return !strncmp(name, "inflate", 7) || !strncmp(name, "deflate", 7) ||
+           !strncmp(name, "crc32", 5) || !strncmp(name, "adler32", 7) ||
+           !strncmp(name, "compress", 8) || !strncmp(name, "uncompress", 10) ||
+           !strncmp(name, "zlib", 4) || !strncmp(name, "gz", 2) ||
+           !strcmp(name, "get_crc_table") || !strcmp(name, "zError");
+}
+
 static int arm64_zlib_import(const char *name, uint64_t x[8], uint32_t image) {
+    if (!strcmp(name, "compressBound")) {
+        /* zlib's bound for the default compression settings. Keep LP64
+         * arithmetic on both hosts, rather than truncating Windows uLong. */
+        uint64_t n = x[0], extra = (n >> 12) + (n >> 14) + (n >> 25) + 13;
+        x[0] = n <= UINT64_MAX - extra ? n + extra : UINT64_MAX;
+        return 1;
+    }
+    if (!strcmp(name, "compress") || !strcmp(name, "compress2") ||
+        !strcmp(name, "uncompress") || !strcmp(name, "uncompress2")) {
+        int rc = Z_STREAM_ERROR;
+        uint64_t out_cap = 0, in_size = x[3];
+        int read_size = !strcmp(name, "uncompress2");
+        if (x[1] >= 4096 && x[1] <= UINT64_MAX - 8 &&
+            (!read_size || (x[3] >= 4096 && x[3] <= UINT64_MAX - 8))) {
+            memcpy(&out_cap, (const void *)(uintptr_t)x[1], 8);
+            if (read_size) memcpy(&in_size, (const void *)(uintptr_t)x[3], 8);
+            /* Single-shot lengths larger than 4 GiB are not supported on
+             * LLP64; use the streaming API instead. No narrowing silently. */
+            if (out_cap <= UINT32_MAX && in_size <= UINT32_MAX &&
+                x[0] >= 4096 && x[0] <= UINT64_MAX - out_cap &&
+                x[2] >= 4096 && x[2] <= UINT64_MAX - in_size) {
+                uLongf out = (uLongf)out_cap;
+                uLong in = (uLong)in_size;
+                Bytef *dst = (Bytef *)(uintptr_t)x[0];
+                const Bytef *src = (const Bytef *)(uintptr_t)x[2];
+                if (!strcmp(name, "compress"))
+                    rc = compress(dst, &out, src, in);
+                else if (!strcmp(name, "compress2"))
+                    rc = compress2(dst, &out, src, in, (int32_t)x[4]);
+                else if (read_size)
+                    rc = uncompress2(dst, &out, src, &in);
+                else rc = uncompress(dst, &out, src, in);
+                out_cap = (uint64_t)out;
+                memcpy((void *)(uintptr_t)x[1], &out_cap, 8);
+                if (read_size) {
+                    in_size = (uint64_t)in;
+                    memcpy((void *)(uintptr_t)x[3], &in_size, 8);
+                }
+            }
+        }
+        x[0] = (uint32_t)rc;
+        return 1;
+    }
+    if (!strcmp(name, "zError")) {
+        x[0] = (uint64_t)(uintptr_t)zError((int32_t)x[0]);
+        return 1;
+    }
     if (!strcmp(name, "zlibVersion")) {
         x[0] = (uint64_t)(uintptr_t)zlibVersion();
         return 1;
@@ -253,6 +308,11 @@ static int arm64_zlib_import(const char *name, uint64_t x[8], uint32_t image) {
         fprintf(stderr, "[arm64] unsupported zlib operation: %s\n", name);
         x[0] = (uint32_t)Z_STREAM_ERROR;
         return 1;
+    } else if (arm64_zlib_name(name)) {
+        /* Not every zlib API has an int error result; do not manufacture
+         * a success, pointer, or checksum for unsupported operations. */
+        fprintf(stderr, "[arm64] unsupported zlib import: %s\n", name);
+        return -1;
     } else return 0;
     int rc = Z_STREAM_ERROR;
     if (x[0] < 4096 || (x[0] & 7) || x[0] > UINT64_MAX - sizeof(afw_arm64_z_stream)) {
@@ -682,7 +742,7 @@ static int arm64_platform_needed(const char *name) {
      * as x86-64 Android ELF files into the ARM64 interpreter. */
     return !strcmp(name, "libc.so") || !strcmp(name, "libm.so") ||
            !strcmp(name, "libdl.so") || !strcmp(name, "liblog.so") ||
-           !strcmp(name, "libjnigraphics.so");
+           !strcmp(name, "libjnigraphics.so") || !strcmp(name, "libz.so");
 }
 
 static int arm64_sibling_path(const char *parent, const char *name,
@@ -1505,11 +1565,11 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx,
     }
     afw_libs_rdunlock();
     if (!nm[0]) return -1;
-    if (!strncmp(nm, "inflate", 7) || !strncmp(nm, "deflate", 7) ||
-        !strcmp(nm, "crc32") || !strcmp(nm, "adler32") || !strcmp(nm, "zlibVersion")) {
+    if (arm64_zlib_name(nm)) {
         uint32_t image = arm64_zlib_image(c->x[30]);
         if (!image) image = arm64_zlib_image(entry_pc);
-        if (arm64_zlib_import(nm, c->x, image)) return 0;
+        int zrc = arm64_zlib_import(nm, c->x, image);
+        if (zrc) return zrc > 0 ? 0 : -1;
     }
     int32_t bitmap_slot = -1;
     if (!strcmp(nm, "AndroidBitmap_getInfo")) bitmap_slot = AFW_ARM64_BITMAP_GET_INFO;

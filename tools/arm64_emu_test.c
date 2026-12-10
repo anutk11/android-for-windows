@@ -1309,6 +1309,57 @@ static void test_zlib_guest_callbacks(void) {
         if (handles[i] > 0) check("callback import fixture unload", afw_arm64_unload(handles[i]) == 0);
 }
 
+static void test_zlib_needed(void) {
+    const char *path = "afw-arm64-zlib-needed.tmp";
+    const char *names[] = {"compress2", "uncompress2", "compressBound", "gzopen"};
+    int handles[4] = {0}, ok = 1;
+    uint64_t pc[4] = {0};
+    for (int i = 0; i < 4; ++i) {
+        uint8_t b[1024];
+        size_t n = strlen(names[i]);
+        graph_fixture(b, 1, "libz.so");
+        elf_put(b + 0x160, 0, 8);
+        memset(b + 0x200, 0, 128);
+        memcpy(b + 0x201, names[i], n);
+        memcpy(b + 0x202 + n, "fake", 5);
+        memcpy(b + 0x207 + n, "libz.so", sizeof "libz.so");
+        elf_put(b + 0x138, n + 7, 8);
+        elf_put(b + 0x1b0, n + 2, 4);
+        handles[i] = write_graph_fixture(path, b) ? afw_arm64_load_with_needed(path) : -1;
+        remove(path);
+        uint64_t sym = handles[i] > 0 ? afw_arm64_sym(handles[i], "fake") : 0;
+        if (sym) memcpy(&pc[i], (const void *)(uintptr_t)sym, 8);
+        if (!pc[i]) ok = 0;
+    }
+    check("libz.so DT_NEEDED resolved through real host bridge", ok);
+    if (ok) {
+        uint8_t plain[] = "libz DT_NEEDED roundtrip", packed[128] = {0}, output[128] = {0};
+        uint64_t n = sizeof packed, out = sizeof output, r = 0;
+        uint64_t x[8] = {(uint64_t)(uintptr_t)packed, (uint64_t)(uintptr_t)&n,
+            (uint64_t)(uintptr_t)plain, sizeof plain, 6};
+        int rc = afw_arm64_exec(pc[0], x, NULL, NULL, NULL, &r, NULL);
+        check("DT_NEEDED compress2", rc == 0 && (int32_t)r == Z_OK && n > 0 && n <= sizeof packed);
+        if (rc == 0 && (int32_t)r == Z_OK) {
+            x[0] = (uint64_t)(uintptr_t)output; x[1] = (uint64_t)(uintptr_t)&out;
+            x[2] = (uint64_t)(uintptr_t)packed; x[3] = (uint64_t)(uintptr_t)&n;
+            check("DT_NEEDED uncompress2 LP64 lengths",
+                afw_arm64_exec(pc[1], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                (int32_t)r == Z_OK && out == sizeof plain && !memcmp(plain, output, sizeof plain));
+            out = UINT64_C(0x100000000);
+            check("single-shot LP64 overflow rejected",
+                afw_arm64_exec(pc[1], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                (int32_t)r == Z_STREAM_ERROR && out == UINT64_C(0x100000000));
+        }
+        x[0] = UINT64_C(0x100000000);
+        check("compressBound preserves LP64 width",
+            afw_arm64_exec(pc[2], x, NULL, NULL, NULL, &r, NULL) == 0 && r > x[0]);
+        check("unsupported gzopen fails execution instead of fabricating result",
+            afw_arm64_exec(pc[3], x, NULL, NULL, NULL, &r, NULL) == -12);
+    }
+    for (int i = 0; i < 4; ++i)
+        if (handles[i] > 0) check("libz dependency fixture unload", afw_arm64_unload(handles[i]) == 0);
+}
+
 static void test_needed_graph(void) {
     const char *root = "afw-arm64-graph-root.tmp";
     const char *dep = "afw-arm64-graph-dep.tmp";
@@ -1523,6 +1574,7 @@ int main(void) {
     test_sized_deallocation();
     test_zlib_import_dispatch();
     test_zlib_guest_callbacks();
+    test_zlib_needed();
     test_fused_rounding();
     test_exclusive_reservations();
     test_jit_source_identity();

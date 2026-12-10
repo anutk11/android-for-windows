@@ -202,6 +202,45 @@ def native_inventory(apk: str) -> dict:
     return {abi: sorted(set(names)) for abi, names in sorted(result.items())}
 
 
+def arm64_dynamic_imports(apk: str) -> dict:
+    """Informational section-based ELF64 audit, never execute the binaries."""
+    result = {}
+    with zipfile.ZipFile(apk) as archive:
+        for info in archive.infolist():
+            if not info.filename.startswith("lib/arm64-v8a/") or not info.filename.endswith(".so"):
+                continue
+            if info.file_size > 128 * 1024 * 1024:
+                continue
+            data = archive.read(info)
+            if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01":
+                continue
+            shoff = struct.unpack_from("<Q", data, 40)[0]
+            entsize, count = struct.unpack_from("<HH", data, 58)
+            if entsize < 64 or not count or shoff + count * entsize > len(data):
+                continue
+            sections = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * entsize)
+                        for i in range(count)]
+            names = set()
+            for sec in sections:
+                if sec[1] != 11 or sec[6] >= count or sec[9] != 24:
+                    continue
+                strings = sections[sec[6]]
+                off, size = sec[4], sec[5]
+                so, ss = strings[4], strings[5]
+                if off + size > len(data) or so + ss > len(data):
+                    continue
+                st = data[so:so + ss]
+                for pos in range(off, off + size - 23, 24):
+                    name, _, _, index, _, _ = struct.unpack_from("<IBBHQQ", data, pos)
+                    if index or not name or name >= len(st):
+                        continue
+                    end = st.find(b"\0", name)
+                    if end >= 0:
+                        names.add(st[name:end].decode("utf-8", "replace"))
+            result[info.filename] = sorted(names)
+    return result
+
+
 def native_evidence(stdout: str, stderr: str) -> dict:
     lines = (stdout + "\n" + stderr).splitlines()
     return {
@@ -360,6 +399,12 @@ def main():
                 with open(apk, "rb") as stream:
                     digest = hashlib.sha256(stream.read()).hexdigest()
                 print(f"[probe] original APK sha256={digest}, native ABI inventory={inventory}", flush=True)
+                if name == "mupdf_viewer":
+                    try:
+                        imports = arm64_dynamic_imports(apk)
+                        print(f"[probe] MuPDF ARM64 dynamic imports: {json.dumps(imports)}", flush=True)
+                    except (OSError, ValueError, struct.error, zipfile.BadZipFile) as exc:
+                        print(f"[probe] MuPDF import audit unavailable: {exc}", flush=True)
             except Exception as e:
                 print(f"[probe] download failed: {e}", flush=True)
                 report_apps.append({"app": name, "launch_ok": False, "functional_ok": False, "reasons": [f"download failed: {e}"]})

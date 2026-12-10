@@ -84,3 +84,15 @@ retry a failed free. The new ELF fixture runs actual ARM64 allocator/free
 instructions via relocated calloc/free targets and tests unload refusal.
 Guest pointer access remains trusted, not isolated. libz.so dependency
 routing is still deferred pending these gates and symbol coverage.
+
+## Platform dependency enabled (pending CI)
+
+Runs 48453909444, 48454253993 and 48454689892 passed both hosts. The
+loader now recognizes libz.so as a host-bridged platform dependency.
+Single-shot compress/uncompress APIs marshal LP64 lengths, reject sizes
+above UINT32_MAX and have relocated DT_NEEDED regression fixtures.
+Unsupported zlib-family operations outside the streaming int-return API
+abort translation rather than fabricating a result. The probe prints
+MuPDF's original ELF dynamic imports when section headers are available.
+Actual MuPDF symbol coverage and document rendering are still unverified;
+this does not represent full zlib or general guest-memory isolation.
