@@ -22,6 +22,7 @@ FILES = (
     "deflate.h", "inffast.c", "inffast.h", "inffixed.h", "inflate.c",
     "inflate.h", "inftrees.c", "inftrees.h", "trees.c", "trees.h",
     "uncompr.c", "zutil.c", "zutil.h", "zlib.h", "zconf.h",
+    "gzguts.h", "gzclose.c", "gzlib.c", "gzread.c", "gzwrite.c", "infback.c",
     "LICENSE",
 )
 MAX_ARCHIVE = 8 * 1024 * 1024

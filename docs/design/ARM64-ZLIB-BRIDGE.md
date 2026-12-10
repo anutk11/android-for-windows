@@ -39,3 +39,11 @@ rejection and 64-bit counters. This is deliberately not routed through
 ARM64 import dispatch yet. The Windows host build and callback lifecycle
 integration remain outstanding. Linux uses the installed zlib development
 package for this isolated gate; the pinned source fetch remains unverified.
+
+## Windows build integration
+
+build.bat now fetches the pinned zlib source, builds a static host library,
+and links the standalone adapter. The Windows LLP64 test is a required CI
+step and checks the same fixtures as Linux. No ARM64 import routing or
+DT_NEEDED allowlist changes yet. Windows source extraction and compilation
+are pending CI verification.
