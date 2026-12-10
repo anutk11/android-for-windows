@@ -1113,6 +1113,8 @@ struct Arm64ReferenceCall {
     ArrayLease array_leases[128] = {};
     struct StringLease { jstring string; void *buffer; size_t bytes; char kind; };
     StringLease string_leases[128] = {};
+    // Retain Java-owned direct storage through the current invocation.
+    jobject direct_buffer_pins[128] = {};
     struct BitmapLease {
         jobject bitmap; // global pin owned by registry until unlock/cleanup
         jintArray array;
@@ -1133,6 +1135,7 @@ struct Arm64ReferenceCall {
             if (lease.string) env->DeleteLocalRef(lease.string);
             std::free(lease.buffer);
         }
+        for (auto pin : direct_buffer_pins) if (pin) env->DeleteLocalRef(pin);
         for (auto &lease : bitmap_leases) {
             if (lease.array) env->DeleteLocalRef(lease.array);
             if (lease.bitmap) arm64_bitmap_unpin(env, lease.bitmap);
@@ -2600,6 +2603,42 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
             env->GetStringUTFRegion(string, start, length, static_cast<char *>(buffer));
         return 0;
     }
+    case AFW_JNI_SLOT(GetDirectBufferCapacity):
+    case AFW_JNI_SLOT(GetDirectBufferAddress): {
+        bool capacity = slot == AFW_JNI_SLOT(GetDirectBufferCapacity);
+        result->x[0] = capacity ? UINT64_MAX : 0;
+        if (!x[1] || !arm64_known_ref(ctx, x[1])) return -1;
+        if (!arm64_ref_is(ctx, x[1], "java/nio/Buffer"))
+            return env->ExceptionCheck() ? -1 : 0;
+        jobject buffer = object(x[1]);
+        jlong n = env->GetDirectBufferCapacity(buffer);
+        if (env->ExceptionCheck()) return -1;
+        if (capacity) {
+            result->x[0] = static_cast<uint64_t>(n);
+            return 0;
+        }
+        if (n < 0) return 0;
+        void *address = env->GetDirectBufferAddress(buffer);
+        if (env->ExceptionCheck()) return -1;
+        if (!address) return 0;
+        jobject *available = nullptr;
+        for (auto &pin : ctx->direct_buffer_pins) {
+            if (pin && env->IsSameObject(pin, buffer)) {
+                result->x[0] = reinterpret_cast<uintptr_t>(address);
+                return 0;
+            }
+            if (!pin && !available) available = &pin;
+        }
+        if (!available) return -1;
+        *available = env->NewLocalRef(buffer);
+        if (!*available || env->ExceptionCheck()) return -1;
+        result->x[0] = reinterpret_cast<uintptr_t>(address);
+        return 0;
+    }
+    // NewDirectByteBuffer is deliberately not implemented here: arbitrary
+    // guest addresses may outlive their backing allocation after return.
+    case AFW_JNI_SLOT(NewDirectByteBuffer):
+        return -1;
     case AFW_JNI_SLOT(GetStringLength):
         if (!arm64_ref_is(ctx, x[1], "java/lang/String")) return -1;
         result->x[0] = static_cast<uint64_t>(env->GetStringLength(static_cast<jstring>(object(x[1]))));

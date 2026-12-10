@@ -485,6 +485,36 @@ Java_com_afw_sample_PlayerActivity_nativeArm64StringBounds(JNIEnv *env, jclass, 
     return 0;
 }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64DirectBuffers(JNIEnv *env, jclass,
+        jobject direct, jobject slice, jobject heap, jobject typed) {
+    if (env->GetDirectBufferCapacity(direct) != 16 ||
+        env->GetDirectBufferCapacity(slice) != 8 ||
+        env->GetDirectBufferCapacity(heap) != -1 ||
+        env->GetDirectBufferAddress(heap) != nullptr ||
+        env->GetDirectBufferCapacity(typed) != 4) return -1;
+    auto *p = static_cast<uint8_t *>(env->GetDirectBufferAddress(direct));
+    auto *s = static_cast<uint8_t *>(env->GetDirectBufferAddress(slice));
+    auto *t = static_cast<jint *>(env->GetDirectBufferAddress(typed));
+    if (!p || !s || !t || s != p + 4 || reinterpret_cast<void *>(t) != p) return -2;
+    if (p[0] != 11 || s[0] != 22) return -3;
+    for (int i = 0; i < 130; ++i)
+        if (env->GetDirectBufferAddress(direct) != p) return -4;
+    jobject local = env->NewLocalRef(slice);
+    if (!local || env->GetDirectBufferAddress(local) != s) return -5;
+    env->DeleteLocalRef(local);
+    s[1] = 77;
+    p[15] = 99;
+    t[2] = 0x12345678;
+    return 42;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64DirectWrongType(JNIEnv *env, jclass, jobject object) {
+    return env->GetDirectBufferAddress(object) == nullptr &&
+           env->GetDirectBufferCapacity(object) == -1 ? 42 : -1;
+}
+
 /* Use the real NDK libjnigraphics ABI and DT_NEEDED, not mock selectors. */
 extern "C" JNIEXPORT jint JNICALL
 Java_com_afw_sample_PlayerActivity_nativeArm64BitmapPixels(JNIEnv *env, jclass,

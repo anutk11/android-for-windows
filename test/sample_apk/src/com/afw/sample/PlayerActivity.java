@@ -917,6 +917,30 @@ public class PlayerActivity extends AppCompatActivity {
                 } catch (StringIndexOutOfBoundsException expected) { stringBounds = true; }
                 if (!stringBounds) return "RAW_STRING_BOUNDS_ERR";
                 Log.i(TAG, "ARM64 JNI string lease lifecycle PASS");
+                java.nio.ByteBuffer direct = java.nio.ByteBuffer.allocateDirect(16)
+                        .order(java.nio.ByteOrder.nativeOrder());
+                direct.put(0, (byte)11);
+                direct.put(4, (byte)22);
+                java.nio.IntBuffer typed = direct.asIntBuffer();
+                direct.position(4);
+                direct.limit(12);
+                java.nio.ByteBuffer slice = direct.slice();
+                java.nio.ByteBuffer heap = java.nio.ByteBuffer.allocate(16);
+                String directSymbol = "Java_com_afw_sample_PlayerActivity_nativeArm64Direct";
+                Object directResult = AfwArm64.callTyped(h, directSymbol + "Buffers",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {java.nio.ByteBuffer.class, java.nio.ByteBuffer.class,
+                                java.nio.ByteBuffer.class, java.nio.IntBuffer.class},
+                        new Object[] {direct, slice, heap, typed});
+                direct.clear();
+                if (!Integer.valueOf(42).equals(directResult) || direct.get(5) != 77 ||
+                        direct.get(15) != 99 || typed.get(2) != 0x12345678)
+                    return "RAW_DIRECT_BUFFER_ERR:" + directResult;
+                Object directWrong = AfwArm64.callTyped(h, directSymbol + "WrongType",
+                        PlayerActivity.class, int.class, new Class<?>[] {Object.class},
+                        new Object[] {"not a buffer"});
+                if (!Integer.valueOf(42).equals(directWrong)) return "RAW_DIRECT_WRONG_TYPE_ERR";
+                Log.i(TAG, "ARM64 JNI direct buffer access PASS");
                 Bitmap nativeBitmap = Bitmap.createBitmap(2, 1, Bitmap.Config.ARGB_8888);
                 nativeBitmap.setPixel(0, 0, 0x80402010);
                 int nativeBitmapGen = nativeBitmap.getGenerationId();
