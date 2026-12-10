@@ -2598,6 +2598,9 @@ int main(void) {
         for (unsigned i = 0; i < 16; ++i) {
             table[i] = (uint8_t)(i + 77);
             indices[i] = (uint8_t)((i & 1) ? 255 : 15 - i);
+        }
+        /* Compute the oracle only after every table byte is initialized. */
+        for (unsigned i = 0; i < 16; ++i) {
             expected[i] = indices[i] < 16 ? table[indices[i]] : 0;
         }
         uint32_t code[] = {0x3DC00014u, 0x3DC00021u, 0x4E010282u,
