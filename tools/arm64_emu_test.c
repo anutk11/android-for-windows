@@ -504,6 +504,64 @@ static void test_zlib_bound_import(void) {
         check("bound import fixture unload", afw_arm64_unload(handles[i]) == 0);
 }
 
+/* Exercise MuPDF's remaining audited libm imports through the ELF
+ * relocation and raw AAPCS64 register interface, not host-only calls. */
+static void test_mupdf_math_imports(void) {
+    static const char *names[] = {"log2", "ldexp", "acosf", "ldexpf",
+                                 "hypotf", "sincos", "sincosf"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i) {
+        uint64_t pc = 0;
+        int h = load_checked_import(names[i], &pc);
+        check("MuPDF libm import relocation", h > 0 && pc != 0);
+        if (h <= 0) continue;
+        for (int jit = 0; jit <= 1 && pc; ++jit) {
+            afw_arm64_set_jit(jit);
+            afw_arm64_call_args a = {0};
+            afw_arm64_call_result r = {0};
+            double d = i == 0 ? 8.0 : i == 1 ? 12.0 : -0.75;
+            float f = i == 2 ? 0.5f : i == 3 ? 12.0f : i == 4 ? 3.0f : -0.75f;
+            float second = 4.0f;
+            double ds = 99.0, dc = 99.0;
+            float fs = 99.0f, fc = 99.0f;
+            a.v[0][1] = UINT64_MAX;
+            a.v[0][0] = UINT64_MAX;
+            if (i == 0 || i == 1 || i == 5) memcpy(a.v[0], &d, sizeof d);
+            else memcpy(a.v[0], &f, sizeof f);
+            memcpy(a.v[1], &second, sizeof second);
+            /* W0 holds the exponent. Deliberately poison the upper half. */
+            a.x[0] = UINT64_C(0x12345678fffffffe);
+            if (i == 5 || i == 6) {
+                a.x[0] = (uint64_t)(uintptr_t)(i == 5 ? (void *)&ds : (void *)&fs);
+                a.x[1] = (uint64_t)(uintptr_t)(i == 5 ? (void *)&dc : (void *)&fc);
+            }
+            int rc = afw_arm64_exec_raw(pc, &a, NULL, NULL, &r);
+            int ok = rc == 0;
+            if (i <= 1) {
+                double actual = 0, expected = i == 0 ? log2(d) : ldexp(d, -2);
+                memcpy(&actual, r.v[0], sizeof actual);
+                ok = ok && fabs(actual - expected) < 1e-12 && r.v[0][1] == 0;
+            } else if (i <= 4) {
+                float actual = 0, expected = i == 2 ? acosf(f) : i == 3 ? ldexpf(f, -2) : hypotf(f, second);
+                memcpy(&actual, r.v[0], sizeof actual);
+                ok = ok && fabsf(actual - expected) < 1e-6f &&
+                     (r.v[0][0] >> 32) == 0 && r.v[0][1] == 0;
+            } else if (i == 5) {
+                ok = ok && fabs(ds - sin(d)) < 1e-12 && fabs(dc - cos(d)) < 1e-12;
+            } else {
+                ok = ok && fabsf(fs - sinf(f)) < 1e-6f && fabsf(fc - cosf(f)) < 1e-6f;
+            }
+            check("MuPDF libm AAPCS64 values and result registers", ok);
+            if (i >= 5) {
+                a.x[1] = 0;
+                check("sincos rejects null output before writes",
+                    afw_arm64_exec_raw(pc, &a, NULL, NULL, &r) == -12);
+            }
+        }
+        check("MuPDF libm fixture unload", afw_arm64_unload(h) == 0);
+    }
+    afw_arm64_set_jit(1);
+}
+
 static void test_sized_deallocation(void) {
     uint64_t alloc_pc = 0, aligned_pc = 0, free_pc[2] = {0};
     int ah = load_checked_import("malloc", &alloc_pc);
@@ -1601,6 +1659,7 @@ int main(void) {
     test_elf_dependencies();
     test_zlib_guest_layout();
     test_checked_imports();
+    test_mupdf_math_imports();
     test_sized_deallocation();
     test_zlib_import_dispatch();
     test_zlib_bound_import();

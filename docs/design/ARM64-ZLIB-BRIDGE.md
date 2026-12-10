@@ -148,3 +148,15 @@ with alias-safe scalar writeback and reserved encodings rejected. Tests
 cover every possible winning lane, unsigned ordering, inactive lanes,
 scalar clearing and both execution modes. The full APK gate and legacy
 libstdc++.so remain unverified.
+
+## MuPDF math import closure (pending CI)
+
+The original MuPDF import inventory in run 48456099423 contains seven
+previously missing libm functions: log2, ldexp, acosf, ldexpf, hypotf,
+sincos and sincosf. Use native host libm and independent AAPCS64 integer
+and SIMD argument registers, with scalar result zeroing. sincos variants
+write the two outputs only after basic pointer checks. These checks do
+not make guest memory isolated, and guest errno/fenv fidelity is not
+claimed. Relocated import tests exercise both execution modes. This
+is independent of the still-unverified UMAXV APK gate; legacy
+libstdc++.so remains blocked rather than treated as a fake success.

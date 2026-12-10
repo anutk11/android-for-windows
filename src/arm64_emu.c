@@ -1775,6 +1775,8 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx,
     else if (strcmp(nm, "pow") == 0)     set_v_d(c, 0, pow(c->v[0].d[0], c->v[1].d[0]));
     else if (strcmp(nm, "exp") == 0)     set_v_d(c, 0, exp(c->v[0].d[0]));
     else if (strcmp(nm, "log") == 0)     set_v_d(c, 0, log(c->v[0].d[0]));
+    else if (strcmp(nm, "log2") == 0)    set_v_d(c, 0, log2(c->v[0].d[0]));
+    else if (strcmp(nm, "ldexp") == 0)   set_v_d(c, 0, ldexp(c->v[0].d[0], (int32_t)c->x[0]));
     else if (strcmp(nm, "log10") == 0)   set_v_d(c, 0, log10(c->v[0].d[0]));
     else if (strcmp(nm, "floor") == 0)   set_v_d(c, 0, floor(c->v[0].d[0]));
     else if (strcmp(nm, "ceil") == 0)    set_v_d(c, 0, ceil(c->v[0].d[0]));
@@ -1785,6 +1787,9 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx,
     else if (strcmp(nm, "sinf") == 0)    set_v_s(c, 0, sinf(c->v[0].s[0]));
     else if (strcmp(nm, "cosf") == 0)    set_v_s(c, 0, cosf(c->v[0].s[0]));
     else if (strcmp(nm, "tanf") == 0)    set_v_s(c, 0, tanf(c->v[0].s[0]));
+    else if (strcmp(nm, "acosf") == 0)   set_v_s(c, 0, acosf(c->v[0].s[0]));
+    else if (strcmp(nm, "ldexpf") == 0)  set_v_s(c, 0, ldexpf(c->v[0].s[0], (int32_t)c->x[0]));
+    else if (strcmp(nm, "hypotf") == 0)  set_v_s(c, 0, hypotf(c->v[0].s[0], c->v[1].s[0]));
     else if (strcmp(nm, "atan2f") == 0)  set_v_s(c, 0, atan2f(c->v[0].s[0], c->v[1].s[0]));
     else if (strcmp(nm, "sqrtf") == 0)   set_v_s(c, 0, sqrtf(c->v[0].s[0]));
     else if (strcmp(nm, "powf") == 0)    set_v_s(c, 0, powf(c->v[0].s[0], c->v[1].s[0]));
@@ -1795,6 +1800,23 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx,
     else if (strcmp(nm, "roundf") == 0)  set_v_s(c, 0, roundf(c->v[0].s[0]));
     else if (strcmp(nm, "fmodf") == 0)   set_v_s(c, 0, fmodf(c->v[0].s[0], c->v[1].s[0]));
     else if (strcmp(nm, "fabsf") == 0)   set_v_s(c, 0, fabsf(c->v[0].s[0]));
+    /* AAPCS64 allocates integer and FP argument registers independently:
+     * angle in V0, output pointers in X0 and X1. Windows has no sincos API. */
+    else if (strcmp(nm, "sincos") == 0 || strcmp(nm, "sincosf") == 0) {
+        size_t width = nm[6] == 'f' ? sizeof(float) : sizeof(double);
+        if (c->x[0] < 4096 || c->x[1] < 4096 ||
+            c->x[0] > UINT64_MAX - width || c->x[1] > UINT64_MAX - width)
+            return -1;
+        if (width == sizeof(float)) {
+            float angle = c->v[0].s[0], sv = sinf(angle), cv = cosf(angle);
+            memcpy((void *)(uintptr_t)c->x[0], &sv, sizeof sv);
+            memcpy((void *)(uintptr_t)c->x[1], &cv, sizeof cv);
+        } else {
+            double angle = c->v[0].d[0], sv = sin(angle), cv = cos(angle);
+            memcpy((void *)(uintptr_t)c->x[0], &sv, sizeof sv);
+            memcpy((void *)(uintptr_t)c->x[1], &cv, sizeof cv);
+        }
+    }
     /* Android logging, C++ runtime & time/mutex shims */
     else if (strcmp(nm, "__android_log_write") == 0 || strcmp(nm, "__android_log_print") == 0) {
         const char *tag = (const char *)(uintptr_t)c->x[1];
