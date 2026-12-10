@@ -606,6 +606,81 @@ static void test_guest_errno(void) {
     check("Bionic errno fixture unload", afw_arm64_unload(h) == 0);
 }
 
+/* Real ELF relocation -> import dispatcher -> host CSPRNG. Check that
+ * output is written only in the requested range and errors are not success. */
+static void test_guest_entropy(void) {
+    static const char *names[] = {"arc4random_buf", "getentropy", "getrandom", "__errno"};
+    uint64_t pc[4] = {0};
+    int h[4], ready = 1;
+    for (int i = 0; i < 4; ++i) {
+        h[i] = load_checked_import(names[i], &pc[i]);
+        if (h[i] <= 0 || !pc[i]) ready = 0;
+    }
+    check("guest entropy imports relocated", ready);
+    if (ready) {
+        uint64_t addr = 0, r = 0;
+        int rc = afw_arm64_exec(pc[3], NULL, NULL, NULL, NULL, &addr, NULL);
+        check("guest entropy errno storage available", rc == 0 && addr >= 4096);
+        if (!rc && addr >= 4096) {
+            int32_t *err = (int32_t *)(uintptr_t)addr;
+            int32_t saved = *err;
+            for (int jit = 0; jit <= 1; ++jit) {
+                afw_arm64_set_jit(jit);
+                for (int i = 0; i < 3; ++i) {
+                    uint8_t a[34], b[34], initial[32];
+                    memset(a, 0xa5, sizeof a); memset(b, 0xa5, sizeof b);
+                    memset(initial, 0xa5, sizeof initial);
+                    uint64_t x[8] = {(uint64_t)(uintptr_t)(a + 1), 32, 0};
+                    int ok = afw_arm64_exec(pc[i], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                             (i == 0 || r == (i == 1 ? 0 : 32));
+                    x[0] = (uint64_t)(uintptr_t)(b + 1);
+                    ok = ok && afw_arm64_exec(pc[i], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                         (i == 0 || r == (i == 1 ? 0 : 32));
+                    check("guest entropy fills requested bytes with fresh OS randomness",
+                          ok && a[0] == 0xa5 && a[33] == 0xa5 &&
+                          b[0] == 0xa5 && b[33] == 0xa5 &&
+                          memcmp(a + 1, initial, 32) != 0 &&
+                          memcmp(b + 1, initial, 32) != 0 &&
+                          memcmp(a + 1, b + 1, 32) != 0);
+                    x[0] = 0; x[1] = 0;
+                    check("guest entropy accepts zero length",
+                          afw_arm64_exec(pc[i], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                          (i == 0 || r == 0));
+                    x[1] = 1;
+                    rc = afw_arm64_exec(pc[i], x, NULL, NULL, NULL, &r, NULL);
+                    check("guest entropy rejects null nonempty buffer",
+                          *err == 14 && (i == 0 ? rc == -12 : rc == 0 && r == UINT64_MAX));
+                    x[0] = UINT64_MAX - 1; x[1] = 4;
+                    rc = afw_arm64_exec(pc[i], x, NULL, NULL, NULL, &r, NULL);
+                    check("guest entropy rejects wrapping pointer",
+                          *err == 14 && (i == 0 ? rc == -12 : rc == 0 && r == UINT64_MAX));
+                }
+                uint8_t guard[257];
+                memset(guard, 0x5a, sizeof guard);
+                uint64_t x[8] = {(uint64_t)(uintptr_t)guard, sizeof guard, 0};
+                check("getentropy rejects oversized request",
+                      afw_arm64_exec(pc[1], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                      r == UINT64_MAX && *err == 5);
+                x[1] = 1; x[2] = 2;
+                check("getrandom rejects unsupported source flag",
+                      afw_arm64_exec(pc[2], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                      r == UINT64_MAX && *err == 22);
+                int unchanged = 1;
+                for (size_t j = 0; j < sizeof guard; ++j)
+                    if (guard[j] != 0x5a) unchanged = 0;
+                check("rejected entropy requests do not write output", unchanged);
+                x[2] = 1;
+                check("getrandom supports nonblocking flag",
+                      afw_arm64_exec(pc[2], x, NULL, NULL, NULL, &r, NULL) == 0 && r == 1);
+            }
+            *err = saved;
+        }
+    }
+    for (int i = 0; i < 4; ++i) if (h[i] > 0)
+        check("guest entropy fixture unload", afw_arm64_unload(h[i]) == 0);
+    afw_arm64_set_jit(1);
+}
+
 static void test_sized_deallocation(void) {
     uint64_t alloc_pc = 0, aligned_pc = 0, free_pc[2] = {0};
     int ah = load_checked_import("malloc", &alloc_pc);
@@ -1703,6 +1778,7 @@ int main(void) {
     test_elf_dependencies();
     test_zlib_guest_layout();
     test_checked_imports();
+    test_guest_entropy();
     test_guest_errno();
     test_mupdf_math_imports();
     test_sized_deallocation();

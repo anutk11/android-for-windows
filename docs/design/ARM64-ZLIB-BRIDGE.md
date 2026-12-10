@@ -178,3 +178,23 @@ check cross-invocation persistence and isolation on a second host thread.
 This is storage only: translation of host errno values for every bridged
 libc operation is not implemented, nor is it a full guest pthread/TLS model.
 Both changes await CI.
+
+## OS entropy imports (pending CI)
+
+Run 48460492698 passed 663 ARM64 checks and the mandatory NDK APK gate.
+AntennaPod's former access violation disappeared after __errno, but its
+RAND_bytes still does not return normally: __read_chk and other imports
+remain missing. MuPDF's version requirements list libc.so and libm.so
+only; the unversioned libstdc++.so dependency is still unresolved.
+
+Implement arc4random_buf (an audited MuPDF import), getentropy and a
+limited getrandom using the existing platform OS CSPRNG. Invalid pointers,
+unsupported flags and oversized getentropy requests are rejected with
+guest errno; failure of the void arc4random_buf aborts translation.
+No weak PRNG or fabricated success. The getrandom adapter supports only
+flags 0/GRND_NONBLOCK; no GRND_RANDOM, kernel short-read or signal semantics
+are claimed. Host RNG failure may leave a partial buffer, which is never
+reported as successful. Guest pointers remain trusted, not isolated.
+Relocated import tests cover buffer boundaries, distinct output, zero
+length and errors in both modes. These tests are not a randomness proof.
+The real AntennaPod and MuPDF diagnoses remain unresolved.

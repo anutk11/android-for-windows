@@ -1639,6 +1639,41 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx,
         return 0;
     }
 
+    /* Cryptographic entropy comes from the host OS, never rand(), a
+     * fabricated success, or an emulated deterministic PRNG. The guest
+     * memory contract is still trusted in-process pointers. */
+    if (!strcmp(nm, "arc4random_buf") || !strcmp(nm, "getentropy") ||
+        !strcmp(nm, "getrandom")) {
+        int arc = !strcmp(nm, "arc4random_buf");
+        int entropy = !strcmp(nm, "getentropy");
+        uint64_t ptr = c->x[0], len = c->x[1];
+        int32_t err = 0;
+        /* getentropy's API limits requests to 256 bytes. getrandom's
+         * supported flags are 0 and GRND_NONBLOCK on an initialized OS
+         * source; do not silently treat GRND_RANDOM as the same source. */
+        if (entropy && len > 256) err = 5; /* EIO */
+        else if (!arc && !entropy &&
+                 (((uint32_t)c->x[2] & ~UINT32_C(1)) || len > INT64_MAX))
+            err = 22; /* EINVAL */
+        else if (len && (ptr < 4096 || ptr > UINT64_MAX - len))
+            err = 14; /* EFAULT */
+        else if (len && afw_random_bytes((void *)(uintptr_t)ptr, (size_t)len))
+            err = 5; /* EIO */
+        if (err) {
+            g_arm64_guest_errno = err;
+            if (arc) {
+                /* void API: a failure cannot be returned to the guest
+                 * as success. Abort this translated invocation. */
+                fprintf(stderr, "[arm64] arc4random_buf failed: %d\n", (int)err);
+                return -1;
+            }
+            c->x[0] = UINT64_MAX;
+        } else if (!arc) {
+            c->x[0] = entropy ? 0 : len;
+        }
+        return 0;
+    }
+
     /* String & memory functions (including Bionic FORTIFY variants, NULL/zero-len safe) */
     if (strcmp(nm, "strlen") == 0 || strcmp(nm, "__strlen_chk") == 0) {
         const char *s = (const char *)(uintptr_t)c->x[0];
