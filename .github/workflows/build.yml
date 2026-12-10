@@ -893,6 +893,7 @@ jobs:
           findstr /c:"ARM64 JNI byte lease lifecycle PASS" out\g4-apk-gate.txt >nul || (echo missing JNI byte lease lifecycle check & exit /b 1)
           findstr /c:"ARM64 JNI all primitive array leases PASS" out\g4-apk-gate.txt >nul || (echo missing primitive array lease checks & exit /b 1)
           findstr /c:"ARM64 JNI primitive critical leases PASS" out\g4-apk-gate.txt >nul || (echo missing primitive critical lease checks & exit /b 1)
+          findstr /c:"ARM64 JNI string lease lifecycle PASS" out\g4-apk-gate.txt >nul || (echo missing JNI string lease checks & exit /b 1)
           findstr /c:"ARM64 JNI bitmap pixel lifecycle PASS" out\g4-apk-gate.txt >nul || (echo missing JNI bitmap pixel lifecycle check & exit /b 1)
           findstr /c:"[afw] clean shutdown" out\g4-apk-gate.txt >nul || (echo missing clean shutdown & exit /b 1)
           python -I tools\build_sample_apk.py verify-bmp out\sample_screen.bmp

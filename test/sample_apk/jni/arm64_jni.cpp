@@ -428,6 +428,63 @@ Java_com_afw_sample_PlayerActivity_nativeArm64CriticalWrongType(JNIEnv *env, jcl
     return env->GetPrimitiveArrayCritical(reinterpret_cast<jarray>(input), nullptr) ? 1 : 0;
 }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64StringLeases(JNIEnv *env, jclass,
+        jstring input, jstring empty, jstring surrogate) {
+    if (env->GetStringLength(input) != 3 || env->GetStringUTFLength(input) != 5) return -1;
+    jboolean copy = JNI_FALSE;
+    const jchar *w = env->GetStringChars(input, &copy);
+    if (!w || copy != JNI_TRUE || w[0] != 65 || w[1] != 0 || w[2] != 0x05d0) return -2;
+    env->ReleaseStringChars(input, w);
+    copy = JNI_FALSE;
+    const char *u = env->GetStringUTFChars(input, &copy);
+    if (!u || copy != JNI_TRUE || u[0] != 65 ||
+        (uint8_t)u[1] != 0xc0 || (uint8_t)u[2] != 0x80 ||
+        (uint8_t)u[3] != 0xd7 || (uint8_t)u[4] != 0x90 || u[5] != 0) return -3;
+    env->ReleaseStringUTFChars(input, u);
+    jchar wide[3] = {0, 0, 0x1234};
+    env->GetStringRegion(input, 1, 2, wide);
+    if (wide[0] != 0 || wide[1] != 0x05d0 || wide[2] != 0x1234) return -4;
+    char utf[8] = {};
+    env->GetStringUTFRegion(input, 1, 2, utf);
+    if ((uint8_t)utf[0] != 0xc0 || (uint8_t)utf[1] != 0x80 ||
+        (uint8_t)utf[2] != 0xd7 || (uint8_t)utf[3] != 0x90) return -5;
+    copy = JNI_FALSE;
+    w = env->GetStringCritical(surrogate, &copy);
+    if (!w || copy != JNI_TRUE || w[0] != 0xd83d || w[1] != 0xde00) return -6;
+    env->ReleaseStringCritical(surrogate, w);
+    u = env->GetStringUTFChars(empty, nullptr);
+    if (!u || u[0] != 0) return -7;
+    env->ReleaseStringUTFChars(empty, u);
+    w = env->GetStringChars(empty, nullptr);
+    if (!w) return -8;
+    env->ReleaseStringChars(empty, w);
+    for (int i = 0; i < 130; ++i) {
+        w = env->GetStringChars(input, nullptr);
+        if (!w) return -9;
+        env->ReleaseStringChars(input, w);
+    }
+    // Abandoned read-only copy is reclaimed at the end of the invocation.
+    return env->GetStringUTFChars(input, nullptr) ? 42 : -10;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64StringWrongRelease(JNIEnv *env, jclass,
+        jstring input, jstring other, jint mode) {
+    const jchar *w = env->GetStringChars(input, nullptr);
+    if (!w) return -1;
+    if (mode == 0) env->ReleaseStringChars(other, w);
+    else env->ReleaseStringCritical(input, w);
+    return 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64StringBounds(JNIEnv *env, jclass, jstring input) {
+    jchar out[2] = {};
+    env->GetStringRegion(input, 2, 2, out);
+    return 0;
+}
+
 /* Use the real NDK libjnigraphics ABI and DT_NEEDED, not mock selectors. */
 extern "C" JNIEXPORT jint JNICALL
 Java_com_afw_sample_PlayerActivity_nativeArm64BitmapPixels(JNIEnv *env, jclass,

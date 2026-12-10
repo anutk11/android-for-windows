@@ -1111,6 +1111,8 @@ struct Arm64ReferenceCall {
     // One shared slot and byte budget across all eight primitive kinds.
     struct ArrayLease { jarray array; void *buffer; jsize length; size_t bytes; char kind; bool critical; };
     ArrayLease array_leases[128] = {};
+    struct StringLease { jstring string; void *buffer; size_t bytes; char kind; };
+    StringLease string_leases[128] = {};
     struct BitmapLease {
         jobject bitmap; // global pin owned by registry until unlock/cleanup
         jintArray array;
@@ -1125,6 +1127,10 @@ struct Arm64ReferenceCall {
     ~Arm64ReferenceCall() {
         for (auto &lease : array_leases) {
             if (lease.array) env->DeleteLocalRef(lease.array);
+            std::free(lease.buffer);
+        }
+        for (auto &lease : string_leases) {
+            if (lease.string) env->DeleteLocalRef(lease.string);
             std::free(lease.buffer);
         }
         for (auto &lease : bitmap_leases) {
@@ -1875,6 +1881,74 @@ static int32_t arm64_primitive_array(Arm64ReferenceCall *ctx, Array array, char 
     return -1;
 }
 
+// Read-only, invocation-scoped copies avoid retaining ART pins and prevent
+// mismatched string/pointer/family releases from reaching host JNI.
+static int32_t arm64_string_lease(Arm64ReferenceCall *ctx, jstring string, char kind,
+                                  bool acquire, const uint64_t *x,
+                                  afw_arm64_call_result *result) {
+    JNIEnv *env = ctx->env;
+    if (!acquire) {
+        if (!x[2]) return -1;
+        for (auto &lease : ctx->string_leases) {
+            if (!lease.string || lease.kind != kind ||
+                reinterpret_cast<uintptr_t>(lease.buffer) != x[2] ||
+                !env->IsSameObject(lease.string, string)) continue;
+            env->DeleteLocalRef(lease.string);
+            std::free(lease.buffer);
+            lease = {};
+            return 0;
+        }
+        return -1;
+    }
+    if (x[2] && x[2] < 4096) return -1;
+    jsize length = env->GetStringLength(string);
+    if (env->ExceptionCheck() || length < 0) return -1;
+    constexpr size_t limit = 64u * 1024u * 1024u;
+    size_t bytes = 0, used = 0;
+    if (kind == '8') {
+        jsize utf = env->GetStringUTFLength(string);
+        if (env->ExceptionCheck() || utf < 0) return -1;
+        bytes = static_cast<size_t>(utf) + 1;
+    } else {
+        if (static_cast<size_t>(length) > limit / sizeof(jchar)) return -1;
+        bytes = (length ? static_cast<size_t>(length) : 1u) * sizeof(jchar);
+    }
+    Arm64ReferenceCall::StringLease *available = nullptr;
+    for (auto &lease : ctx->string_leases) {
+        if (!lease.string && !available) available = &lease;
+        if (lease.string) used += lease.bytes;
+    }
+    if (!available || used > limit || bytes > limit - used) return -1;
+    auto pin = static_cast<jstring>(env->NewLocalRef(string));
+    if (!pin || env->ExceptionCheck()) return -1;
+    void *buffer = std::malloc(bytes);
+    if (!buffer) { env->DeleteLocalRef(pin); return -1; }
+    bool ok = true;
+    if (kind == '8') {
+        const char *utf = env->GetStringUTFChars(pin, nullptr);
+        if (!utf) ok = false;
+        else {
+            size_t actual = std::strlen(utf);
+            if (actual != bytes - 1) ok = false;
+            else std::memcpy(buffer, utf, bytes);
+            env->ReleaseStringUTFChars(pin, utf);
+        }
+    } else if (length) {
+        env->GetStringRegion(pin, 0, length, static_cast<jchar *>(buffer));
+    } else {
+        *static_cast<jchar *>(buffer) = 0;
+    }
+    if (!ok || env->ExceptionCheck()) {
+        std::free(buffer);
+        env->DeleteLocalRef(pin);
+        return env->ExceptionCheck() ? 0 : -1;
+    }
+    *available = {pin, buffer, bytes, kind};
+    if (x[2]) *reinterpret_cast<jboolean *>(static_cast<uintptr_t>(x[2])) = JNI_TRUE;
+    result->x[0] = reinterpret_cast<uintptr_t>(buffer);
+    return 0;
+}
+
 static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args *frame,
                                         afw_arm64_call_result *result, void *ud) {
     auto *ctx = static_cast<Arm64ReferenceCall *>(ud);
@@ -2496,6 +2570,36 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
 #undef AFW_CRITICAL_CASE
         return -1;
     }
+    case AFW_JNI_SLOT(GetStringChars):
+    case AFW_JNI_SLOT(ReleaseStringChars):
+    case AFW_JNI_SLOT(GetStringUTFChars):
+    case AFW_JNI_SLOT(ReleaseStringUTFChars):
+    case AFW_JNI_SLOT(GetStringCritical):
+    case AFW_JNI_SLOT(ReleaseStringCritical): {
+        if (!arm64_ref_is(ctx, x[1], "java/lang/String")) return -1;
+        bool acquire = slot == AFW_JNI_SLOT(GetStringChars) ||
+                       slot == AFW_JNI_SLOT(GetStringUTFChars) ||
+                       slot == AFW_JNI_SLOT(GetStringCritical);
+        char kind = slot == AFW_JNI_SLOT(GetStringUTFChars) ||
+                    slot == AFW_JNI_SLOT(ReleaseStringUTFChars) ? '8' :
+                    slot == AFW_JNI_SLOT(GetStringCritical) ||
+                    slot == AFW_JNI_SLOT(ReleaseStringCritical) ? 'C' : 'W';
+        return arm64_string_lease(ctx, static_cast<jstring>(object(x[1])), kind, acquire, x, result);
+    }
+    case AFW_JNI_SLOT(GetStringRegion):
+    case AFW_JNI_SLOT(GetStringUTFRegion): {
+        if (!arm64_ref_is(ctx, x[1], "java/lang/String")) return -1;
+        jsize start = static_cast<jsize>(x[2]), length = static_cast<jsize>(x[3]);
+        if (x[4] < 4096 && (length != 0 || x[4])) return -1;
+        auto string = static_cast<jstring>(object(x[1]));
+        jchar empty[2] = {};
+        void *buffer = x[4] ? reinterpret_cast<void *>(static_cast<uintptr_t>(x[4])) : empty;
+        if (slot == AFW_JNI_SLOT(GetStringRegion))
+            env->GetStringRegion(string, start, length, static_cast<jchar *>(buffer));
+        else
+            env->GetStringUTFRegion(string, start, length, static_cast<char *>(buffer));
+        return 0;
+    }
     case AFW_JNI_SLOT(GetStringLength):
         if (!arm64_ref_is(ctx, x[1], "java/lang/String")) return -1;
         result->x[0] = static_cast<uint64_t>(env->GetStringLength(static_cast<jstring>(object(x[1]))));
@@ -2511,8 +2615,6 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     bool creates = slot == AFW_JNI_SLOT(NewStringUTF);
     switch (slot) {
     case AFW_JNI_SLOT(GetStringUTFLength):
-    case AFW_JNI_SLOT(GetStringUTFChars):
-    case AFW_JNI_SLOT(ReleaseStringUTFChars):
         if (!arm64_ref_is(ctx, x[1], "java/lang/String")) return -1;
         break;
     case AFW_JNI_SLOT(GetArrayLength):

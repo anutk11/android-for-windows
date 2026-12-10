@@ -892,6 +892,31 @@ public class PlayerActivity extends AppCompatActivity {
                 if (!wrongCriticalFamily || !wrongCriticalType || nestedCritical[0] != 7)
                     return "RAW_CRITICAL_REJECTION_ERR";
                 Log.i(TAG, "ARM64 JNI primitive critical leases PASS");
+                String stringSymbol = "Java_com_afw_sample_PlayerActivity_nativeArm64String";
+                String stringInput = new String(new char[] {'A', 0, 0x05d0});
+                String surrogateInput = new String(new char[] {0xd83d, 0xde00});
+                Object stringResult = AfwArm64.callTyped(h, stringSymbol + "Leases",
+                        PlayerActivity.class, int.class,
+                        new Class<?>[] {String.class, String.class, String.class},
+                        new Object[] {stringInput, "", surrogateInput});
+                if (!Integer.valueOf(42).equals(stringResult))
+                    return "RAW_STRING_LEASE_ERR:" + stringResult;
+                for (int sm = 0; sm < 2; ++sm) {
+                    boolean rejected = false;
+                    try {
+                        AfwArm64.callTyped(h, stringSymbol + "WrongRelease", PlayerActivity.class,
+                                int.class, new Class<?>[] {String.class, String.class, int.class},
+                                new Object[] {stringInput, new String(stringInput), sm});
+                    } catch (IllegalStateException expected) { rejected = true; }
+                    if (!rejected) return "RAW_STRING_RELEASE_ERR:" + sm;
+                }
+                boolean stringBounds = false;
+                try {
+                    AfwArm64.callTyped(h, stringSymbol + "Bounds", PlayerActivity.class,
+                            int.class, new Class<?>[] {String.class}, new Object[] {stringInput});
+                } catch (StringIndexOutOfBoundsException expected) { stringBounds = true; }
+                if (!stringBounds) return "RAW_STRING_BOUNDS_ERR";
+                Log.i(TAG, "ARM64 JNI string lease lifecycle PASS");
                 Bitmap nativeBitmap = Bitmap.createBitmap(2, 1, Bitmap.Config.ARGB_8888);
                 nativeBitmap.setPixel(0, 0, 0x80402010);
                 int nativeBitmapGen = nativeBitmap.getGenerationId();
