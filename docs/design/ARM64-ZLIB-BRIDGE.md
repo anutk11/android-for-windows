@@ -259,3 +259,19 @@ The existing mutex assertions are unchanged and remain mandatory.
 AntennaPod still stops in RAND_bytes, with syscall, sysconf, rwlock and
 pthread_once failure reported in the real-app diagnostic. Do not mark
 that application or MuPDF functional yet.
+
+## Private default ARM64 rwlock (pending CI)
+
+Run 48586582456 passed 777 ARM64 checks, including all mutex assertions,
+and the mandatory Android NDK APK gate. Implement seven imported rwlock
+operations with atomic reader counts, exclusive writers, per-host-thread
+reader ownership, bounded wait-on-address, error handling, and lifecycle.
+Bionic LP64 pthread_rwlock_t reserves 56 bytes aligned to four and its
+attribute type is a 64-bit long (see libc/include/bits/pthread_types.h).
+The state encoding is bridge-private: no mixing with native/inlined
+Bionic, shared processes, nondefault attributes, timed APIs, or fairness
+claim. Reader bookkeeping is limited to 64 distinct held locks per thread;
+contention waits are bounded, and thread exit while holding a lock is not
+recovered. Tests cover parallel readers, writer exclusion, non-owner
+unlock, serialized writers, both execution modes and object boundaries.
+AntennaPod RAND_bytes and MuPDF remain unresolved until real APK evidence.

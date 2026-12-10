@@ -853,6 +853,105 @@ static void test_guest_mutex(void) {
     afw_arm64_set_jit(1);
 }
 
+typedef struct {
+    uint64_t *pc;
+    int32_t *lock;
+    int *counter;
+    int mode, ok;
+} rwlock_test_thread;
+
+static void rwlock_test_worker(void *ud) {
+    rwlock_test_thread *p = (rwlock_test_thread *)ud;
+    uint64_t *pc = p->pc;
+    int32_t *m = p->lock;
+    if (p->mode == 0) {
+        p->ok = mutex_call(pc[5], m, 0) == 1 &&
+                mutex_call(pc[4], m, 0) == 16 &&
+                mutex_call(pc[3], m, 0) == 0 &&
+                mutex_call(pc[5], m, 0) == 0;
+    } else if (p->mode == 1) {
+        p->ok = mutex_call(pc[3], m, 0) == 16 &&
+                mutex_call(pc[4], m, 0) == 16 &&
+                mutex_call(pc[5], m, 0) == 1;
+    } else {
+        for (int i = 0; i < 32; ++i) {
+            if (mutex_call(pc[2], m, 0) != 0) return;
+            ++*p->counter;
+            if (mutex_call(pc[5], m, 0) != 0) return;
+        }
+        p->ok = 1;
+    }
+}
+
+static void test_guest_rwlock(void) {
+    const char *names[] = {"pthread_rwlock_init", "pthread_rwlock_rdlock",
+        "pthread_rwlock_wrlock", "pthread_rwlock_tryrdlock",
+        "pthread_rwlock_trywrlock", "pthread_rwlock_unlock", "pthread_rwlock_destroy"};
+    uint64_t pc[7] = {0};
+    int h[7], ok = 1;
+    for (int i = 0; i < 7; ++i) {
+        h[i] = load_checked_import(names[i], &pc[i]);
+        if (h[i] <= 0 || !pc[i]) ok = 0;
+    }
+    check("guest rwlock imports relocated", ok);
+    if (ok) {
+        for (int jit = 0; jit <= 1; ++jit) {
+            afw_arm64_set_jit(jit);
+            int32_t buf[16] = {0};
+            int32_t *m = buf + 1;
+            uint64_t attr = UINT64_C(0x100000000);
+            buf[0] = buf[15] = 0x12345678;
+            check("rwlock rejects nondefault LP64 attributes",
+                  mutex_call(pc[0], m, (uint64_t)(uintptr_t)&attr) == 95);
+            check("rwlock init preserves object boundaries",
+                  mutex_call(pc[0], m, 0) == 0 && buf[0] == 0x12345678 && buf[15] == 0x12345678);
+            check("rwlock reader acquires", mutex_call(pc[1], m, 0) == 0);
+            check("rwlock recursive reader acquires", mutex_call(pc[3], m, 0) == 0);
+            check("rwlock reader blocks writer", mutex_call(pc[4], m, 0) == 16);
+            check("rwlock reader upgrade fails", mutex_call(pc[2], m, 0) == 35);
+            check("rwlock busy destroy rejected", mutex_call(pc[6], m, 0) == 16);
+            check("rwlock nested reader releases", mutex_call(pc[5], m, 0) == 0);
+            check("rwlock final reader releases", mutex_call(pc[5], m, 0) == 0);
+            check("rwlock extra unlock rejected", mutex_call(pc[5], m, 0) == 1);
+            check("rwlock writer acquires", mutex_call(pc[2], m, 0) == 0);
+            check("rwlock writer blocks reader", mutex_call(pc[3], m, 0) == 16);
+            check("rwlock writer self-lock fails", mutex_call(pc[2], m, 0) == 35);
+            check("rwlock writer releases", mutex_call(pc[5], m, 0) == 0);
+            check("rwlock trywriter acquires free lock", mutex_call(pc[4], m, 0) == 0);
+            check("rwlock trywriter releases", mutex_call(pc[5], m, 0) == 0);
+            check("rwlock destroy succeeds", mutex_call(pc[6], m, 0) == 0);
+            check("rwlock destroyed state rejects read", mutex_call(pc[1], m, 0) == 22);
+        }
+        afw_arm64_set_jit(0);
+        int32_t m[14] = {0};
+        int counter = 0;
+        rwlock_test_thread a = {pc, m, &counter, 0, 0};
+        afw_os_thread t1, t2;
+        int got = mutex_call(pc[1], m, 0) == 0;
+        int s = got && afw_os_thread_start(rwlock_test_worker, &a, &t1) == 0;
+        int j = s && afw_os_thread_join(t1) == 0;
+        check("rwlock permits parallel readers and rejects foreign unlock", j && a.ok);
+        if (got) check("rwlock main reader releases", mutex_call(pc[5], m, 0) == 0);
+        got = mutex_call(pc[2], m, 0) == 0;
+        a.mode = 1; a.ok = 0;
+        s = got && afw_os_thread_start(rwlock_test_worker, &a, &t1) == 0;
+        j = s && afw_os_thread_join(t1) == 0;
+        check("rwlock writer excludes other readers and writers", j && a.ok);
+        if (got) check("rwlock main writer releases", mutex_call(pc[5], m, 0) == 0);
+        a.mode = 2; a.ok = 0;
+        rwlock_test_thread b = a;
+        int s1 = afw_os_thread_start(rwlock_test_worker, &a, &t1) == 0;
+        int s2 = afw_os_thread_start(rwlock_test_worker, &b, &t2) == 0;
+        int j1 = s1 && afw_os_thread_join(t1) == 0;
+        int j2 = s2 && afw_os_thread_join(t2) == 0;
+        check("rwlock concurrent writers serialize", j1 && j2 && a.ok && b.ok && counter == 64);
+        check("rwlock concurrent object destroys", mutex_call(pc[6], m, 0) == 0);
+    }
+    for (int i = 0; i < 7; ++i) if (h[i] > 0)
+        check("guest rwlock import unload", afw_arm64_unload(h[i]) == 0);
+    afw_arm64_set_jit(1);
+}
+
 static void test_sized_deallocation(void) {
     uint64_t alloc_pc = 0, aligned_pc = 0, free_pc[2] = {0};
     int ah = load_checked_import("malloc", &alloc_pc);
@@ -2029,6 +2128,7 @@ int main(void) {
     test_checked_imports();
     test_import_fixture_name_lengths();
     test_guest_mutex();
+    test_guest_rwlock();
     test_guest_fd_imports();
     test_guest_entropy();
     test_guest_errno();

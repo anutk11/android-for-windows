@@ -253,6 +253,80 @@ static int arm64_pthread_mutex(const char *name, uint64_t address, uint64_t attr
     }
 }
 
+/* Default private rwlock, used only through this import bridge.
+ * Guest storage is 56 bytes, four-byte aligned. State: 0 free,
+ * positive reader count, -1 writer, -2 destroyed. Per-thread reader
+ * ownership is bounded; no host pointers are embedded in guest storage. */
+static _Thread_local struct { int32_t *lock; unsigned count; } g_read_locks[64];
+
+static int arm64_pthread_rwlock(const char *name, uint64_t address, uint64_t attr) {
+    if (address < 4096 || (address & 3u) || address > UINT64_MAX - 56) return 22;
+    int32_t *state = (int32_t *)(uintptr_t)address, *owner = state + 1;
+    int32_t tid = (int32_t)afw_os_current_tid();
+    int slot = -1, free_slot = -1;
+    for (int i = 0; i < 64; ++i) {
+        if (g_read_locks[i].lock == state) slot = i;
+        else if (!g_read_locks[i].lock && free_slot < 0) free_slot = i;
+    }
+    if (!strcmp(name, "pthread_rwlock_init")) {
+        uint64_t flags = 0; /* Bionic LP64 long */
+        if (attr) {
+            if (attr < 4096 || (attr & 7u) || attr > UINT64_MAX - 8) return 22;
+            memcpy(&flags, (const void *)(uintptr_t)attr, 8);
+        }
+        if (flags) return 95;
+        memset(state, 0, 56);
+        return 0;
+    }
+    if (!strcmp(name, "pthread_rwlock_destroy")) {
+        int32_t old = afw_os_atomic_cmpxchg_i32(state, 0, -2);
+        return old == 0 ? 0 : old == -2 ? 22 : 16;
+    }
+    if (!strcmp(name, "pthread_rwlock_unlock")) {
+        int32_t old = afw_os_atomic_load_i32(state);
+        if (old == -1 && afw_os_atomic_load_i32(owner) == tid) {
+            afw_os_atomic_store_i32(owner, 0);
+            afw_os_atomic_store_i32(state, 0);
+            afw_os_wake_address_all(state);
+            return 0;
+        }
+        if (old <= 0 || slot < 0 || !g_read_locks[slot].count) return 1;
+        /* Holding a reader reference prevents transition to writer/free
+         * until this decrement. Other readers may update the count. */
+        int32_t remaining = afw_os_atomic_add_i32(state, -1);
+        if (--g_read_locks[slot].count == 0) g_read_locks[slot].lock = NULL;
+        if (remaining == 0) afw_os_wake_address_all(state);
+        return 0;
+    }
+    int write = !strcmp(name, "pthread_rwlock_wrlock") ||
+                !strcmp(name, "pthread_rwlock_trywrlock");
+    int try_only = !strcmp(name, "pthread_rwlock_trywrlock") ||
+                   !strcmp(name, "pthread_rwlock_tryrdlock");
+    if (write && slot >= 0) return try_only ? 16 : 35;
+    if (!write && slot < 0 && free_slot < 0) return 11;
+    for (unsigned waits = 0;;) {
+        int32_t old = afw_os_atomic_load_i32(state);
+        if (old < -1) return 22;
+        if (old == -1 && afw_os_atomic_load_i32(owner) == tid)
+            return try_only ? 16 : 35;
+        if (write ? old == 0 : old >= 0) {
+            if (!write && old == INT32_MAX) return 11;
+            if (afw_os_atomic_cmpxchg_i32(state, old, write ? -1 : old + 1) != old)
+                continue;
+            if (write) afw_os_atomic_store_i32(owner, tid);
+            else {
+                if (slot < 0) slot = free_slot;
+                g_read_locks[slot].lock = state;
+                ++g_read_locks[slot].count;
+            }
+            return 0;
+        }
+        if (try_only) return 16;
+        if (waits++ >= 300) return 110;
+        afw_os_wait_i32_100ms(state, old);
+    }
+}
+
 static _Thread_local unsigned g_zlib_callback_depth;
 static int arm64_zlib_guest_call(void *context, uint64_t target,
                                 const uint64_t args[3], uint64_t *result) {
@@ -1749,6 +1823,14 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx,
         } else if (!arc) {
             c->x[0] = entropy ? 0 : len;
         }
+        return 0;
+    }
+
+    if (!strcmp(nm, "pthread_rwlock_init") || !strcmp(nm, "pthread_rwlock_rdlock") ||
+        !strcmp(nm, "pthread_rwlock_wrlock") || !strcmp(nm, "pthread_rwlock_tryrdlock") ||
+        !strcmp(nm, "pthread_rwlock_trywrlock") || !strcmp(nm, "pthread_rwlock_unlock") ||
+        !strcmp(nm, "pthread_rwlock_destroy")) {
+        c->x[0] = (uint64_t)arm64_pthread_rwlock(nm, c->x[0], c->x[1]);
         return 0;
     }
 
