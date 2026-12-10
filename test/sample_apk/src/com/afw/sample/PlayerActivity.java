@@ -924,14 +924,14 @@ public class PlayerActivity extends AppCompatActivity {
                 java.nio.IntBuffer typed = direct.asIntBuffer();
                 direct.position(4);
                 direct.limit(12);
-                java.nio.ByteBuffer slice = direct.slice();
+                java.nio.ByteBuffer directSlice = direct.slice();
                 java.nio.ByteBuffer heap = java.nio.ByteBuffer.allocate(16);
                 String directSymbol = "Java_com_afw_sample_PlayerActivity_nativeArm64Direct";
                 Object directResult = AfwArm64.callTyped(h, directSymbol + "Buffers",
                         PlayerActivity.class, int.class,
                         new Class<?>[] {java.nio.ByteBuffer.class, java.nio.ByteBuffer.class,
                                 java.nio.ByteBuffer.class, java.nio.IntBuffer.class},
-                        new Object[] {direct, slice, heap, typed});
+                        new Object[] {direct, directSlice, heap, typed});
                 direct.clear();
                 if (!Integer.valueOf(42).equals(directResult) || direct.get(5) != 77 ||
                         direct.get(15) != 99 || typed.get(2) != 0x12345678)
