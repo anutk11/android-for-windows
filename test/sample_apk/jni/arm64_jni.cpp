@@ -533,6 +533,27 @@ Java_com_afw_sample_PlayerActivity_nativeArm64DirectView(JNIEnv *env, jclass, jo
     return view;
 }
 
+/* Named JNI exports: exercise the actual ART-to-guest thunk rather than
+ * explicit AfwArm64.callTyped/Reference invocation. */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64Exports_criticalInt(JNIEnv *env, jclass cls, jintArray input) {
+    return Java_com_afw_sample_PlayerActivity_nativeArm64CriticalInt(env, cls, input);
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64Exports_stringLeases(JNIEnv *env, jclass cls,
+        jstring input, jstring empty, jstring surrogate) {
+    return Java_com_afw_sample_PlayerActivity_nativeArm64StringLeases(env, cls, input, empty, surrogate);
+}
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64Exports_directView(JNIEnv *env, jclass cls, jobject owner) {
+    return Java_com_afw_sample_PlayerActivity_nativeArm64DirectView(env, cls, owner);
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64Exports_wrongStringRelease(JNIEnv *env, jclass cls,
+        jstring input, jstring other) {
+    return Java_com_afw_sample_PlayerActivity_nativeArm64StringWrongRelease(env, cls, input, other, 0);
+}
+
 /* Use the real NDK libjnigraphics ABI and DT_NEEDED, not mock selectors. */
 extern "C" JNIEXPORT jint JNICALL
 Java_com_afw_sample_PlayerActivity_nativeArm64BitmapPixels(JNIEnv *env, jclass,

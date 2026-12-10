@@ -106,6 +106,10 @@ public class PlayerActivity extends AppCompatActivity {
         public static native int overloaded(int n);
         public static native long overloaded(long n);
         public native int arrayLength(int[] array);
+        public static native int criticalInt(int[] input);
+        public static native int stringLeases(String input, String empty, String surrogate);
+        public static native java.nio.ByteBuffer directView(java.nio.ByteBuffer owner);
+        public static native int wrongStringRelease(String input, String other);
     }
 
     // Real-world-sized registration fixture: one 288-entry JNI batch.
@@ -1380,6 +1384,31 @@ public class PlayerActivity extends AppCompatActivity {
                         Arm64ManyExports.probe19() != 1019)
                     return "RAW_AUTOMATIC_MANY_EXPORTS_ERR";
                 Log.i(TAG, "ARM64 named JNI exports: 20-method class PASS");
+                // Also exercise absolute System.load and idempotence of the
+                // same library already loaded via System.loadLibrary.
+                String automaticPath = com.afw.AfwLauncher.getArm64LibPath("arm64_jni");
+                if (automaticPath == null) return "RAW_AUTO_ABSOLUTE_PATH_ERR";
+                System.load(automaticPath);
+                if (Arm64Registered.flag != 99 || Arm64Registered.unloadCount != 2 ||
+                        Arm64Registered.zero() != 314)
+                    return "RAW_AUTO_ABSOLUTE_DUPLICATE_ERR";
+                int[] autoArray = {1234567};
+                if (Arm64Exports.criticalInt(autoArray) != 42 || autoArray[0] != 1234567 ||
+                        Arm64Exports.stringLeases(stringInput, "", surrogateInput) != 42)
+                    return "RAW_AUTO_JNI_LEASE_ERR";
+                java.nio.ByteBuffer autoOwner = java.nio.ByteBuffer.allocateDirect(16);
+                java.nio.ByteBuffer autoView = Arm64Exports.directView(autoOwner);
+                if (autoView == null || autoView.capacity() != 5 || autoView.get(0) != 81)
+                    return "RAW_AUTO_DIRECT_VIEW_ERR";
+                autoView.put(1, (byte)54);
+                if (autoOwner.get(4) != 54) return "RAW_AUTO_DIRECT_ALIAS_ERR";
+                boolean autoBadLease = false;
+                try {
+                    Arm64Exports.wrongStringRelease(stringInput, new String(stringInput));
+                } catch (IllegalStateException expected) { autoBadLease = true; }
+                if (!autoBadLease || Arm64Registered.zero() != 314)
+                    return "RAW_AUTO_JNI_RECOVERY_ERR";
+                Log.i(TAG, "ARM64 automatic JNI leases and absolute load PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 if (h > 0) AfwArm64.unload(h);
