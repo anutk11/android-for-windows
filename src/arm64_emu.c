@@ -127,14 +127,15 @@ static int32_t   g_exec_active = 0;
 static int g_unload_hook_active;
 static _Thread_local int g_unload_hook_thread;
 
-/* Stable host stream slots. The FD lock serializes these operations; the
- * default zlib allocator never calls translated guest code under that lock.
- * The owning image is identified at init, and graph teardown reclaims
- * abandoned streams without dereferencing their possibly expired owners. */
+/* Stable host stream slots. Reserve each slot under the registry lock,
+ * then run zlib without the lock: guest allocators can reenter libc.
+ * Active custom streams keep callback images mapped until explicit End. */
 #define AFW_ZLIB_STREAMS 128
 static struct {
     afw_zlib_bridge bridge;
-    uint32_t image;
+    uint32_t image, callbacks;
+    afw_arm64_z_stream *owner;
+    int busy;
 } g_zlib[AFW_ZLIB_STREAMS];
 static uint64_t g_zlib_serial;
 
@@ -152,12 +153,58 @@ static uint32_t arm64_zlib_image(uint64_t pc) {
     return image;
 }
 
+/* Callback targets must be aligned and within mapped, file-backed PF_X
+ * ranges. The enclosing execution prevents unload while the target runs. */
+static uint32_t arm64_zlib_callback_image(uint64_t pc) {
+    uint32_t mask = 0;
+    if (!pc || (pc & 3u)) return 0;
+    afw_libs_rdlock();
+    for (int i = 0; i < MAX_ARM64_LIBS; ++i) {
+        arm64_lib *lib = &g_libs[i];
+        if (!lib->used || pc < lib->bias) continue;
+        uint64_t va = pc - lib->bias;
+        for (size_t j = 0; j < lib->exec_count; ++j) {
+            uint64_t start = lib->exec_ranges[j].va, n = lib->exec_ranges[j].size;
+            if (va >= start && n >= 4 && va - start <= n - 4)
+                mask |= UINT32_C(1) << (unsigned)i;
+        }
+    }
+    afw_libs_rdunlock();
+    return mask;
+}
+static _Thread_local unsigned g_zlib_callback_depth;
+static int arm64_zlib_guest_call(void *context, uint64_t target,
+                                const uint64_t args[3], uint64_t *result) {
+    (void)context;
+    if (g_zlib_callback_depth >= 8 || !arm64_zlib_callback_image(target)) return -1;
+    uint64_t x[8] = {args[0], args[1], args[2]};
+    ++g_zlib_callback_depth;
+    int rc = afw_arm64_exec(target, x, NULL, NULL, NULL, result, NULL);
+    --g_zlib_callback_depth;
+    return rc;
+}
+
+/* Called with the library write lock and no active guest executions.
+ * Registry operations never acquire the library lock while holding FD. */
+static int arm64_zlib_blocks_unload(uint32_t mask) {
+    int blocked = 0;
+    afw_fd_lock();
+    for (int i = 0; i < AFW_ZLIB_STREAMS; ++i) {
+        if (g_zlib[i].owner && g_zlib[i].callbacks &&
+                ((g_zlib[i].image | g_zlib[i].callbacks) & mask)) {
+            blocked = 1; break;
+        }
+    }
+    afw_fd_unlock();
+    return blocked;
+}
+
 static void arm64_zlib_cleanup(uint32_t mask) {
     afw_fd_lock();
     for (int i = 0; i < AFW_ZLIB_STREAMS; ++i) {
-        if (g_zlib[i].image & mask) {
+        if ((g_zlib[i].image & mask) && !g_zlib[i].callbacks && !g_zlib[i].busy) {
             afw_zlib_dispose(&g_zlib[i].bridge);
-            g_zlib[i].image = 0;
+            memset(&g_zlib[i], 0, sizeof g_zlib[i]);
         }
     }
     afw_fd_unlock();
@@ -213,35 +260,53 @@ static int arm64_zlib_import(const char *name, uint64_t x[8], uint32_t image) {
         return 1;
     }
     afw_arm64_z_stream *g = (afw_arm64_z_stream *)(uintptr_t)x[0];
+    uint32_t callback_mask = 0;
+    if (op == 1 && (g->zalloc || g->zfree)) {
+        uint32_t a = arm64_zlib_callback_image(g->zalloc);
+        uint32_t f = arm64_zlib_callback_image(g->zfree);
+        if (!a || !f) { x[0] = (uint32_t)rc; return 1; }
+        callback_mask = a | f;
+    }
     afw_fd_lock();
-    int found = -1, vacant = -1;
+    int found = -1, vacant = -1, selected = -1;
+    uint64_t token = 0;
     for (int i = 0; i < AFW_ZLIB_STREAMS; ++i) {
-        if (g_zlib[i].bridge.mode && g_zlib[i].bridge.owner == g) { found = i; break; }
-        if (!g_zlib[i].bridge.mode && vacant < 0) vacant = i;
+        if (g_zlib[i].owner == g) { found = i; break; }
+        if (!g_zlib[i].owner && vacant < 0) vacant = i;
     }
     if (op == 1) {
         if (found < 0 && vacant >= 0 && g_zlib_serial < UINT64_C(0x0000ffffffffffff)) {
-            uint64_t token = UINT64_C(0xaf65000000000000) | ++g_zlib_serial;
-            rc = afw_zlib_init(&g_zlib[vacant].bridge, g, token, mode,
-                level, window, mem, strategy,
-                version >= 4096 ? (const char *)(uintptr_t)version : NULL, (uint32_t)size);
-            if (rc == Z_OK) g_zlib[vacant].image = image;
+            selected = vacant;
+            token = UINT64_C(0xaf65000000000000) | ++g_zlib_serial;
+            g_zlib[selected].owner = g;
+            g_zlib[selected].image = image;
+            g_zlib[selected].callbacks = callback_mask;
         } else if (found < 0) rc = Z_MEM_ERROR;
-    } else if (found >= 0 && g_zlib[found].bridge.mode == mode) {
-        afw_zlib_bridge *b = &g_zlib[found].bridge;
-        if (op == 2) {
+    } else if (found >= 0 && !g_zlib[found].busy && g_zlib[found].bridge.mode == mode) {
+        selected = found;
+    }
+    if (selected >= 0) g_zlib[selected].busy = 1;
+    afw_fd_unlock();
+    if (selected >= 0) {
+        afw_zlib_bridge *b = &g_zlib[selected].bridge;
+        if (op == 1) {
+            rc = afw_zlib_init_callbacks(b, g, token, mode, level, window, mem, strategy,
+                version >= 4096 ? (const char *)(uintptr_t)version : NULL, (uint32_t)size,
+                callback_mask ? arm64_zlib_guest_call : NULL, NULL);
+        } else if (op == 2) {
             if ((!g->avail_in || (g->next_in >= 4096 && g->next_in <= UINT64_MAX - g->avail_in)) &&
                 g->next_out >= 4096 && g->next_out <= UINT64_MAX - g->avail_out)
                 rc = afw_zlib_step(b, g, (int32_t)x[1]);
         } else if (op == 3) rc = afw_zlib_reset(b, g);
-        else if (op == 4) {
-            rc = afw_zlib_end(b, g);
-            if (!b->mode) g_zlib[found].image = 0;
-        } else if (op == 5 && (!((uint32_t)x[2]) ||
+        else if (op == 4) rc = afw_zlib_end(b, g);
+        else if (op == 5 && (!((uint32_t)x[2]) ||
                    (x[1] >= 4096 && x[1] <= UINT64_MAX - (uint32_t)x[2])))
             rc = afw_zlib_dictionary(b, g, (const uint8_t *)(uintptr_t)x[1], (uint32_t)x[2]);
+        afw_fd_lock();
+        if (!b->mode) memset(&g_zlib[selected], 0, sizeof g_zlib[selected]);
+        else g_zlib[selected].busy = 0;
+        afw_fd_unlock();
     }
-    afw_fd_unlock();
     x[0] = (uint32_t)rc;
     return 1;
 }
@@ -1050,7 +1115,8 @@ invalid_dynamic:
  * A separately loaded consumer or registered JNI target can keep it live.
  * Caller holds the recursive load/unload serialization lock. */
 static int arm64_can_unload_locked(uint32_t mask) {
-    if (!mask || afw_os_atomic_load_i32(&g_exec_active) > 0) return 0;
+    if (!mask || afw_os_atomic_load_i32(&g_exec_active) > 0 ||
+        arm64_zlib_blocks_unload(mask)) return 0;
     for (int i = 0; i < MAX_ARM64_LIBS; ++i) {
         uint32_t bit = UINT32_C(1) << (unsigned)i;
         if (mask & bit) {

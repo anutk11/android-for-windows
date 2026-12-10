@@ -1253,6 +1253,62 @@ static void test_zlib_guest_layout(void) {
           memcmp(&stream, expected, sizeof expected) == 0);
 }
 
+/* Real AArch64 callback code in a file-backed executable ELF segment.
+ * Opaque points to relocated calloc/free import targets. The allocator
+ * tail-calls the import with (items, size); free passes the address. */
+static void test_zlib_guest_callbacks(void) {
+    uint8_t b[1024];
+    graph_fixture(b, 0, NULL);
+    elf_put(b + 68, 5, 4); /* PF_R | PF_X */
+    elf_put(b + 0x1a0, 0x280, 8);
+    elf_put(b + 0x1b8, 0x290, 8);
+    elf_put(b + 0x1e4, 3, 4);
+    elf_put(b + 0x1f0, 0, 4);
+    elf_put(b + 0x280, 0xf9400010, 4); /* ldr x16, [x0] */
+    elf_put(b + 0x284, 0xaa0103e0, 4); /* mov x0, x1 */
+    elf_put(b + 0x288, 0xaa0203e1, 4); /* mov x1, x2 */
+    elf_put(b + 0x28c, 0xd61f0200, 4); /* br x16 */
+    elf_put(b + 0x290, 0xf9400410, 4); /* ldr x16, [x0,#8] */
+    elf_put(b + 0x294, 0xaa0103e0, 4); /* mov x0, x1 */
+    elf_put(b + 0x298, 0xd61f0200, 4); /* br x16 */
+    const char *path = "afw-arm64-zlib-callback.tmp";
+    int h = write_graph_fixture(path, b) ? afw_arm64_load(path) : -1;
+    remove(path);
+    uint64_t imports[4] = {0};
+    int handles[4], ok = h > 0;
+    const char *names[4] = {"calloc", "free", "deflateInit_", "deflateEnd"};
+    for (int i = 0; i < 4; ++i) {
+        handles[i] = load_checked_import(names[i], &imports[i]);
+        if (handles[i] <= 0 || !imports[i]) ok = 0;
+    }
+    uint64_t alloc = h > 0 ? afw_arm64_sym(h, "real") : 0;
+    uint64_t release = h > 0 ? afw_arm64_sym(h, "fake") : 0;
+    check("mapped executable zlib callbacks and relocated imports", ok && alloc && release);
+    if (ok && alloc && release) {
+        afw_arm64_z_stream g = {0};
+        g.zalloc = alloc; g.zfree = release; g.opaque = (uint64_t)(uintptr_t)imports;
+        uint64_t x[8] = {(uint64_t)(uintptr_t)&g, 6, (uint64_t)(uintptr_t)"1.2", 112}, r = 0;
+        g.zalloc = alloc + 1;
+        check("misaligned callback rejected",
+            afw_arm64_exec(imports[2], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+            (int32_t)r == Z_STREAM_ERROR && !g.state);
+        g.zalloc = alloc;
+        int rc = afw_arm64_exec(imports[2], x, NULL, NULL, NULL, &r, NULL);
+        check("actual guest callbacks initialize zlib", rc == 0 && (int32_t)r == Z_OK && g.state);
+        if (rc == 0 && (int32_t)r == Z_OK) {
+            int unload_rc = afw_arm64_unload(h);
+            check("live callback stream prevents image unload", unload_rc == -2);
+            if (unload_rc == 0) h = -1;
+            else check("actual guest free callbacks end zlib",
+                afw_arm64_exec(imports[3], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                (int32_t)r == Z_OK && !g.state);
+        }
+    }
+    if (h > 0) check("callback image unloads after end", afw_arm64_unload(h) == 0);
+    for (int i = 0; i < 4; ++i)
+        if (handles[i] > 0) check("callback import fixture unload", afw_arm64_unload(handles[i]) == 0);
+}
+
 static void test_needed_graph(void) {
     const char *root = "afw-arm64-graph-root.tmp";
     const char *dep = "afw-arm64-graph-dep.tmp";
@@ -1466,6 +1522,7 @@ int main(void) {
     test_checked_imports();
     test_sized_deallocation();
     test_zlib_import_dispatch();
+    test_zlib_guest_callbacks();
     test_fused_rounding();
     test_exclusive_reservations();
     test_jit_source_identity();

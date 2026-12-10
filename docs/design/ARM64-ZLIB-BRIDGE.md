@@ -70,3 +70,17 @@ opaque context, partial initialization failure and paired cleanup.
 The emulator does not inject this adapter yet: its stream registry lock
 must be released during guest execution and image lifetime must be checked.
 No dependency allowlist change has been made.
+
+## Actual guest allocator execution (pending CI)
+
+Callback targets are checked against mapped file-backed executable ranges.
+The registry reserves busy slots before releasing its lock around host zlib
+calls; nested ARM64 callbacks can invoke libc without that lock. Recursion
+is limited to eight levels. Custom streams block unload of their owner and
+callback images until explicit End; this also means a library with an
+abandoned custom stream cannot currently be unloaded, including via an
+unload hook. No attempt is made to execute callbacks after unmapping or to
+retry a failed free. The new ELF fixture runs actual ARM64 allocator/free
+instructions via relocated calloc/free targets and tests unload refusal.
+Guest pointer access remains trusted, not isolated. libz.so dependency
+routing is still deferred pending these gates and symbol coverage.
