@@ -1,0 +1,32 @@
+# ARM64 libz bridge: MuPDF blocker
+
+Observed in Windows run 48448865298: the independent MuPDF document
+diagnostic reaches automatic ARM64 loading of libmupdf_java.so, but its
+DT_NEEDED libz.so cannot be resolved. The APK has no bundled libz.so.
+
+Do not mark libz.so as a platform dependency yet. The permissive fallback
+for unimplemented host imports can return zero (which zlib interprets as
+Z_OK); this would misreport initialization success.
+
+## Implementation contract
+
+- Build verified upstream zlib as host code on both Windows and Linux.
+  tools/fetch_zlib.py pins the official 1.4 tarball hash. Its integration
+  and archive layout are not yet validated in CI.
+- Marshal the 112-byte Android LP64 z_stream explicitly. Host unsigned long
+  is 32 bits on Windows; never cast the guest stream to host z_stream.
+- Keep a stable host stream for each active guest stream; use checked
+  ownership and lifecycle, preserve input/output cursors and 64-bit totals.
+- Guest allocator callbacks are AArch64 addresses, not host function
+  pointers. Support them through a bounded callback bridge or reject
+  explicitly until implemented. MuPDF may use custom allocators.
+- Route inflate/deflate init, step, reset, end and dictionary operations
+  and required checksum/version functions. Audit actual imported symbols.
+- Add round-trip, fragmented streaming, invalid state, truncation and
+  cleanup tests under Linux sanitizers and Windows. Only after the real
+  bridge is tested, allow libz.so in DT_NEEDED resolution.
+- Re-run the unmodified MuPDF document-opening diagnostic; successful
+  loading is not enough without confirmed rendering/native returns.
+
+This is preparation, not working libz compatibility. Existing gates remain
+unchanged and the missing dependency continues to fail closed.

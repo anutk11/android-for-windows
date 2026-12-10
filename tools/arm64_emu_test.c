@@ -14,6 +14,7 @@
 
 #include "../src/arm64_emu.h"
 #include "../src/arm64_bitmap_pixels.h"
+#include "../src/arm64_zlib_abi.h"
 
 static int g_pass = 0, g_fail = 0;
 static void check(const char *what, int ok) {
@@ -1180,6 +1181,23 @@ static void test_bitmap_import_routes(void) {
         check("bitmap import fixture unload", afw_arm64_unload(h) == 0);
     }
 }
+static void test_zlib_guest_layout(void) {
+    afw_arm64_z_stream stream = {0};
+    stream.total_in = UINT64_C(0x100000001);
+    stream.total_out = UINT64_C(0x200000002);
+    stream.avail_in = 19;
+    stream.avail_out = 23;
+    stream.opaque = UINT64_C(0x123456789abcdef0);
+    uint8_t expected[112] = {0};
+    elf_put(expected + 8, 19, 4);
+    elf_put(expected + 16, UINT64_C(0x100000001), 8);
+    elf_put(expected + 32, 23, 4);
+    elf_put(expected + 40, UINT64_C(0x200000002), 8);
+    elf_put(expected + 80, UINT64_C(0x123456789abcdef0), 8);
+    check("Android LP64 z_stream wire layout and 64-bit totals",
+          memcmp(&stream, expected, sizeof expected) == 0);
+}
+
 static void test_needed_graph(void) {
     const char *root = "afw-arm64-graph-root.tmp";
     const char *dep = "afw-arm64-graph-dep.tmp";
@@ -1389,6 +1407,7 @@ int main(void) {
     test_elf_symbols();
     test_elf_aps2();
     test_elf_dependencies();
+    test_zlib_guest_layout();
     test_checked_imports();
     test_sized_deallocation();
     test_fused_rounding();

@@ -471,7 +471,10 @@ static int32_t arm64_graph_visit(arm64_load_graph *graph, const char *path,
                                   uint32_t *closure) {
     for (size_t i = 0; i < graph->count; ++i) {
         if (strcmp(graph->nodes[i].path, path) != 0) continue;
-        if (graph->nodes[i].handle <= 0) return -13; /* cycle */
+        if (graph->nodes[i].handle <= 0) {
+            fprintf(stderr, "[arm64] DT_NEEDED cycle: %s\n", path);
+            return -13;
+        }
         *closure = graph->nodes[i].closure;
         return graph->nodes[i].handle;
     }
@@ -557,8 +560,10 @@ static int arm64_load_needed(arm64_lib *lib, const uint8_t *filebuf,
         uint32_t closure = 0;
         if (arm64_sibling_path(path, name, sibling, sizeof sibling)) return -1;
         if (arm64_platform_needed(name)) continue;
-        if (arm64_graph_visit(graph, sibling, &closure) <= 0) {
-            fprintf(stderr, "[arm64] unresolved/cyclic DT_NEEDED: %s\n", name);
+        int32_t dependency = arm64_graph_visit(graph, sibling, &closure);
+        if (dependency <= 0) {
+            fprintf(stderr, "[arm64] unresolved/cyclic DT_NEEDED: %s (parent=%s, rc=%d)\n",
+                    name, path, (int)dependency);
             return -1;
         }
         lib->dependencies |= closure;
@@ -593,7 +598,10 @@ static int32_t arm64_load_impl(const char *path, arm64_load_graph *graph, size_t
         }
         f = (FILE *)afw_os_fopen_utf8(open_path, "rb");
     }
-    if (!f) return -3;
+    if (!f) {
+        fprintf(stderr, "[arm64] cannot open ELF: %s\n", path);
+        return -3;
+    }
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return -4; }
     fsz = ftell(f);
     if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return -4; }
