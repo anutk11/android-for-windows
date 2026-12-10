@@ -59,3 +59,14 @@ not a guest memory sandbox. Unsupported inflate/deflate operations return
 Z_STREAM_ERROR. libz.so is deliberately still absent from the DT_NEEDED
 allowlist until the actual MuPDF imports and guest allocator callbacks are
 covered. Relocated import tests are required on both hosts.
+
+## Allocator adapter
+
+The host zlib bridge accepts an injected guest execution callback and
+uses host-ABI zalloc/zfree wrappers, a bounded allocation ledger (64
+allocations, 64 MiB per stream), and opaque guest context forwarding.
+Standalone tests cover successful callback allocations, mutation of the
+opaque context, partial initialization failure and paired cleanup.
+The emulator does not inject this adapter yet: its stream registry lock
+must be released during guest execution and image lifetime must be checked.
+No dependency allowlist change has been made.

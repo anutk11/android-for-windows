@@ -1,10 +1,60 @@
 #include "../src/arm64_zlib_bridge.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 static int failures;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (0)
 #define PTR(x) ((uint64_t)(uintptr_t)(x))
+typedef struct { int allocations, frees, fail_after, bad_args; } callback_fixture;
+static int mock_guest_call(void *context, uint64_t target, const uint64_t args[3], uint64_t *result) {
+    callback_fixture *f = context;
+    *result = 0;
+    if (args[0] != 0x12345678) { ++f->bad_args; return -1; }
+    if (target == 0x1000) {
+        if (f->fail_after >= 0 && f->allocations >= f->fail_after) return -1;
+        void *p = calloc((size_t)args[1], (size_t)args[2]);
+        if (p) ++f->allocations;
+        *result = PTR(p);
+        return 0;
+    }
+    if (target == 0x2000) {
+        free((void *)(uintptr_t)args[1]);
+        ++f->frees;
+        return 0;
+    }
+    ++f->bad_args;
+    return -1;
+}
+
+static void test_callbacks(void) {
+    afw_zlib_bridge b = {0};
+    afw_arm64_z_stream g = {0};
+    callback_fixture fixture = {0, 0, -1, 0};
+    g.zalloc = 0x1000; g.zfree = 0x2000; g.opaque = 0x12345678;
+    CHECK(afw_zlib_init_callbacks(&b, &g, 31, 2, 6, 15, 8, Z_DEFAULT_STRATEGY,
+          "1.2", 112, mock_guest_call, &fixture) == Z_OK);
+    CHECK(fixture.allocations > 0 && b.allocated_bytes > 0);
+    g.opaque++;
+    CHECK(afw_zlib_step(&b, &g, Z_FINISH) == Z_STREAM_ERROR);
+    g.opaque--;
+    uint8_t input[] = "custom allocator", output[128] = {0};
+    g.next_in = PTR(input); g.avail_in = sizeof input;
+    g.next_out = PTR(output); g.avail_out = sizeof output;
+    CHECK(afw_zlib_step(&b, &g, Z_FINISH) == Z_STREAM_END);
+    CHECK(afw_zlib_end(&b, &g) == Z_OK);
+    CHECK(fixture.allocations == fixture.frees && !fixture.bad_args && !b.mode);
+    fixture.allocations = fixture.frees = 0;
+    fixture.fail_after = 1;
+    CHECK(afw_zlib_init_callbacks(&b, &g, 32, 2, 6, 15, 8, Z_DEFAULT_STRATEGY,
+          "1.2", 112, mock_guest_call, &fixture) == Z_STREAM_ERROR);
+    CHECK(fixture.allocations == fixture.frees && !b.mode);
+    g.zfree = 0;
+    CHECK(afw_zlib_init_callbacks(&b, &g, 33, 1, 0, 15, 0, 0,
+          "1.2", 112, mock_guest_call, &fixture) == Z_STREAM_ERROR);
+}
+
 int main(void) {
+    test_callbacks();
     const uint8_t plain[] = "AFW zlib stream: fragmented input and output, LP64 counters";
     uint8_t compressed[256] = {0}, output[256] = {0};
     afw_zlib_bridge enc = {0}, dec = {0};
