@@ -137,3 +137,14 @@ translation rather than returning a wrapped unsigned allocation size.
 Tests compare native zlib for raw, gzip, and zlib wrappers, nondefault
 window/memory settings, and boundary sizes, plus relocated import tests.
 The remaining legacy libstdc++.so dependency has not been enabled.
+
+## UMAXV (pending CI)
+
+Run 48458053400 passed Linux ASan/UBSan, Windows LLP64 zlib tests and all
+539 ARM64 unit checks. The required APK gate progressed past MVN but
+stopped at 0x2e30a800 (UMAXV b0,v0.8b, verified with LLVM disassembly).
+Implement unsigned across-lane maximum for all five legal arrangements,
+with alias-safe scalar writeback and reserved encodings rejected. Tests
+cover every possible winning lane, unsigned ordering, inactive lanes,
+scalar clearing and both execution modes. The full APK gate and legacy
+libstdc++.so remain unverified.

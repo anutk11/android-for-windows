@@ -1978,6 +1978,52 @@ int main(void) {
         afw_arm64_set_jit(1);
     }
 
+    /* UMAXV: real NDK zlib opcode, all allocated arrangements, unsigned
+     * ordering, source/destination aliasing and scalar zero extension. */
+    {
+        uint8_t in[16], out[16], expected[16];
+        uint64_t args[8] = {(uint64_t)(uintptr_t)in, (uint64_t)(uintptr_t)out};
+        for (int q = 0; q <= 1; ++q) for (int size = 0; size <= (q ? 2 : 1); ++size) {
+            int esz = 1 << size, nbytes = q ? 16 : 8;
+            uint32_t maximum = (uint32_t)1 << (esz * 8 - 1);
+            for (int pos = 0; pos < nbytes; pos += esz) {
+                memset(in, 0x7f, (size_t)nbytes);
+                if (!q) memset(in + 8, 0xff, 8); /* inactive lanes must be ignored */
+                memcpy(in + pos, &maximum, (size_t)esz);
+                memset(expected, 0, sizeof expected);
+                memcpy(expected, &maximum, (size_t)esz);
+                for (int rd = 0; rd <= 1; ++rd) {
+                    uint32_t code[] = {0x3DC00000u, 0x3DC00001u,
+                        0x2E30A800u | ((uint32_t)q << 30) | ((uint32_t)size << 22) | (uint32_t)rd,
+                        0x3D800020u | (uint32_t)rd, 0xD65F03C0u};
+                    int ok = 1;
+                    for (int jit = 0; jit <= 1; ++jit) {
+                        uint64_t r = 0;
+                        memset(out, 0x55, sizeof out);
+                        afw_arm64_set_jit(jit);
+                        if (afw_arm64_exec((uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL) ||
+                            memcmp(out, expected, sizeof out)) ok = 0;
+                    }
+                    check("ARM64 UMAXV unsigned maximum and scalar clearing", ok);
+                }
+            }
+        }
+        static const uint32_t invalid[][2] = {
+            {0x2EB0A800u, 0xD65F03C0u},
+            {0x2EF0A800u, 0xD65F03C0u},
+            {0x6EF0A800u, 0xD65F03C0u},
+        };
+        for (int jit = 0; jit <= 1; ++jit) {
+            afw_arm64_set_jit(jit);
+            for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
+                uint64_t r = 0;
+                check("ARM64 rejects reserved UMAXV encoding",
+                    afw_arm64_exec((uint64_t)(uintptr_t)invalid[i], NULL, NULL, NULL, NULL, &r, NULL) == -10);
+            }
+        }
+        afw_arm64_set_jit(1);
+    }
+
     /* ADDV: exact Bitmap opcode, all five legal shapes, modulo overflow,
      * destination alias/non-alias and zeroing the upper scalar register bits. */
     {
