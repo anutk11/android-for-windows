@@ -110,6 +110,7 @@ public class PlayerActivity extends AppCompatActivity {
         public static native int stringLeases(String input, String empty, String surrogate);
         public static native java.nio.ByteBuffer directView(java.nio.ByteBuffer owner);
         public static native int wrongStringRelease(String input, String other);
+        public static native int zlibRoundtrip();
     }
 
     // Real-world-sized registration fixture: one 288-entry JNI batch.
@@ -1409,6 +1410,9 @@ public class PlayerActivity extends AppCompatActivity {
                 if (!autoBadLease || Arm64Registered.zero() != 314)
                     return "RAW_AUTO_JNI_RECOVERY_ERR";
                 Log.i(TAG, "ARM64 automatic JNI leases and absolute load PASS");
+                int zlibResult = Arm64Exports.zlibRoundtrip();
+                if (zlibResult != 42) return "RAW_NDK_ZLIB_ERR:" + zlibResult;
+                Log.i(TAG, "ARM64 real NDK zlib dependency and callbacks PASS");
                 return (tag != null ? tag : "NULL") + ":" + sum;
             } finally {
                 if (h > 0) AfwArm64.unload(h);

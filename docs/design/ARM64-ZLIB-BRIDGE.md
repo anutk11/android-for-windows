@@ -96,3 +96,12 @@ abort translation rather than fabricating a result. The probe prints
 MuPDF's original ELF dynamic imports when section headers are available.
 Actual MuPDF symbol coverage and document rendering are still unverified;
 this does not represent full zlib or general guest-memory isolation.
+
+## Real Android NDK integration (pending CI)
+
+The sample ARM64 JNI library links the Android NDK's libz stub, so its
+ELF DT_NEEDED includes libz.so. An ordinary named native method invoked
+after System.loadLibrary exercises compression, decompression, CRC32,
+LP64 stream layout, and guest calloc/free callbacks during inflate.
+The Windows APK gate requires the explicit success marker. This is
+separate from the informational external MuPDF document diagnostic.

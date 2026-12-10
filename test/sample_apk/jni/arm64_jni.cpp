@@ -6,6 +6,8 @@
 #include <jni.h>
 #include <android/bitmap.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <zlib.h>
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_afw_sample_PlayerActivity_nativeArm64Checksum(JNIEnv *, jclass, jint a, jint b) {
@@ -552,6 +554,56 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_afw_sample_PlayerActivity_00024Arm64Exports_wrongStringRelease(JNIEnv *env, jclass cls,
         jstring input, jstring other) {
     return Java_com_afw_sample_PlayerActivity_nativeArm64StringWrongRelease(env, cls, input, other, 0);
+}
+
+/* A genuine NDK LP64 z_stream and Android libz DT_NEEDED.
+ * The allocator and free functions run as ARM64 callbacks. */
+struct ZlibCounts { unsigned allocs, frees; };
+static voidpf afw_zalloc(voidpf opaque, uInt items, uInt size) {
+    auto *counts = static_cast<ZlibCounts *>(opaque);
+    void *p = calloc(items, size);
+    if (p) ++counts->allocs;
+    return p;
+}
+static void afw_zfree(voidpf opaque, voidpf p) {
+    auto *counts = static_cast<ZlibCounts *>(opaque);
+    if (p) ++counts->frees;
+    free(p);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_00024Arm64Exports_zlibRoundtrip(JNIEnv *, jclass) {
+    static const unsigned char input[] = "Android ARM64 real zlib ABI";
+    unsigned char packed[128], output[128];
+    uLongf packedSize = sizeof packed;
+    if (sizeof(z_stream) != 112 || sizeof(uLong) != 8) return -1;
+    if (compress2(packed, &packedSize, input, sizeof input, 6) != Z_OK ||
+        packedSize == 0 || packedSize > sizeof packed) return -2;
+    uLongf outputSize = sizeof output;
+    if (uncompress(output, &outputSize, packed, packedSize) != Z_OK ||
+        outputSize != sizeof input) return -3;
+    for (unsigned i = 0; i < sizeof input; ++i)
+        if (output[i] != input[i]) return -4;
+    if (crc32(0, reinterpret_cast<const Bytef *>("123456789"), 9) != 0xcbf43926UL)
+        return -5;
+    ZlibCounts counts{0, 0};
+    z_stream stream{};
+    stream.zalloc = afw_zalloc;
+    stream.zfree = afw_zfree;
+    stream.opaque = &counts;
+    if (inflateInit(&stream) != Z_OK) return -6;
+    stream.next_in = packed;
+    stream.avail_in = static_cast<uInt>(packedSize);
+    stream.next_out = output;
+    stream.avail_out = sizeof output;
+    int rc = inflate(&stream, Z_FINISH);
+    bool match = rc == Z_STREAM_END && stream.total_in == packedSize &&
+                 stream.total_out == sizeof input;
+    for (unsigned i = 0; i < sizeof input; ++i)
+        if (output[i] != input[i]) match = false;
+    int end = inflateEnd(&stream);
+    if (!match || end != Z_OK || !counts.allocs || counts.allocs != counts.frees) return -7;
+    return 42;
 }
 
 /* Use the real NDK libjnigraphics ABI and DT_NEEDED, not mock selectors. */
