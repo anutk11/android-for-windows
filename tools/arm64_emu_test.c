@@ -1924,6 +1924,29 @@ int main(void) {
         afw_arm64_set_jit(1);
     }
 
+    /* MVN/NOT: exact NDK zlib APK opcode, Q=0/1 and alias/non-alias. */
+    {
+        uint8_t in[16], out[16], expected[16];
+        uint64_t args[8] = {(uint64_t)(uintptr_t)in, (uint64_t)(uintptr_t)out};
+        for (int i = 0; i < 16; ++i) in[i] = (uint8_t)(i * 17);
+        for (int q = 0; q <= 1; ++q) for (int rd = 0; rd <= 1; ++rd) {
+            uint32_t code[] = {0x3DC00000u, 0x3DC00001u,
+                0x2E205800u | ((uint32_t)q << 30) | (uint32_t)rd,
+                0x3D800020u | (uint32_t)rd, 0xD65F03C0u};
+            memset(expected, 0, sizeof expected);
+            for (int i = 0; i < (q ? 16 : 8); ++i) expected[i] = (uint8_t)~in[i];
+            for (int jit = 0; jit <= 1; ++jit) {
+                afw_arm64_set_jit(jit);
+                memset(out, 0x77, sizeof out);
+                uint64_t r = 0;
+                check("ARM64 MVN vector complement and upper-half clearing",
+                    afw_arm64_exec((uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL) == 0 &&
+                    !memcmp(out, expected, sizeof out));
+            }
+        }
+        afw_arm64_set_jit(1);
+    }
+
     /* ADDV: exact Bitmap opcode, all five legal shapes, modulo overflow,
      * destination alias/non-alias and zeroing the upper scalar register bits. */
     {

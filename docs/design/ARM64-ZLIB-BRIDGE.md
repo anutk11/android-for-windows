@@ -115,3 +115,14 @@ The adapter now extends the host uLong counter deltas to LP64, including
 LLP64 wrap, rather than inferring totals from avail_in/out changes.
 A differential dictionary-compression/NEED_DICT/decompression fixture is
 required by both host gates. This is independent of MuPDF's pending result.
+
+## First external and NDK results
+
+Run 48456099423 passed 522 ARM64 unit checks and progressed past libz.so
+in MuPDF; the next missing DT_NEEDED is Android's legacy libstdc++.so.
+The original ELF import audit identifies deflateBound as an additional
+zlib API still missing. Do not claim full MuPDF or C++ runtime support.
+Run 48456503840's required APK gate instead failed on 0x2e205800,
+verified by LLVM disassembly as MVN v0.8b,v0.8b. The emulator now
+implements both legal SIMD byte vector widths with alias-safe output
+and upper-half clearing. Regression tests cover both execution modes.

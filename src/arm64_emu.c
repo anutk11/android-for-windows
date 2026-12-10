@@ -2772,6 +2772,16 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
                 }
             }
         }
+        /* Advanced SIMD NOT/MVN: byte-wise complement. Q=0 clears
+         * the upper half; reading and writing the same register is valid. */
+        else if ((insn & 0xBFFFFC00u) == 0x2E205800u) {
+            int nbytes = (insn & (1u << 30)) ? 16 : 8;
+            int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+            uint8_t out[16] = {0};
+            for (int i = 0; i < nbytes; ++i)
+                out[i] = (uint8_t)~cpu.v[rn].b[i];
+            memcpy(cpu.v[rd].b, out, sizeof out);
+        }
         /* Advanced SIMD ADDV: sum lanes modulo the scalar element width.
          * The scalar write clears the rest of Vd; read all lanes first for aliases. */
         else if ((insn & 0xBF3FFC00u) == 0x0E31B800u) {
