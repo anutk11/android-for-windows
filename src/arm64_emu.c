@@ -1461,7 +1461,11 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx,
             c->x[0] = (uint64_t)(uintptr_t)realloc(oldp, newsz);
         }
     } else if (strcmp(nm, "free") == 0 || strcmp(nm, "_ZdlPv") == 0 || strcmp(nm, "_ZdaPv") == 0 ||
-               strcmp(nm, "_ZdlPvm") == 0 || strcmp(nm, "_ZdaPvm") == 0) {
+               strcmp(nm, "_ZdlPvm") == 0 || strcmp(nm, "_ZdaPvm") == 0 ||
+               strcmp(nm, "sdallocx") == 0 || strcmp(nm, "dallocx") == 0) {
+        /* Bionic/jemalloc sized deallocation: allocation ownership is
+         * determined by our host allocator, not by the guest size hint.
+         * Arena/tcache flags do not select a different host heap. */
         void *p = (void *)(uintptr_t)c->x[0];
         if (p) {
             if (aligned_track_take(p, NULL, NULL))

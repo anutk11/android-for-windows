@@ -416,6 +416,47 @@ static int load_checked_import(const char *name, uint64_t *pc) {
     memcpy(pc, (const void *)(uintptr_t)slot, 8);
     return handle;
 }
+/* Exercise the real relocated import paths. LeakSanitizer detects a
+ * regression to the old no-op sdallocx behavior on the Linux gate. */
+static void test_sized_deallocation(void) {
+    uint64_t alloc_pc = 0, aligned_pc = 0, free_pc[2] = {0};
+    int ah = load_checked_import("malloc", &alloc_pc);
+    int ph = load_checked_import("posix_memalign", &aligned_pc);
+    int fh[2] = {load_checked_import("sdallocx", &free_pc[0]),
+                 load_checked_import("dallocx", &free_pc[1])};
+    check("sized deallocation imports resolve",
+          ah > 0 && ph > 0 && fh[0] > 0 && fh[1] > 0 &&
+          alloc_pc && aligned_pc && free_pc[0] && free_pc[1]);
+    if (ah > 0 && ph > 0 && fh[0] > 0 && fh[1] > 0) {
+        for (int i = 0; i < 2; ++i) {
+            uint64_t args[8] = {64}, ptr = 0, result = 0;
+            int rc = afw_arm64_exec(alloc_pc, args, NULL, NULL, NULL, &ptr, NULL);
+            check("guest malloc for sized free", rc == 0 && ptr != 0);
+            if (rc == 0 && ptr) {
+                memset((void *)(uintptr_t)ptr, 0xa5, 64);
+                args[0] = ptr; args[1] = i == 0 ? 64 : 0; args[2] = 0;
+                check("guest sized free releases malloc allocation",
+                      afw_arm64_exec(free_pc[i], args, NULL, NULL, NULL, NULL, NULL) == 0);
+            }
+            void *aligned = NULL;
+            args[0] = (uint64_t)(uintptr_t)&aligned; args[1] = 64; args[2] = 128;
+            rc = afw_arm64_exec(aligned_pc, args, NULL, NULL, NULL, &result, NULL);
+            check("guest aligned allocation for sized free",
+                  rc == 0 && result == 0 && aligned && ((uintptr_t)aligned & 63u) == 0);
+            if (rc == 0 && result == 0 && aligned) {
+                memset(aligned, 0x5a, 128);
+                args[0] = (uint64_t)(uintptr_t)aligned; args[1] = i == 0 ? 128 : 0; args[2] = 0;
+                check("guest sized free uses matching aligned allocator",
+                      afw_arm64_exec(free_pc[i], args, NULL, NULL, NULL, NULL, NULL) == 0);
+            }
+        }
+    }
+    if (ah > 0) check("malloc fixture unload", afw_arm64_unload(ah) == 0);
+    if (ph > 0) check("memalign fixture unload", afw_arm64_unload(ph) == 0);
+    for (int i = 0; i < 2; ++i)
+        if (fh[i] > 0) check("sized free fixture unload", afw_arm64_unload(fh[i]) == 0);
+}
+
 static void test_checked_imports(void) {
     static const char *const names[] = {"__memcpy_chk", "__memmove_chk", "__memset_chk"};
     const char input[] = "abcde";
@@ -1349,6 +1390,7 @@ int main(void) {
     test_elf_aps2();
     test_elf_dependencies();
     test_checked_imports();
+    test_sized_deallocation();
     test_fused_rounding();
     test_exclusive_reservations();
     test_jit_source_identity();
