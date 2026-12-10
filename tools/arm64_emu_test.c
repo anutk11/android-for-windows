@@ -15,6 +15,7 @@
 #include "../src/arm64_emu.h"
 #include "../src/arm64_bitmap_pixels.h"
 #include "../src/arm64_zlib_abi.h"
+#include <zlib.h>
 
 static int g_pass = 0, g_fail = 0;
 static void check(const char *what, int ok) {
@@ -419,6 +420,60 @@ static int load_checked_import(const char *name, uint64_t *pc) {
 }
 /* Exercise the real relocated import paths. LeakSanitizer detects a
  * regression to the old no-op sdallocx behavior on the Linux gate. */
+static void test_zlib_import_dispatch(void) {
+    static const char *names[] = {"deflateInit_", "deflate", "deflateEnd",
+        "inflateInit_", "inflate", "inflateEnd", "crc32", "inflateReset2"};
+    uint64_t pc[8] = {0};
+    int handles[8], ok = 1;
+    for (int i = 0; i < 8; ++i) {
+        handles[i] = load_checked_import(names[i], &pc[i]);
+        if (handles[i] <= 0 || !pc[i]) ok = 0;
+    }
+    check("zlib imports resolve via ELF relocation", ok);
+    if (ok) {
+        const uint8_t input[] = "ARM64 imported zlib roundtrip";
+        uint8_t packed[128] = {0}, output[128] = {0};
+        afw_arm64_z_stream g = {0};
+        uint64_t x[8] = {(uint64_t)(uintptr_t)&g, 6, (uint64_t)(uintptr_t)"1.2", 112}, r = 0;
+        int rc = afw_arm64_exec(pc[0], x, NULL, NULL, NULL, &r, NULL);
+        check("imported deflate init", rc == 0 && (int32_t)r == Z_OK);
+        if (rc == 0 && (int32_t)r == Z_OK) {
+            g.next_in = (uint64_t)(uintptr_t)input; g.avail_in = sizeof input;
+            g.next_out = (uint64_t)(uintptr_t)packed; g.avail_out = sizeof packed;
+            x[1] = Z_FINISH;
+            check("imported deflate step", afw_arm64_exec(pc[1], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                (int32_t)r == Z_STREAM_END && g.total_in == sizeof input);
+            uint64_t n = g.total_out;
+            check("imported deflate end", afw_arm64_exec(pc[2], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                (int32_t)r == Z_OK && !g.state);
+            memset(&g, 0, sizeof g);
+            x[1] = (uint64_t)(uintptr_t)"1.2"; x[2] = 112;
+            rc = afw_arm64_exec(pc[3], x, NULL, NULL, NULL, &r, NULL);
+            check("imported inflate init", rc == 0 && (int32_t)r == Z_OK);
+            if (rc == 0 && (int32_t)r == Z_OK) {
+                g.next_in = (uint64_t)(uintptr_t)packed; g.avail_in = (uint32_t)n;
+                g.next_out = (uint64_t)(uintptr_t)output; g.avail_out = sizeof output;
+                x[1] = Z_FINISH;
+                check("wrong zlib operation family rejected",
+                    afw_arm64_exec(pc[1], x, NULL, NULL, NULL, &r, NULL) == 0 && (int32_t)r == Z_STREAM_ERROR);
+                check("unsupported zlib operation fails explicitly",
+                    afw_arm64_exec(pc[7], x, NULL, NULL, NULL, &r, NULL) == 0 && (int32_t)r == Z_STREAM_ERROR);
+                check("imported inflate step", afw_arm64_exec(pc[4], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                    (int32_t)r == Z_STREAM_END && g.total_out == sizeof input && !memcmp(input, output, sizeof input));
+                check("imported inflate end", afw_arm64_exec(pc[5], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                    (int32_t)r == Z_OK && !g.state);
+                check("stale imported stream rejected",
+                    afw_arm64_exec(pc[5], x, NULL, NULL, NULL, &r, NULL) == 0 && (int32_t)r == Z_STREAM_ERROR);
+            }
+        }
+        x[0] = 0; x[1] = (uint64_t)(uintptr_t)"123456789"; x[2] = 9;
+        check("imported crc32 known vector", afw_arm64_exec(pc[6], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+              r == UINT64_C(0xcbf43926));
+    }
+    for (int i = 0; i < 8; ++i)
+        if (handles[i] > 0) check("zlib import fixture unload", afw_arm64_unload(handles[i]) == 0);
+}
+
 static void test_sized_deallocation(void) {
     uint64_t alloc_pc = 0, aligned_pc = 0, free_pc[2] = {0};
     int ah = load_checked_import("malloc", &alloc_pc);
@@ -1410,6 +1465,7 @@ int main(void) {
     test_zlib_guest_layout();
     test_checked_imports();
     test_sized_deallocation();
+    test_zlib_import_dispatch();
     test_fused_rounding();
     test_exclusive_reservations();
     test_jit_source_identity();

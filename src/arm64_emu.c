@@ -5,6 +5,7 @@
 #include "arm64_emu.h"
 #include "arm64_cpu.h"
 #include "arm64_jit.h"
+#include "arm64_zlib_bridge.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -125,6 +126,125 @@ static int32_t   g_exec_active = 0;
 /* Unload hook admission is VM-wide, intentionally conservative. */
 static int g_unload_hook_active;
 static _Thread_local int g_unload_hook_thread;
+
+/* Stable host stream slots. The FD lock serializes these operations; the
+ * default zlib allocator never calls translated guest code under that lock.
+ * The owning image is identified at init, and graph teardown reclaims
+ * abandoned streams without dereferencing their possibly expired owners. */
+#define AFW_ZLIB_STREAMS 128
+static struct {
+    afw_zlib_bridge bridge;
+    uint32_t image;
+} g_zlib[AFW_ZLIB_STREAMS];
+static uint64_t g_zlib_serial;
+
+static uint32_t arm64_zlib_image(uint64_t pc) {
+    uint32_t image = 0;
+    afw_libs_rdlock();
+    for (int i = 0; i < MAX_ARM64_LIBS; ++i) {
+        uint64_t base = (uint64_t)(uintptr_t)g_libs[i].mem;
+        if (g_libs[i].used && pc >= base && pc - base < g_libs[i].memsz) {
+            image = UINT32_C(1) << (unsigned)i;
+            break;
+        }
+    }
+    afw_libs_rdunlock();
+    return image;
+}
+
+static void arm64_zlib_cleanup(uint32_t mask) {
+    afw_fd_lock();
+    for (int i = 0; i < AFW_ZLIB_STREAMS; ++i) {
+        if (g_zlib[i].image & mask) {
+            afw_zlib_dispose(&g_zlib[i].bridge);
+            g_zlib[i].image = 0;
+        }
+    }
+    afw_fd_unlock();
+}
+
+/* Returns 1 for handled imports, 0 for unrelated names. Like the existing
+ * JNI/libc bridge, this is for trusted in-process guest memory, not a sandbox.
+ * Numeric range checks reject null/overflow but do not prove accessibility. */
+static int arm64_zlib_import(const char *name, uint64_t x[8], uint32_t image) {
+    if (!strcmp(name, "zlibVersion")) {
+        x[0] = (uint64_t)(uintptr_t)zlibVersion();
+        return 1;
+    }
+    if (!strcmp(name, "crc32") || !strcmp(name, "adler32")) {
+        const Bytef *buf = (const Bytef *)(uintptr_t)x[1];
+        uint32_t n = (uint32_t)x[2];
+        if (buf && x[1] > UINT64_MAX - n) { x[0] = 0; return 1; }
+        x[0] = (uint32_t)(!strcmp(name, "crc32") ?
+            crc32((uLong)(uint32_t)x[0], buf, n) :
+            adler32((uLong)(uint32_t)x[0], buf, n));
+        return 1;
+    }
+    int mode = 0, op = 0, level = Z_DEFAULT_COMPRESSION, window = 15;
+    int mem = 8, strategy = Z_DEFAULT_STRATEGY;
+    uint64_t version = 0, size = 0;
+    if (!strcmp(name, "inflateInit_")) {
+        mode = 1; op = 1; version = x[1]; size = x[2];
+    } else if (!strcmp(name, "inflateInit2_")) {
+        mode = 1; op = 1; window = (int32_t)x[1]; version = x[2]; size = x[3];
+    } else if (!strcmp(name, "deflateInit_")) {
+        mode = 2; op = 1; level = (int32_t)x[1]; version = x[2]; size = x[3];
+    } else if (!strcmp(name, "deflateInit2_")) {
+        mode = 2; op = 1; level = (int32_t)x[1];
+        if ((int32_t)x[2] != Z_DEFLATED) { x[0] = (uint32_t)Z_STREAM_ERROR; return 1; }
+        window = (int32_t)x[3]; mem = (int32_t)x[4]; strategy = (int32_t)x[5];
+        version = x[6]; size = x[7];
+    } else if (!strcmp(name, "inflate") || !strcmp(name, "deflate")) {
+        mode = name[0] == 'i' ? 1 : 2; op = 2;
+    } else if (!strcmp(name, "inflateReset") || !strcmp(name, "deflateReset")) {
+        mode = name[0] == 'i' ? 1 : 2; op = 3;
+    } else if (!strcmp(name, "inflateEnd") || !strcmp(name, "deflateEnd")) {
+        mode = name[0] == 'i' ? 1 : 2; op = 4;
+    } else if (!strcmp(name, "inflateSetDictionary") || !strcmp(name, "deflateSetDictionary")) {
+        mode = name[0] == 'i' ? 1 : 2; op = 5;
+    } else if (!strncmp(name, "inflate", 7) || !strncmp(name, "deflate", 7)) {
+        fprintf(stderr, "[arm64] unsupported zlib operation: %s\n", name);
+        x[0] = (uint32_t)Z_STREAM_ERROR;
+        return 1;
+    } else return 0;
+    int rc = Z_STREAM_ERROR;
+    if (x[0] < 4096 || (x[0] & 7) || x[0] > UINT64_MAX - sizeof(afw_arm64_z_stream)) {
+        x[0] = (uint32_t)rc;
+        return 1;
+    }
+    afw_arm64_z_stream *g = (afw_arm64_z_stream *)(uintptr_t)x[0];
+    afw_fd_lock();
+    int found = -1, vacant = -1;
+    for (int i = 0; i < AFW_ZLIB_STREAMS; ++i) {
+        if (g_zlib[i].bridge.mode && g_zlib[i].bridge.owner == g) { found = i; break; }
+        if (!g_zlib[i].bridge.mode && vacant < 0) vacant = i;
+    }
+    if (op == 1) {
+        if (found < 0 && vacant >= 0 && g_zlib_serial < UINT64_C(0x0000ffffffffffff)) {
+            uint64_t token = UINT64_C(0xaf65000000000000) | ++g_zlib_serial;
+            rc = afw_zlib_init(&g_zlib[vacant].bridge, g, token, mode,
+                level, window, mem, strategy,
+                version >= 4096 ? (const char *)(uintptr_t)version : NULL, (uint32_t)size);
+            if (rc == Z_OK) g_zlib[vacant].image = image;
+        } else if (found < 0) rc = Z_MEM_ERROR;
+    } else if (found >= 0 && g_zlib[found].bridge.mode == mode) {
+        afw_zlib_bridge *b = &g_zlib[found].bridge;
+        if (op == 2) {
+            if ((!g->avail_in || (g->next_in >= 4096 && g->next_in <= UINT64_MAX - g->avail_in)) &&
+                g->next_out >= 4096 && g->next_out <= UINT64_MAX - g->avail_out)
+                rc = afw_zlib_step(b, g, (int32_t)x[1]);
+        } else if (op == 3) rc = afw_zlib_reset(b, g);
+        else if (op == 4) {
+            rc = afw_zlib_end(b, g);
+            if (!b->mode) g_zlib[found].image = 0;
+        } else if (op == 5 && (!((uint32_t)x[2]) ||
+                   (x[1] >= 4096 && x[1] <= UINT64_MAX - (uint32_t)x[2])))
+            rc = afw_zlib_dictionary(b, g, (const uint8_t *)(uintptr_t)x[1], (uint32_t)x[2]);
+    }
+    afw_fd_unlock();
+    x[0] = (uint32_t)rc;
+    return 1;
+}
 
 /* Track posix_memalign() allocations so free()/realloc() never mismatch Windows UCRT heaps */
 #define MAX_ALIGNED_ALLOCS 1024
@@ -957,6 +1077,7 @@ static int32_t arm64_unload_mask(uint32_t mask) {
         memset(&g_libs[i], 0, sizeof g_libs[i]);
     }
     afw_libs_wrunlock();
+    arm64_zlib_cleanup(mask);
     afw_arm64_jit_flush_all();
     for (int i = 0; i < MAX_ARM64_LIBS; ++i)
         if (mem[i]) afw_os_aligned_free(mem[i]);
@@ -1308,7 +1429,7 @@ static uint64_t fcvtzu_sat(double dv, int sf) {
 
 static int handle_import_call(arm64_cpu *c, uint64_t idx,
                               afw_arm64_jni_raw_cb raw_cb, void *ud,
-                              uint64_t guest_env) {
+                              uint64_t guest_env, uint64_t entry_pc) {
     char nm[96];
     nm[0] = '\0';
     afw_libs_rdlock();
@@ -1318,6 +1439,12 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx,
     }
     afw_libs_rdunlock();
     if (!nm[0]) return -1;
+    if (!strncmp(nm, "inflate", 7) || !strncmp(nm, "deflate", 7) ||
+        !strcmp(nm, "crc32") || !strcmp(nm, "adler32") || !strcmp(nm, "zlibVersion")) {
+        uint32_t image = arm64_zlib_image(c->x[30]);
+        if (!image) image = arm64_zlib_image(entry_pc);
+        if (arm64_zlib_import(nm, c->x, image)) return 0;
+    }
     int32_t bitmap_slot = -1;
     if (!strcmp(nm, "AndroidBitmap_getInfo")) bitmap_slot = AFW_ARM64_BITMAP_GET_INFO;
     else if (!strcmp(nm, "AndroidBitmap_lockPixels")) bitmap_slot = AFW_ARM64_BITMAP_LOCK;
@@ -1650,7 +1777,7 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
         if (cpu.pc >= ARM64_IMPORT_BASE && cpu.pc < ARM64_IMPORT_END) {
             if ((cpu.pc & 3u) != 0 ||
                 handle_import_call(&cpu, (cpu.pc - ARM64_IMPORT_BASE) / 4ULL,
-                                   raw_cb, jni_ud, (uint64_t)(uintptr_t)&jni_env_ptr) != 0) {
+                                   raw_cb, jni_ud, (uint64_t)(uintptr_t)&jni_env_ptr, fn_addr) != 0) {
                 ret_code = -12; /* guest import failed; not a normal RET */
                 goto done;
             }

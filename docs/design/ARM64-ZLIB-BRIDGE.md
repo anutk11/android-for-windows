@@ -47,3 +47,15 @@ and links the standalone adapter. The Windows LLP64 test is a required CI
 step and checks the same fixtures as Linux. No ARM64 import routing or
 DT_NEEDED allowlist changes yet. Windows source extraction and compilation
 are pending CI verification.
+
+## Import dispatch (pending verification)
+
+The supported streaming entry points and checksums now route through the real
+ARM64 import sentinel table. A bounded 128-slot registry uses generation
+tokens and stable host streams; mapped-image teardown reclaims abandoned
+streams. Direct raw import calls without an owning ELF image require explicit
+End. The bridge follows the existing trusted in-process pointer contract,
+not a guest memory sandbox. Unsupported inflate/deflate operations return
+Z_STREAM_ERROR. libz.so is deliberately still absent from the DT_NEEDED
+allowlist until the actual MuPDF imports and guest allocator callbacks are
+covered. Relocated import tests are required on both hosts.
