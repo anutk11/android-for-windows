@@ -515,6 +515,24 @@ Java_com_afw_sample_PlayerActivity_nativeArm64DirectWrongType(JNIEnv *env, jclas
            env->GetDirectBufferCapacity(object) == -1 ? 42 : -1;
 }
 
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64DirectView(JNIEnv *env, jclass, jobject owner) {
+    auto *p = static_cast<uint8_t *>(env->GetDirectBufferAddress(owner));
+    if (!p || env->GetDirectBufferCapacity(owner) != 16) return nullptr;
+    jobject view = env->NewDirectByteBuffer(p + 3, 5);
+    if (!view || env->GetDirectBufferCapacity(view) != 5 ||
+            env->GetDirectBufferAddress(view) != p + 3) return nullptr;
+    uint8_t stack_byte = 0;
+    if (env->NewDirectByteBuffer(&stack_byte, 1) ||
+        env->NewDirectByteBuffer(p + 15, 2) ||
+        env->NewDirectByteBuffer(p, -1) ||
+        env->NewDirectByteBuffer(p, 0x80000000LL)) return nullptr;
+    jobject zero = env->NewDirectByteBuffer(p + 16, 0);
+    if (!zero || env->GetDirectBufferCapacity(zero) != 0) return nullptr;
+    p[3] = 81;
+    return view;
+}
+
 /* Use the real NDK libjnigraphics ABI and DT_NEEDED, not mock selectors. */
 extern "C" JNIEXPORT jint JNICALL
 Java_com_afw_sample_PlayerActivity_nativeArm64BitmapPixels(JNIEnv *env, jclass,

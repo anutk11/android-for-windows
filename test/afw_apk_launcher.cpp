@@ -2635,10 +2635,43 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         result->x[0] = reinterpret_cast<uintptr_t>(address);
         return 0;
     }
-    // NewDirectByteBuffer is deliberately not implemented here: arbitrary
-    // guest addresses may outlive their backing allocation after return.
-    case AFW_JNI_SLOT(NewDirectByteBuffer):
-        return -1;
+    case AFW_JNI_SLOT(NewDirectByteBuffer): {
+        // Only construct escaping views of already exposed Java ByteBuffers.
+        // Typed view capacities are in elements, not bytes; don't use them.
+        // Reject native stack, array leases and unknown guest allocations.
+        result->x[0] = 0;
+        jlong requested = static_cast<jlong>(x[2]);
+        if (!x[1] || requested < 0 || requested > INT32_MAX) return 0;
+        bool local = false;
+        jclass byte_buffer = arm64_bootstrap_class(env, "java/nio/ByteBuffer", &local);
+        if (!byte_buffer || env->ExceptionCheck()) return -1;
+        jobject owner = nullptr;
+        jint offset = 0;
+        for (auto pin : ctx->direct_buffer_pins) {
+            if (!pin || !env->IsInstanceOf(pin, byte_buffer)) continue;
+            jlong capacity = env->GetDirectBufferCapacity(pin);
+            uintptr_t base = reinterpret_cast<uintptr_t>(env->GetDirectBufferAddress(pin));
+            if (env->ExceptionCheck()) break;
+            if (!base || capacity < 0 || capacity > INT32_MAX || x[1] < base) continue;
+            uint64_t delta = x[1] - base;
+            if (delta > static_cast<uint64_t>(capacity) ||
+                static_cast<uint64_t>(requested) > static_cast<uint64_t>(capacity) - delta) continue;
+            owner = pin;
+            offset = static_cast<jint>(delta);
+            break;
+        }
+        if (local) env->DeleteLocalRef(byte_buffer);
+        if (env->ExceptionCheck()) return -1;
+        if (!owner) return 0;
+        jmethodID make = env->GetStaticMethodID(ctx->bridge_class, "directBufferView",
+                "(Ljava/nio/ByteBuffer;II)Ljava/nio/ByteBuffer;");
+        if (!make || env->ExceptionCheck()) return -1;
+        jvalue args[3] = {};
+        args[0].l = owner;
+        args[1].i = offset;
+        args[2].i = static_cast<jint>(requested);
+        return track(env->CallStaticObjectMethodA(ctx->bridge_class, make, args));
+    }
     case AFW_JNI_SLOT(GetStringLength):
         if (!arm64_ref_is(ctx, x[1], "java/lang/String")) return -1;
         result->x[0] = static_cast<uint64_t>(env->GetStringLength(static_cast<jstring>(object(x[1]))));

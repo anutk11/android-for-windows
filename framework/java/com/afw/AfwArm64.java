@@ -7,6 +7,20 @@ package com.afw;
 public final class AfwArm64 {
     private AfwArm64() {}
 
+    // Keep the original direct storage attached to the returned view.
+    // Never turn an arbitrary translated pointer into an escaping Java object.
+    private static java.nio.ByteBuffer directBufferView(java.nio.ByteBuffer owner,
+            int offset, int length) {
+        if (owner == null || !owner.isDirect() || owner.isReadOnly() ||
+                offset < 0 || length < 0 || offset > owner.capacity() ||
+                length > owner.capacity() - offset) return null;
+        java.nio.ByteBuffer view = owner.duplicate();
+        view.clear();
+        view.limit(offset + length);
+        view.position(offset);
+        return view.slice().order(java.nio.ByteOrder.BIG_ENDIAN);
+    }
+
     public static native int load(String path);
     private static native int loadInitialized(String path, Class<?> declaringClass);
     static native boolean installRuntimeHook();

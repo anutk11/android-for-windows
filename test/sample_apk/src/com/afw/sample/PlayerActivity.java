@@ -941,6 +941,17 @@ public class PlayerActivity extends AppCompatActivity {
                         new Object[] {"not a buffer"});
                 if (!Integer.valueOf(42).equals(directWrong)) return "RAW_DIRECT_WRONG_TYPE_ERR";
                 Log.i(TAG, "ARM64 JNI direct buffer access PASS");
+                java.nio.ByteBuffer directView = AfwArm64.callReference(h, directSymbol + "View",
+                        PlayerActivity.class, java.nio.ByteBuffer.class,
+                        new Class<?>[] {java.nio.ByteBuffer.class}, new Object[] {direct});
+                if (directView == null || !directView.isDirect() || directView.capacity() != 5 ||
+                        directView.get(0) != 81 || directView.order() != java.nio.ByteOrder.BIG_ENDIAN)
+                    return "RAW_DIRECT_VIEW_ERR";
+                directView.put(1, (byte)66);
+                if (direct.get(4) != 66) return "RAW_DIRECT_VIEW_ALIAS_ERR";
+                direct.put(7, (byte)55);
+                if (directView.get(4) != 55) return "RAW_DIRECT_VIEW_COPY_ERR";
+                Log.i(TAG, "ARM64 JNI bounded direct buffer view PASS");
                 Bitmap nativeBitmap = Bitmap.createBitmap(2, 1, Bitmap.Config.ARGB_8888);
                 nativeBitmap.setPixel(0, 0, 0x80402010);
                 int nativeBitmapGen = nativeBitmap.getGenerationId();
