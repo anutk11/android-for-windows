@@ -1196,6 +1196,9 @@ int afw_os_dtv_fls_set(void (*release_cb)(void *), void *dtv) {
 void afw_os_wake_address_all(void *addr) {
     WakeByAddressAll(addr);
 }
+void afw_os_wait_i32_100ms(int32_t *addr, int32_t expected) {
+    (void)WaitOnAddress((volatile void *)addr, &expected, sizeof expected, 100);
+}
 
 void afw_os_exit_thread(int code) {
     ExitThread((DWORD)code);
@@ -1611,6 +1614,7 @@ int afw_os_rename_replace(const char *src_utf8, const char *dst_utf8) {
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 int afw_check_security(void) { return 0; }
@@ -2158,6 +2162,10 @@ int afw_os_dtv_fls_set(void (*release_cb)(void *), void *dtv) {
 
 void afw_os_wake_address_all(void *addr) {
     (void)syscall(SYS_futex, addr, 1 /* FUTEX_WAKE */, INT_MAX, NULL, NULL, 0);
+}
+void afw_os_wait_i32_100ms(int32_t *addr, int32_t expected) {
+    struct timespec timeout = {0, 100000000};
+    (void)syscall(SYS_futex, addr, 0 /* FUTEX_WAIT */, expected, &timeout, NULL, 0);
 }
 
 void afw_os_exit_thread(int code) {

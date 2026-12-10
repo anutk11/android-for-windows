@@ -1521,6 +1521,83 @@ static void test_zlib_guest_layout(void) {
 /* Real AArch64 callback code in a file-backed executable ELF segment.
  * Opaque points to relocated calloc/free import targets. The allocator
  * tail-calls the import with (items, size); free passes the address. */
+typedef struct {
+    uint64_t pc, target;
+    int32_t *control;
+    int ok;
+} once_test_thread;
+
+static void once_test_worker(void *ud) {
+    once_test_thread *t = (once_test_thread *)ud;
+    uint64_t x[8] = {(uint64_t)(uintptr_t)t->control, t->target}, r = 1;
+    t->ok = afw_arm64_exec(t->pc, x, NULL, NULL, NULL, &r, NULL) == 0 && r == 0;
+}
+
+static void test_guest_once(void) {
+    uint8_t b[1024];
+    graph_fixture(b, 0, NULL);
+    elf_put(b + 68, 7, 4); /* fixture code plus writable counter */
+    elf_put(b + 0x1a0, 0x280, 8);
+    elf_put(b + 0x1b8, 0x2a0, 8);
+    elf_put(b + 0x1e4, 3, 4);
+    elf_put(b + 0x1f0, 0, 4);
+    elf_put(b + 0x280, 0x10000100, 4); /* adr x0, counter (+32) */
+    elf_put(b + 0x284, 0xb9400001, 4); /* ldr w1, [x0] */
+    elf_put(b + 0x288, 0x11000421, 4); /* add w1,w1,#1 */
+    elf_put(b + 0x28c, 0xb9000001, 4); /* str w1,[x0] */
+    elf_put(b + 0x290, 0xd65f03c0, 4);
+    elf_put(b + 0x294, 0xffffffff, 4); /* failing initializer */
+    const char *path = "afw-arm64-once.tmp";
+    int h = write_graph_fixture(path, b) ? afw_arm64_load(path) : -1;
+    remove(path);
+    uint64_t pc = 0;
+    int ih = load_checked_import("pthread_once", &pc);
+    uint64_t target = h > 0 ? afw_arm64_sym(h, "real") : 0;
+    uint64_t data = h > 0 ? afw_arm64_sym(h, "fake") : 0;
+    check("pthread_once ELF fixtures loaded", h > 0 && ih > 0 && pc && target && data == target + 32);
+    if (h > 0 && ih > 0 && pc && target && data == target + 32) {
+        int32_t *counter = (int32_t *)(uintptr_t)data;
+        for (int jit = 0; jit <= 1; ++jit) {
+            afw_arm64_set_jit(jit);
+            int32_t control = 0;
+            *counter = 0;
+            uint64_t x[8] = {(uint64_t)(uintptr_t)&control, target}, r = 1;
+            check("pthread_once invokes real guest initializer",
+                  afw_arm64_exec(pc, x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                  r == 0 && control == 2 && *counter == 1);
+            check("pthread_once does not repeat completed initialization",
+                  afw_arm64_exec(pc, x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                  r == 0 && *counter == 1);
+            control = 0; x[1] = target + 20;
+            check("pthread_once never publishes failed callback as done",
+                  afw_arm64_exec(pc, x, NULL, NULL, NULL, &r, NULL) == -12 &&
+                  control == 0);
+            x[1] = target + 1;
+            check("pthread_once rejects invalid target",
+                  afw_arm64_exec(pc, x, NULL, NULL, NULL, &r, NULL) == -12 &&
+                  control == 0);
+            x[1] = target; control = 7;
+            check("pthread_once rejects invalid state",
+                  afw_arm64_exec(pc, x, NULL, NULL, NULL, &r, NULL) == -12 &&
+                  control == 7);
+        }
+        afw_arm64_set_jit(0);
+        int32_t control = 0;
+        *counter = 0;
+        once_test_thread a = {pc, target, &control, 0}, c = a;
+        afw_os_thread t1, t2;
+        int started1 = afw_os_thread_start(once_test_worker, &a, &t1) == 0;
+        int started2 = afw_os_thread_start(once_test_worker, &c, &t2) == 0;
+        int joined1 = started1 && afw_os_thread_join(t1) == 0;
+        int joined2 = started2 && afw_os_thread_join(t2) == 0;
+        check("pthread_once shared control initializes once across host threads",
+              joined1 && joined2 && a.ok && c.ok && control == 2 && *counter == 1);
+    }
+    afw_arm64_set_jit(1);
+    if (ih > 0) check("pthread_once import unload", afw_arm64_unload(ih) == 0);
+    if (h > 0) check("pthread_once callback fixture unload", afw_arm64_unload(h) == 0);
+}
+
 static void test_zlib_guest_callbacks(void) {
     uint8_t b[1024];
     graph_fixture(b, 0, NULL);
@@ -1843,6 +1920,7 @@ int main(void) {
     test_sized_deallocation();
     test_zlib_import_dispatch();
     test_zlib_bound_import();
+    test_guest_once();
     test_zlib_guest_callbacks();
     test_zlib_needed();
     test_fused_rounding();

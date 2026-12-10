@@ -213,3 +213,18 @@ ownership, error translation and both execution modes. Host paths and
 pointers remain trusted under the existing runtime model. AntennaPod
 still needs additional imports and real APK verification; libstdc++.so
 remains unresolved.
+
+## ARM64 pthread_once (pending CI)
+
+The guest pthread_once bridge now executes a mapped PF_X initializer and
+publishes completion atomically only on success. The 32-bit control
+states match Android bionic (0 uninitialized, 1 underway, 2 complete;
+reference: https://android.googlesource.com/platform/bionic/+/refs/heads/android13-frc-conscrypt-release/libc/bionic/pthread_once.cpp).
+Waiters use a host wait-on-address primitive without holding a registry
+lock. Recursive same-control use, invalid controls, invalid targets and
+failed callbacks abort translation; waiting has a bounded retry count.
+Failure resets the control, but cannot undo partial initializer side effects.
+Tests exercise actual mapped AArch64 instructions, both execution modes,
+and a shared control on two host threads. Cancellation, fork, cross-ABI
+exceptions, arbitrary JNI reentry and full pthread mutex/rwlock support
+remain outside this implementation. The real APKs still need verification.

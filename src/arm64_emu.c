@@ -176,6 +176,36 @@ static uint32_t arm64_zlib_callback_image(uint64_t pc) {
     afw_libs_rdunlock();
     return mask;
 }
+/* Bionic pthread_once uses a 32-bit control with states 0/1/2.
+ * Track active initializers to reject recursive use rather than deadlock. */
+static _Thread_local int32_t *g_once_stack[8];
+static _Thread_local unsigned g_once_depth;
+
+static int arm64_pthread_once(uint64_t control, uint64_t target) {
+    if (control < 4096 || (control & 3u) || control > UINT64_MAX - 4) return -1;
+    int32_t *p = (int32_t *)(uintptr_t)control;
+    for (unsigned i = 0; i < g_once_depth; ++i)
+        if (g_once_stack[i] == p) return -1;
+    for (unsigned waits = 0;;) {
+        int32_t state = afw_os_atomic_load_i32(p);
+        if (state == 2) return 0;
+        if (state == 0) {
+            if (g_once_depth == 8 || !arm64_zlib_callback_image(target)) return -1;
+            if (afw_os_atomic_cmpxchg_i32(p, 0, 1) != 0) continue;
+            g_once_stack[g_once_depth++] = p;
+            int rc = afw_arm64_exec(target, NULL, NULL, NULL, NULL, NULL, NULL);
+            g_once_stack[--g_once_depth] = NULL;
+            /* Publish completion only after the translated callback returns.
+             * On translation failure restore the uninitialized state. */
+            afw_os_atomic_store_i32(p, rc == 0 ? 2 : 0);
+            afw_os_wake_address_all(p);
+            return rc == 0 ? 0 : -1;
+        }
+        if (state != 1 || waits++ >= 300) return -1;
+        afw_os_wait_i32_100ms(p, 1);
+    }
+}
+
 static _Thread_local unsigned g_zlib_callback_depth;
 static int arm64_zlib_guest_call(void *context, uint64_t target,
                                 const uint64_t args[3], uint64_t *result) {
@@ -1672,6 +1702,15 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx,
         } else if (!arc) {
             c->x[0] = entropy ? 0 : len;
         }
+        return 0;
+    }
+
+    if (!strcmp(nm, "pthread_once")) {
+        if (arm64_pthread_once(c->x[0], c->x[1])) {
+            fprintf(stderr, "[arm64] pthread_once failed or timed out\n");
+            return -1;
+        }
+        c->x[0] = 0;
         return 0;
     }
 
