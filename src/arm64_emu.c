@@ -1791,21 +1791,71 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx,
         return 0;
     }
 
+    /* Use the guest Bionic ABI, not the host's sysconf enumeration or
+     * Linux x86-64 syscall numbers. The current virtual CPU topology
+     * is the four CPUs advertised by fd.c's /sys/devices/system/cpu. */
+    if (!strcmp(nm, "sysconf") || !strcmp(nm, "getpagesize")) {
+        uint32_t key = (uint32_t)c->x[0];
+        if (!strcmp(nm, "getpagesize") || key == 0x27 || key == 0x28)
+            c->x[0] = AFW_PAGE_SIZE;
+        else if (key == 0x60 || key == 0x61) c->x[0] = 4;
+        else {
+            fprintf(stderr, "[arm64] unsupported sysconf selector: %u\n", (unsigned)key);
+            g_arm64_guest_errno = 22;
+            c->x[0] = UINT64_MAX;
+        }
+        return 0;
+    }
+    if (!strcmp(nm, "getauxval")) {
+        /* Do not expose host x86 feature flags or promise any optional
+         * guest ARM cryptographic/vector instructions. Zero masks
+         * deliberately select portable code paths. */
+        switch (c->x[0]) {
+        case 6: c->x[0] = AFW_PAGE_SIZE; break; /* AT_PAGESZ */
+        case 16: case 26: c->x[0] = 0; break; /* AT_HWCAP, AT_HWCAP2 */
+        default: g_arm64_guest_errno = 2; c->x[0] = 0; break; /* ENOENT */
+        }
+        return 0;
+    }
+    if (!strcmp(nm, "perror")) {
+        /* UCRT strerror numbers are not Bionic errno numbers. Report
+         * the guest number without inventing a host error description. */
+        const char *prefix = (const char *)(uintptr_t)c->x[0];
+        if (c->x[0] && c->x[0] < 4096) return -1;
+        fprintf(stderr, "[arm64] %s%sBionic errno %d\n",
+                prefix ? prefix : "", prefix && *prefix ? ": " : "",
+                (int)g_arm64_guest_errno);
+        return 0;
+    }
+    int entropy_syscall = !strcmp(nm, "syscall") && c->x[0] == 278;
+    if (!strcmp(nm, "gettid") || (!strcmp(nm, "syscall") && c->x[0] == 178)) {
+        c->x[0] = afw_os_current_tid();
+        return 0;
+    }
+    if (!strcmp(nm, "syscall") && !entropy_syscall) {
+        fprintf(stderr, "[arm64] unsupported AArch64 syscall: %llu\n",
+                (unsigned long long)c->x[0]);
+        g_arm64_guest_errno = 38; /* ENOSYS */
+        c->x[0] = UINT64_MAX;
+        return 0;
+    }
+
     /* Cryptographic entropy comes from the host OS, never rand(), a
      * fabricated success, or an emulated deterministic PRNG. The guest
      * memory contract is still trusted in-process pointers. */
     if (!strcmp(nm, "arc4random_buf") || !strcmp(nm, "getentropy") ||
-        !strcmp(nm, "getrandom")) {
+        !strcmp(nm, "getrandom") || entropy_syscall) {
         int arc = !strcmp(nm, "arc4random_buf");
         int entropy = !strcmp(nm, "getentropy");
-        uint64_t ptr = c->x[0], len = c->x[1];
+        unsigned arg = entropy_syscall ? 1 : 0;
+        uint64_t ptr = c->x[arg], len = c->x[arg + 1];
         int32_t err = 0;
         /* getentropy's API limits requests to 256 bytes. getrandom's
          * supported flags are 0 and GRND_NONBLOCK on an initialized OS
          * source; do not silently treat GRND_RANDOM as the same source. */
         if (entropy && len > 256) err = 5; /* EIO */
         else if (!arc && !entropy &&
-                 (((uint32_t)c->x[2] & ~UINT32_C(1)) || len > INT64_MAX))
+                 (((uint32_t)c->x[arg + 2] & ~UINT32_C(1)) || len > INT64_MAX))
             err = 22; /* EINVAL */
         else if (len && (ptr < 4096 || ptr > UINT64_MAX - len))
             err = 14; /* EFAULT */

@@ -952,6 +952,86 @@ static void test_guest_rwlock(void) {
     afw_arm64_set_jit(1);
 }
 
+static void test_guest_system_queries(void) {
+    const char *names[] = {"syscall", "sysconf", "getauxval", "getpagesize", "gettid", "__errno"};
+    int h[6], ok = 1;
+    uint64_t pc[6] = {0};
+    for (int i = 0; i < 6; ++i) {
+        h[i] = load_checked_import(names[i], &pc[i]);
+        if (h[i] <= 0 || !pc[i]) ok = 0;
+    }
+    check("guest system query imports relocate", ok);
+    if (ok) {
+        uint64_t e = 0, r = 0;
+        int rc = afw_arm64_exec(pc[5], NULL, NULL, NULL, NULL, &e, NULL);
+        check("guest system query errno storage", rc == 0 && e >= 4096);
+        if (!rc && e >= 4096) {
+            int32_t *err = (int32_t *)(uintptr_t)e, saved = *err;
+            for (int jit = 0; jit <= 1; ++jit) {
+                afw_arm64_set_jit(jit);
+                uint64_t x[8] = {UINT64_C(0xdeadbeef00000027)};
+                check("Bionic sysconf page size reads W0",
+                    afw_arm64_exec(pc[1], x, NULL, NULL, NULL, &r, NULL) == 0 && r == 4096);
+                x[0] = 0x28;
+                check("Bionic alternate page-size selector",
+                    afw_arm64_exec(pc[1], x, NULL, NULL, NULL, &r, NULL) == 0 && r == 4096);
+                x[0] = 0x60;
+                check("Bionic configured virtual CPUs",
+                    afw_arm64_exec(pc[1], x, NULL, NULL, NULL, &r, NULL) == 0 && r == 4);
+                x[0] = 0x61;
+                check("Bionic online virtual CPUs",
+                    afw_arm64_exec(pc[1], x, NULL, NULL, NULL, &r, NULL) == 0 && r == 4);
+                x[0] = UINT64_MAX;
+                check("unsupported sysconf reports EINVAL",
+                    afw_arm64_exec(pc[1], x, NULL, NULL, NULL, &r, NULL) == 0 && r == UINT64_MAX && *err == 22);
+                check("guest getpagesize",
+                    afw_arm64_exec(pc[3], NULL, NULL, NULL, NULL, &r, NULL) == 0 && r == 4096);
+                x[0] = 6;
+                check("guest auxv page size",
+                    afw_arm64_exec(pc[2], x, NULL, NULL, NULL, &r, NULL) == 0 && r == 4096);
+                *err = 71; x[0] = 16;
+                check("guest auxv conservatively reports no optional HWCAP",
+                    afw_arm64_exec(pc[2], x, NULL, NULL, NULL, &r, NULL) == 0 && r == 0 && *err == 71);
+                x[0] = 26;
+                check("guest auxv HWCAP2 likewise conservative",
+                    afw_arm64_exec(pc[2], x, NULL, NULL, NULL, &r, NULL) == 0 && r == 0 && *err == 71);
+                x[0] = 0x12345;
+                check("guest auxv missing tag reports ENOENT",
+                    afw_arm64_exec(pc[2], x, NULL, NULL, NULL, &r, NULL) == 0 && r == 0 && *err == 2);
+                x[0] = 178;
+                uint64_t tid = 0;
+                check("AArch64 syscall gettid uses the mutex owner identity",
+                    afw_arm64_exec(pc[0], x, NULL, NULL, NULL, &tid, NULL) == 0 &&
+                    tid == afw_os_current_tid() && tid != 0);
+                check("guest gettid agrees with syscall",
+                    afw_arm64_exec(pc[4], NULL, NULL, NULL, NULL, &r, NULL) == 0 && r == tid);
+                uint8_t buf[34], initial[32];
+                memset(buf, 0x5a, sizeof buf); memset(initial, 0x5a, sizeof initial);
+                x[0] = 278; x[1] = (uint64_t)(uintptr_t)(buf + 1); x[2] = 32; x[3] = 1;
+                check("AArch64 syscall getrandom uses shifted arguments and OS entropy",
+                    afw_arm64_exec(pc[0], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                    r == 32 && buf[0] == 0x5a && buf[33] == 0x5a && memcmp(buf + 1, initial, 32));
+                x[3] = 2;
+                check("AArch64 getrandom rejects unsupported flag",
+                    afw_arm64_exec(pc[0], x, NULL, NULL, NULL, &r, NULL) == 0 && r == UINT64_MAX && *err == 22);
+                x[3] = 0; x[1] = 0;
+                check("AArch64 getrandom rejects null nonempty buffer",
+                    afw_arm64_exec(pc[0], x, NULL, NULL, NULL, &r, NULL) == 0 && r == UINT64_MAX && *err == 14);
+                x[2] = 0;
+                check("AArch64 getrandom accepts empty buffer",
+                    afw_arm64_exec(pc[0], x, NULL, NULL, NULL, &r, NULL) == 0 && r == 0);
+                x[0] = 318; /* x86-64 getrandom is NOT ARM64 getrandom */
+                check("unsupported syscall returns ENOSYS, not host syscall",
+                    afw_arm64_exec(pc[0], x, NULL, NULL, NULL, &r, NULL) == 0 && r == UINT64_MAX && *err == 38);
+            }
+            *err = saved;
+        }
+    }
+    for (int i = 0; i < 6; ++i) if (h[i] > 0)
+        check("guest system query fixture unload", afw_arm64_unload(h[i]) == 0);
+    afw_arm64_set_jit(1);
+}
+
 static void test_sized_deallocation(void) {
     uint64_t alloc_pc = 0, aligned_pc = 0, free_pc[2] = {0};
     int ah = load_checked_import("malloc", &alloc_pc);
@@ -2129,6 +2209,7 @@ int main(void) {
     test_import_fixture_name_lengths();
     test_guest_mutex();
     test_guest_rwlock();
+    test_guest_system_queries();
     test_guest_fd_imports();
     test_guest_entropy();
     test_guest_errno();

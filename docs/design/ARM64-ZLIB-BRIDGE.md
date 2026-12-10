@@ -275,3 +275,20 @@ contention waits are bounded, and thread exit while holding a lock is not
 recovered. Tests cover parallel readers, writer exclusion, non-owner
 unlock, serialized writers, both execution modes and object boundaries.
 AntennaPod RAND_bytes and MuPDF remain unresolved until real APK evidence.
+
+## Limited Bionic system queries and AArch64 syscall (pending CI)
+
+Run 48596437214 passed all 827 ARM64 checks and the real NDK APK gate;
+AntennaPod no longer logs missing rwlock imports but RAND_bytes remains
+incomplete. Add Bionic sysconf selectors for page size and the existing
+four-CPU virtual topology, getpagesize, getauxval (page size and deliberately
+zero HWCAP masks), gettid, and perror (numeric guest errno). Implement the
+libc syscall wrapper for AArch64 278 getrandom and 178 gettid only, returning
+ENOSYS for other numbers, never dispatching raw host syscalls. The entropy
+path reuses the existing OS CSPRNG with shifted arguments. ABI references:
+https://android.googlesource.com/platform/bionic/+/refs/heads/main/libc/include/bits/sysconf.h
+and Linux asm-generic unistd syscall numbers. No full auxv, dynamic loading,
+SVC instruction or general syscall emulation is claimed. HWCAP masks are
+conservative compatibility values, not a complete feature inventory.
+Unknown selectors and syscall numbers are logged. Tests cover ABI widths,
+errno, real randomness, nonforwarding of x86-64 syscall 318, both modes.
