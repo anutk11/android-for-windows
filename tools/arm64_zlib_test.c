@@ -53,8 +53,70 @@ static void test_callbacks(void) {
           "1.2", 112, mock_guest_call, &fixture) == Z_STREAM_ERROR);
 }
 
+static void test_dictionary_counters(void) {
+    const uint8_t dictionary[] = "hello world dictionary";
+    const uint8_t plain[] = "hello world dictionary hello";
+    uint8_t packed[128] = {0}, native_packed[128] = {0};
+    uint8_t output[128] = {0}, native_output[128] = {0};
+    afw_zlib_bridge b = {0};
+    afw_arm64_z_stream g = {0};
+    z_stream native = {0};
+    int br = afw_zlib_init(&b, &g, 41, 2, 6, 15, 8, Z_DEFAULT_STRATEGY, "1.2", 112);
+    int nr = deflateInit(&native, 6);
+    CHECK(br == Z_OK && nr == Z_OK);
+    if (br != Z_OK || nr != Z_OK) {
+        afw_zlib_dispose(&b);
+        if (nr == Z_OK) deflateEnd(&native);
+        return;
+    }
+    br = afw_zlib_dictionary(&b, &g, dictionary, sizeof dictionary);
+    nr = deflateSetDictionary(&native, dictionary, sizeof dictionary);
+    CHECK(br == nr && br == Z_OK && g.total_in == native.total_in && g.adler == native.adler);
+    g.next_in = PTR(plain); g.avail_in = sizeof plain;
+    g.next_out = PTR(packed); g.avail_out = sizeof packed;
+    native.next_in = (Bytef *)plain; native.avail_in = sizeof plain;
+    native.next_out = native_packed; native.avail_out = sizeof native_packed;
+    br = afw_zlib_step(&b, &g, Z_FINISH);
+    nr = deflate(&native, Z_FINISH);
+    CHECK(br == nr && br == Z_STREAM_END && g.total_in == native.total_in &&
+          g.total_out == native.total_out && !memcmp(packed, native_packed, sizeof packed));
+    size_t n = (size_t)g.total_out;
+    CHECK(afw_zlib_end(&b, &g) == Z_OK);
+    CHECK(deflateEnd(&native) == Z_OK);
+    if (n == 0 || n > sizeof packed) return;
+    memset(&g, 0, sizeof g);
+    memset(&native, 0, sizeof native);
+    br = afw_zlib_init(&b, &g, 42, 1, 0, 15, 0, 0, "1.2", 112);
+    nr = inflateInit(&native);
+    CHECK(br == Z_OK && nr == Z_OK);
+    if (br != Z_OK || nr != Z_OK) {
+        afw_zlib_dispose(&b);
+        if (nr == Z_OK) inflateEnd(&native);
+        return;
+    }
+    g.next_in = PTR(packed); g.avail_in = (uint32_t)n;
+    g.next_out = PTR(output); g.avail_out = sizeof output;
+    native.next_in = native_packed; native.avail_in = (uInt)n;
+    native.next_out = native_output; native.avail_out = sizeof native_output;
+    br = afw_zlib_step(&b, &g, Z_NO_FLUSH);
+    nr = inflate(&native, Z_NO_FLUSH);
+    CHECK(br == nr && br == Z_NEED_DICT && g.total_in == native.total_in &&
+          g.avail_in == native.avail_in && g.adler == native.adler);
+    br = afw_zlib_dictionary(&b, &g, dictionary, sizeof dictionary);
+    nr = inflateSetDictionary(&native, dictionary, sizeof dictionary);
+    CHECK(br == nr && br == Z_OK && g.total_in == native.total_in);
+    br = afw_zlib_step(&b, &g, Z_FINISH);
+    nr = inflate(&native, Z_FINISH);
+    CHECK(br == nr && br == Z_STREAM_END && g.total_in == native.total_in &&
+          g.total_out == native.total_out && g.total_out == sizeof plain &&
+          !memcmp(output, plain, sizeof plain));
+    CHECK(afw_zlib_end(&b, &g) == Z_OK);
+    CHECK(inflateEnd(&native) == Z_OK);
+}
+
 int main(void) {
     test_callbacks();
+    test_dictionary_counters();
     const uint8_t plain[] = "AFW zlib stream: fragmented input and output, LP64 counters";
     uint8_t compressed[256] = {0}, output[256] = {0};
     afw_zlib_bridge enc = {0}, dec = {0};

@@ -129,10 +129,13 @@ int afw_zlib_step(afw_zlib_bridge *b, afw_arm64_z_stream *g, int flush) {
     b->host.avail_in = g->avail_in;
     b->host.next_out = (Bytef *)(uintptr_t)g->next_out;
     b->host.avail_out = g->avail_out;
-    uint32_t in = g->avail_in, out = g->avail_out;
+    /* Track zlib's own counters, not merely cursor consumption. For
+     * example Z_NEED_DICT consumes a header without advancing total_in.
+     * Subtraction in host uLong also handles LLP64 counter wrap. */
+    uLong before_in = b->host.total_in, before_out = b->host.total_out;
     int rc = b->mode == 1 ? inflate(&b->host, flush) : deflate(&b->host, flush);
-    b->total_in += in - b->host.avail_in;
-    b->total_out += out - b->host.avail_out;
+    b->total_in += (uLong)(b->host.total_in - before_in);
+    b->total_out += (uLong)(b->host.total_out - before_out);
     g->next_in = (uint64_t)(uintptr_t)b->host.next_in;
     g->next_out = (uint64_t)(uintptr_t)b->host.next_out;
     g->avail_in = b->host.avail_in;
@@ -152,10 +155,13 @@ int afw_zlib_reset(afw_zlib_bridge *b, afw_arm64_z_stream *g) {
 int afw_zlib_dictionary(afw_zlib_bridge *b, afw_arm64_z_stream *g,
                         const uint8_t *dictionary, uint32_t length) {
     if (!owned(b, g) || b->callback_failed || (!dictionary && length)) return Z_STREAM_ERROR;
+    uLong before_in = b->host.total_in, before_out = b->host.total_out;
     int rc = b->mode == 1 ? inflateSetDictionary(&b->host, dictionary, length) :
         deflateSetDictionary(&b->host, dictionary, length);
-    /* Some zlib operations update total_in independently of step().
-     * Dictionary ingestion is not stream input consumption. */
+    /* deflateSetDictionary may increase total_in even though it does not
+     * consume the guest's next_in buffer. Mirror the native API. */
+    b->total_in += (uLong)(b->host.total_in - before_in);
+    b->total_out += (uLong)(b->host.total_out - before_out);
     publish(b, g);
     return rc;
 }

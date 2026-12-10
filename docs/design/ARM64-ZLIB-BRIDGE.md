@@ -105,3 +105,13 @@ after System.loadLibrary exercises compression, decompression, CRC32,
 LP64 stream layout, and guest calloc/free callbacks during inflate.
 The Windows APK gate requires the explicit success marker. This is
 separate from the informational external MuPDF document diagnostic.
+
+## Dictionary counter correctness (pending CI)
+
+Direct comparison against native zlib uncovered two counter differences:
+deflateSetDictionary can increase total_in without consuming next_in, and
+inflate returning Z_NEED_DICT can advance next_in without increasing total_in.
+The adapter now extends the host uLong counter deltas to LP64, including
+LLP64 wrap, rather than inferring totals from avail_in/out changes.
+A differential dictionary-compression/NEED_DICT/decompression fixture is
+required by both host gates. This is independent of MuPDF's pending result.
