@@ -439,6 +439,12 @@ jobs:
         with:
           name: libhello
           path: out
+      - name: ARM64 zlib bridge (Linux sanitizer gate)
+        run: |
+          if [ ! -f /usr/include/zlib.h ]; then sudo apt-get update -qq && sudo apt-get install -y -qq zlib1g-dev; fi
+          mkdir -p out
+          cc -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra -Werror -o out/arm64_zlib_test tools/arm64_zlib_test.c src/arm64_zlib_bridge.c -lz
+          ASAN_OPTIONS=detect_leaks=1 out/arm64_zlib_test
       - name: Build loader and VMA tests with ASan + UBSan
         run: |
           if [ ! -f /usr/include/sqlite3.h ]; then sudo apt-get update -qq && sudo apt-get install -y -qq libsqlite3-dev; fi

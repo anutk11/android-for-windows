@@ -30,3 +30,12 @@ Z_OK); this would misreport initialization success.
 
 This is preparation, not working libz compatibility. Existing gates remain
 unchanged and the missing dependency continues to fail closed.
+
+## Standalone bridge implemented
+
+The stable host stream adapter and Linux ASan/UBSan gate now cover
+fragmented streaming, compression, truncation, ownership, custom allocator
+rejection and 64-bit counters. This is deliberately not routed through
+ARM64 import dispatch yet. The Windows host build and callback lifecycle
+integration remain outstanding. Linux uses the installed zlib development
+package for this isolated gate; the pinned source fetch remains unverified.
