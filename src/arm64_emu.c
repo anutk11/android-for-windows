@@ -125,6 +125,9 @@ static int       g_nimports = 0;
 static int32_t   g_exec_active = 0;
 /* Unload hook admission is VM-wide, intentionally conservative. */
 static int g_unload_hook_active;
+/* Bionic errno is a guest int, not the host UCRT errno numbering.
+ * Stable per host thread across JNI calls and nested guest invocations. */
+static _Thread_local int32_t g_arm64_guest_errno;
 static _Thread_local int g_unload_hook_thread;
 
 /* Stable host stream slots. Reserve each slot under the registry lock,
@@ -1629,6 +1632,11 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx,
             while (i < cap - used && str[i]) ++i;
             if (i == cap - used) goto fortify_failure;
         }
+    }
+
+    if (strcmp(nm, "__errno") == 0) {
+        c->x[0] = (uint64_t)(uintptr_t)&g_arm64_guest_errno;
+        return 0;
     }
 
     /* String & memory functions (including Bionic FORTIFY variants, NULL/zero-len safe) */

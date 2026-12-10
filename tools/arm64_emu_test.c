@@ -562,6 +562,50 @@ static void test_mupdf_math_imports(void) {
     afw_arm64_set_jit(1);
 }
 
+typedef struct { uint64_t pc, address; int ok; } guest_errno_probe;
+
+static void test_guest_errno_worker(void *ud) {
+    guest_errno_probe *p = (guest_errno_probe *)ud;
+    uint64_t again = 0;
+    if (afw_arm64_exec(p->pc, NULL, NULL, NULL, NULL, &p->address, NULL) ||
+        p->address < 4096) return;
+    int32_t *value = (int32_t *)(uintptr_t)p->address;
+    if (*value != 0) return;
+    *value = 91;
+    p->ok = afw_arm64_exec(p->pc, NULL, NULL, NULL, NULL, &again, NULL) == 0 &&
+            again == p->address && *value == 91;
+}
+
+static void test_guest_errno(void) {
+    uint64_t pc = 0, addr = 0;
+    int h = load_checked_import("__errno", &pc);
+    check("Bionic errno import relocation", h > 0 && pc != 0);
+    if (h <= 0) return;
+    int rc = pc ? afw_arm64_exec(pc, NULL, NULL, NULL, NULL, &addr, NULL) : -1;
+    check("Bionic errno returns writable guest TLS", rc == 0 && addr >= 4096);
+    if (!rc && addr >= 4096) {
+        int32_t *value = (int32_t *)(uintptr_t)addr;
+        int32_t previous = *value;
+        *value = 73;
+        for (int jit = 0; jit <= 1; ++jit) {
+            uint64_t again = 0;
+            afw_arm64_set_jit(jit);
+            check("Bionic errno persists across invocations",
+                afw_arm64_exec(pc, NULL, NULL, NULL, NULL, &again, NULL) == 0 &&
+                again == addr && *value == 73);
+        }
+        guest_errno_probe p = {pc, 0, 0};
+        afw_os_thread t;
+        int started = afw_os_thread_start(test_guest_errno_worker, &p, &t) == 0;
+        int joined = started && afw_os_thread_join(t) == 0;
+        check("Bionic errno independent per host thread",
+              joined && p.ok && p.address != addr && *value == 73);
+        *value = previous;
+    }
+    afw_arm64_set_jit(1);
+    check("Bionic errno fixture unload", afw_arm64_unload(h) == 0);
+}
+
 static void test_sized_deallocation(void) {
     uint64_t alloc_pc = 0, aligned_pc = 0, free_pc[2] = {0};
     int ah = load_checked_import("malloc", &alloc_pc);
@@ -1659,6 +1703,7 @@ int main(void) {
     test_elf_dependencies();
     test_zlib_guest_layout();
     test_checked_imports();
+    test_guest_errno();
     test_mupdf_math_imports();
     test_sized_deallocation();
     test_zlib_import_dispatch();

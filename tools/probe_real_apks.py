@@ -241,6 +241,92 @@ def arm64_dynamic_imports(apk: str) -> dict:
     return result
 
 
+def arm64_version_requirements(apk: str) -> dict:
+    """Read DT_NEEDED and GNU version requirements from file-backed sections.
+
+    Version-provider evidence is distinct from unversioned symbol names.
+    Missing/stripped metadata is explicitly reported, not treated as an
+    empty dependency closure. This audit never enables a loader dependency.
+    """
+    result = {}
+    with zipfile.ZipFile(apk) as archive:
+        for info in archive.infolist():
+            if not info.filename.startswith("lib/arm64-v8a/") or not info.filename.endswith(".so"):
+                continue
+            if info.file_size > 128 * 1024 * 1024:
+                continue
+            data = archive.read(info)
+            item = {"needed": [], "version_providers": {}, "version_metadata_present": False}
+            result[info.filename] = item
+            if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01":
+                item["error"] = "not ELF64 little-endian"
+                continue
+            shoff = struct.unpack_from("<Q", data, 40)[0]
+            entsize, count = struct.unpack_from("<HH", data, 58)
+            if entsize < 64 or not count or shoff + count * entsize > len(data):
+                item["error"] = "section table unavailable"
+                continue
+            sections = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * entsize)
+                        for i in range(count)]
+            def payload(sec):
+                off, size = sec[4], sec[5]
+                if off > len(data) or size > len(data) - off:
+                    raise ValueError("section outside file")
+                return data[off:off + size]
+            def string(st, off):
+                end = st.find(b"\0", off)
+                if off >= len(st) or end < 0:
+                    raise ValueError("invalid dynamic string")
+                return st[off:end].decode("utf-8", "replace")
+            try:
+                for sec in sections:
+                    if sec[1] not in (6, 0x6ffffffe):  # DYNAMIC, GNU_verneed
+                        continue
+                    if sec[6] >= count or sections[sec[6]][1] != 3:
+                        raise ValueError("invalid linked string table")
+                    st = payload(sections[sec[6]])
+                    body = payload(sec)
+                    if sec[1] == 6:
+                        if len(body) % 16 or sec[9] != 16:
+                            raise ValueError("invalid dynamic entry size")
+                        for pos in range(0, len(body), 16):
+                            tag, val = struct.unpack_from("<qQ", body, pos)
+                            if tag == 0:
+                                break
+                            if tag == 1:
+                                item["needed"].append(string(st, val))
+                    else:
+                        item["version_metadata_present"] = True
+                        pos = 0
+                        for index in range(sec[7]):
+                            if pos + 16 > len(body):
+                                raise ValueError("truncated verneed")
+                            version, cnt, fileoff, aux, nxt = struct.unpack_from("<HHIII", body, pos)
+                            if version != 1 or (cnt and aux < 16):
+                                raise ValueError("invalid verneed header")
+                            provider = string(st, fileoff)
+                            names = item["version_providers"].setdefault(provider, [])
+                            cursor = pos + aux
+                            for j in range(cnt):
+                                if cursor + 16 > len(body):
+                                    raise ValueError("truncated vernaux")
+                                _, flags, other, name, step = struct.unpack_from("<IHHII", body, cursor)
+                                names.append({"version": string(st, name),
+                                              "index": other & 0x7fff, "flags": flags})
+                                if j + 1 < cnt:
+                                    if step < 16:
+                                        raise ValueError("invalid vernaux link")
+                                    cursor += step
+                            if index + 1 < sec[7]:
+                                if nxt < 16:
+                                    raise ValueError("invalid verneed link")
+                                pos += nxt
+                item["needed"] = sorted(set(item["needed"]))
+            except (ValueError, struct.error) as exc:
+                item["error"] = str(exc)
+    return result
+
+
 def native_evidence(stdout: str, stderr: str) -> dict:
     lines = (stdout + "\n" + stderr).splitlines()
     return {
@@ -403,6 +489,7 @@ def main():
                     try:
                         imports = arm64_dynamic_imports(apk)
                         print(f"[probe] MuPDF ARM64 dynamic imports: {json.dumps(imports)}", flush=True)
+                        print(f"[probe] MuPDF ARM64 version requirements: {json.dumps(arm64_version_requirements(apk))}", flush=True)
                     except (OSError, ValueError, struct.error, zipfile.BadZipFile) as exc:
                         print(f"[probe] MuPDF import audit unavailable: {exc}", flush=True)
             except Exception as e:

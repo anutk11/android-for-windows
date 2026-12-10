@@ -160,3 +160,21 @@ not make guest memory isolated, and guest errno/fenv fidelity is not
 claimed. Relocated import tests exercise both execution modes. This
 is independent of the still-unverified UMAXV APK gate; legacy
 libstdc++.so remains blocked rather than treated as a fake success.
+
+## Verified NDK gate and remaining dependency diagnostics
+
+Run 48459070743 passed all required Windows and Linux gates, including the
+actual Android NDK zlib/callback APK test. MuPDF remains blocked by legacy
+libstdc++.so. The probe now emits DT_NEEDED and GNU version-provider
+requirements from the original APK; a plain undefined-name list alone
+cannot determine the provider of each symbol. No legacy C++ dependency
+is allowlisted on that basis.
+
+The external AntennaPod ARM64 diagnostic additionally failed when
+RAND_bytes attempted to write through the missing __errno result (zero).
+MuPDF also imports __errno. Supply a stable, writable guest int per host
+thread, independently of UCRT errno numbering. Relocated import tests
+check cross-invocation persistence and isolation on a second host thread.
+This is storage only: translation of host errno values for every bridged
+libc operation is not implemented, nor is it a full guest pthread/TLS model.
+Both changes await CI.
