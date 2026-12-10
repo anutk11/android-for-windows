@@ -739,6 +739,93 @@ static void test_guest_fd_imports(void) {
     afw_arm64_set_jit(1);
 }
 
+typedef struct {
+    uint64_t lock, unlock, trylock;
+    int32_t *mutex;
+    int *counter;
+    int mode, ok;
+} mutex_test_thread;
+
+static int mutex_call(uint64_t pc, int32_t *m, uint64_t attr) {
+    uint64_t x[8] = {(uint64_t)(uintptr_t)m, attr}, r = UINT64_MAX;
+    int rc = afw_arm64_exec(pc, x, NULL, NULL, NULL, &r, NULL);
+    return rc ? -1 : (int32_t)r;
+}
+
+static void mutex_test_worker(void *ud) {
+    mutex_test_thread *p = (mutex_test_thread *)ud;
+    if (p->mode == 0) {
+        p->ok = mutex_call(p->trylock, p->mutex, 0) == 16 &&
+                mutex_call(p->unlock, p->mutex, 0) == 1;
+        return;
+    }
+    for (int i = 0; i < 32; ++i) {
+        if (mutex_call(p->lock, p->mutex, 0) != 0) return;
+        ++*p->counter;
+        if (mutex_call(p->unlock, p->mutex, 0) != 0) return;
+    }
+    p->ok = 1;
+}
+
+static void test_guest_mutex(void) {
+    const char *names[] = {"pthread_mutex_init", "pthread_mutex_lock",
+        "pthread_mutex_trylock", "pthread_mutex_unlock", "pthread_mutex_destroy"};
+    uint64_t pc[5] = {0};
+    int h[5], ok = 1;
+    for (int i = 0; i < 5; ++i) {
+        h[i] = load_checked_import(names[i], &pc[i]);
+        if (h[i] <= 0 || !pc[i]) ok = 0;
+    }
+    check("guest mutex imports relocated", ok);
+    if (ok) {
+        for (int jit = 0; jit <= 1; ++jit) {
+            afw_arm64_set_jit(jit);
+            int32_t buf[12] = {0}, attr = 1;
+            int32_t *m = buf + 1;
+            buf[0] = buf[11] = 0x12345678;
+            check("guest static normal mutex acquires", mutex_call(pc[1], m, 0) == 0);
+            check("guest trylock detects busy mutex", mutex_call(pc[2], m, 0) == 16);
+            check("guest recursive normal lock rejects deadlock", mutex_call(pc[1], m, 0) == 35);
+            check("guest destroy rejects locked mutex", mutex_call(pc[4], m, 0) == 16);
+            check("guest mutex owner releases", mutex_call(pc[3], m, 0) == 0);
+            check("guest mutex trylock acquires after release", mutex_call(pc[2], m, 0) == 0);
+            check("guest mutex releases again", mutex_call(pc[3], m, 0) == 0);
+            check("guest destroy marks unlocked mutex", mutex_call(pc[4], m, 0) == 0);
+            check("guest destroyed mutex rejects lock", mutex_call(pc[1], m, 0) == 22);
+            check("guest unsupported mutex attribute rejected",
+                  mutex_call(pc[0], m, (uint64_t)(uintptr_t)&attr) == 95);
+            check("guest mutex init resets 40-byte object",
+                  mutex_call(pc[0], m, 0) == 0 && m[0] == 0 &&
+                  buf[0] == 0x12345678 && buf[11] == 0x12345678);
+            m[0] = 0x4000;
+            check("guest recursive static initializer not silently treated as normal",
+                  mutex_call(pc[1], m, 0) == 22);
+        }
+        afw_arm64_set_jit(0);
+        int32_t m[10] = {0};
+        int counter = 0;
+        mutex_test_thread a = {pc[1], pc[3], pc[2], m, &counter, 0, 0};
+        afw_os_thread t1, t2;
+        int acquired = mutex_call(pc[1], m, 0) == 0;
+        int started = acquired && afw_os_thread_start(mutex_test_worker, &a, &t1) == 0;
+        int joined = started && afw_os_thread_join(t1) == 0;
+        check("guest mutex rejects non-owner unlock", joined && a.ok);
+        if (acquired) check("guest mutex owner releases after contention", mutex_call(pc[3], m, 0) == 0);
+        a.mode = 1; a.ok = 0;
+        mutex_test_thread b = a;
+        int s1 = afw_os_thread_start(mutex_test_worker, &a, &t1) == 0;
+        int s2 = afw_os_thread_start(mutex_test_worker, &b, &t2) == 0;
+        int j1 = s1 && afw_os_thread_join(t1) == 0;
+        int j2 = s2 && afw_os_thread_join(t2) == 0;
+        check("guest mutex serializes concurrent critical sections",
+              j1 && j2 && a.ok && b.ok && counter == 64);
+        check("guest concurrent mutex destroys", mutex_call(pc[4], m, 0) == 0);
+    }
+    for (int i = 0; i < 5; ++i) if (h[i] > 0)
+        check("guest mutex import unload", afw_arm64_unload(h[i]) == 0);
+    afw_arm64_set_jit(1);
+}
+
 static void test_sized_deallocation(void) {
     uint64_t alloc_pc = 0, aligned_pc = 0, free_pc[2] = {0};
     int ah = load_checked_import("malloc", &alloc_pc);
@@ -1913,6 +2000,7 @@ int main(void) {
     test_elf_dependencies();
     test_zlib_guest_layout();
     test_checked_imports();
+    test_guest_mutex();
     test_guest_fd_imports();
     test_guest_entropy();
     test_guest_errno();

@@ -206,6 +206,53 @@ static int arm64_pthread_once(uint64_t control, uint64_t target) {
     }
 }
 
+/* Imported private NORMAL mutexes only. Bionic LP64 reserves 40 bytes,
+ * aligned to four; the first word holds the state and the next the owner.
+ * Do not accept recursive/errorcheck/shared/PI layouts as normal mutexes.
+ * The owner word is used by this bridge even for NORMAL mutexes. */
+static int arm64_pthread_mutex(const char *name, uint64_t address, uint64_t attr) {
+    if (address < 4096 || (address & 3u) || address > UINT64_MAX - 40) return 22;
+    int32_t *state = (int32_t *)(uintptr_t)address;
+    int32_t *owner = state + 1;
+    int32_t tid = (int32_t)afw_os_current_tid();
+    if (!strcmp(name, "pthread_mutex_init")) {
+        int32_t flags = 0;
+        if (attr) {
+            if (attr < 4096 || (attr & 3u) || attr > UINT64_MAX - 4) return 22;
+            memcpy(&flags, (const void *)(uintptr_t)attr, sizeof flags);
+        }
+        if (flags != 0) return 95; /* ENOTSUP */
+        /* POSIX requires no concurrent use during init. */
+        memset(state, 0, 40);
+        return 0;
+    }
+    if (!strcmp(name, "pthread_mutex_destroy")) {
+        int32_t old = afw_os_atomic_cmpxchg_i32(state, 0, 0xffff);
+        return old == 0 ? 0 : old == 1 ? 16 : 22;
+    }
+    if (!strcmp(name, "pthread_mutex_unlock")) {
+        if (afw_os_atomic_load_i32(state) != 1 ||
+            afw_os_atomic_load_i32(owner) != tid) return 1; /* EPERM */
+        afw_os_atomic_store_i32(owner, 0);
+        afw_os_atomic_store_i32(state, 0);
+        afw_os_wake_address_all(state);
+        return 0;
+    }
+    int try_only = !strcmp(name, "pthread_mutex_trylock");
+    for (unsigned waits = 0;;) {
+        int32_t old = afw_os_atomic_cmpxchg_i32(state, 0, 1);
+        if (old == 0) {
+            afw_os_atomic_store_i32(owner, tid);
+            return 0;
+        }
+        if (old != 1) return 22;
+        if (try_only) return 16;
+        if (afw_os_atomic_load_i32(owner) == tid) return 35; /* EDEADLK */
+        if (waits++ >= 300) return 110; /* ETIMEDOUT, bounded compatibility wait */
+        afw_os_wait_i32_100ms(state, 1);
+    }
+}
+
 static _Thread_local unsigned g_zlib_callback_depth;
 static int arm64_zlib_guest_call(void *context, uint64_t target,
                                 const uint64_t args[3], uint64_t *result) {
@@ -1705,6 +1752,13 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx,
         return 0;
     }
 
+    if (!strcmp(nm, "pthread_mutex_init") || !strcmp(nm, "pthread_mutex_lock") ||
+        !strcmp(nm, "pthread_mutex_trylock") || !strcmp(nm, "pthread_mutex_unlock") ||
+        !strcmp(nm, "pthread_mutex_destroy")) {
+        c->x[0] = (uint64_t)arm64_pthread_mutex(nm, c->x[0], c->x[1]);
+        return 0;
+    }
+
     if (!strcmp(nm, "pthread_once")) {
         if (arm64_pthread_once(c->x[0], c->x[1])) {
             fprintf(stderr, "[arm64] pthread_once failed or timed out\n");
@@ -1956,9 +2010,7 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx,
             }
         }
         c->x[0] = 0;
-    } else if (strcmp(nm, "pthread_mutex_init") == 0 || strcmp(nm, "pthread_mutex_lock") == 0 ||
-               strcmp(nm, "pthread_mutex_trylock") == 0 || strcmp(nm, "pthread_mutex_unlock") == 0 ||
-               strcmp(nm, "pthread_mutex_destroy") == 0 || strcmp(nm, "__cxa_atexit") == 0 ||
+    } else if (strcmp(nm, "__cxa_atexit") == 0 ||
                strcmp(nm, "__cxa_finalize") == 0) {
         c->x[0] = 0;
     } else if (strcmp(nm, "__stack_chk_fail") == 0 || strcmp(nm, "abort") == 0) {

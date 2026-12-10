@@ -228,3 +228,20 @@ Tests exercise actual mapped AArch64 instructions, both execution modes,
 and a shared control on two host threads. Cancellation, fork, cross-ABI
 exceptions, arbitrary JNI reentry and full pthread mutex/rwlock support
 remain outside this implementation. The real APKs still need verification.
+
+## Imported private NORMAL pthread mutexes (pending CI)
+
+Replace the five former mutex success stubs with atomic acquire/release,
+owner checks, trylock, destruction and bounded wait-on-address. Bionic
+LP64 uses a 40-byte four-byte-aligned mutex; layout reference:
+https://android.googlesource.com/platform/bionic/+/c9a659c/libc/bionic/pthread_mutex.cpp.
+This bridge uses the owner word even for NORMAL mutexes and accepts only
+private default normal mutexes through its own import dispatch; do not
+mix with a native/inlined Bionic implementation. Other attributes fail
+explicitly. Recursive self-lock and a bounded wait return EDEADLK and
+ETIMEDOUT rather than indefinitely blocking the host; these are deliberate
+compatibility deviations from POSIX normal mutex semantics. No robust,
+process-shared, recursive, priority inheritance, condition variable or
+rwlock support is claimed. Guest pointers are still trusted in-process.
+Tests cover layout canaries, lifecycle, busy/non-owner errors and concurrent
+critical sections. The new code is not yet verified by CI.
