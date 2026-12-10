@@ -302,6 +302,8 @@ static int arm64_zlib_import(const char *name, uint64_t x[8], uint32_t image) {
         mode = name[0] == 'i' ? 1 : 2; op = 3;
     } else if (!strcmp(name, "inflateEnd") || !strcmp(name, "deflateEnd")) {
         mode = name[0] == 'i' ? 1 : 2; op = 4;
+    } else if (!strcmp(name, "deflateBound")) {
+        mode = 2; op = 6;
     } else if (!strcmp(name, "inflateSetDictionary") || !strcmp(name, "deflateSetDictionary")) {
         mode = name[0] == 'i' ? 1 : 2; op = 5;
     } else if (!strncmp(name, "inflate", 7) || !strncmp(name, "deflate", 7)) {
@@ -316,6 +318,7 @@ static int arm64_zlib_import(const char *name, uint64_t x[8], uint32_t image) {
     } else return 0;
     int rc = Z_STREAM_ERROR;
     if (x[0] < 4096 || (x[0] & 7) || x[0] > UINT64_MAX - sizeof(afw_arm64_z_stream)) {
+        if (op == 6) return -1;
         x[0] = (uint32_t)rc;
         return 1;
     }
@@ -347,6 +350,7 @@ static int arm64_zlib_import(const char *name, uint64_t x[8], uint32_t image) {
     }
     if (selected >= 0) g_zlib[selected].busy = 1;
     afw_fd_unlock();
+    uint64_t bound = 0;
     if (selected >= 0) {
         afw_zlib_bridge *b = &g_zlib[selected].bridge;
         if (op == 1) {
@@ -357,7 +361,8 @@ static int arm64_zlib_import(const char *name, uint64_t x[8], uint32_t image) {
             if ((!g->avail_in || (g->next_in >= 4096 && g->next_in <= UINT64_MAX - g->avail_in)) &&
                 g->next_out >= 4096 && g->next_out <= UINT64_MAX - g->avail_out)
                 rc = afw_zlib_step(b, g, (int32_t)x[1]);
-        } else if (op == 3) rc = afw_zlib_reset(b, g);
+        } else if (op == 6) rc = afw_zlib_bound(b, g, x[1], &bound);
+        else if (op == 3) rc = afw_zlib_reset(b, g);
         else if (op == 4) rc = afw_zlib_end(b, g);
         else if (op == 5 && (!((uint32_t)x[2]) ||
                    (x[1] >= 4096 && x[1] <= UINT64_MAX - (uint32_t)x[2])))
@@ -366,6 +371,14 @@ static int arm64_zlib_import(const char *name, uint64_t x[8], uint32_t image) {
         if (!b->mode) memset(&g_zlib[selected], 0, sizeof g_zlib[selected]);
         else g_zlib[selected].busy = 0;
         afw_fd_unlock();
+    }
+    if (op == 6) {
+        if (rc != 0) {
+            fprintf(stderr, "[arm64] deflateBound: invalid stream or unsupported length\n");
+            return -1;
+        }
+        x[0] = bound;
+        return 1;
     }
     x[0] = (uint32_t)rc;
     return 1;

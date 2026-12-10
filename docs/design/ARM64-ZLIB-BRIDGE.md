@@ -126,3 +126,14 @@ Run 48456503840's required APK gate instead failed on 0x2e205800,
 verified by LLVM disassembly as MVN v0.8b,v0.8b. The emulator now
 implements both legal SIMD byte vector widths with alias-safe output
 and upper-half clearing. Regression tests cover both execution modes.
+
+## deflateBound (pending CI)
+
+MuPDF's audited zlib imports now include a real implementation of its
+last identified missing zlib entry point, deflateBound. The bound uses
+the actual host stream configuration, not compressBound's default
+settings. Lengths above INT32_MAX and invalid or stale streams fail
+translation rather than returning a wrapped unsigned allocation size.
+Tests compare native zlib for raw, gzip, and zlib wrappers, nondefault
+window/memory settings, and boundary sizes, plus relocated import tests.
+The remaining legacy libstdc++.so dependency has not been enabled.

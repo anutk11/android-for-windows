@@ -114,7 +114,39 @@ static void test_dictionary_counters(void) {
     CHECK(inflateEnd(&native) == Z_OK);
 }
 
+static void test_bounds(void) {
+    const int windows[] = {15, -15, 31, 9};
+    for (size_t i = 0; i < sizeof windows / sizeof windows[0]; ++i) {
+        afw_zlib_bridge b = {0};
+        afw_arm64_z_stream g = {0}, wrong;
+        z_stream native = {0};
+        int br = afw_zlib_init(&b, &g, 51, 2, 6, windows[i], 5,
+                               Z_DEFAULT_STRATEGY, "1.2", 112);
+        int nr = deflateInit2(&native, 6, Z_DEFLATED, windows[i], 5, Z_DEFAULT_STRATEGY);
+        CHECK(br == Z_OK && nr == Z_OK);
+        if (br != Z_OK || nr != Z_OK) {
+            afw_zlib_dispose(&b);
+            if (nr == Z_OK) deflateEnd(&native);
+            continue;
+        }
+        const uint64_t sizes[] = {0, 1, 32768, 65537, INT32_MAX};
+        for (size_t k = 0; k < sizeof sizes / sizeof sizes[0]; ++k) {
+            uint64_t bound = 0;
+            CHECK(afw_zlib_bound(&b, &g, sizes[k], &bound) == 0 &&
+                  bound == (uint64_t)deflateBound(&native, (uLong)sizes[k]));
+        }
+        uint64_t unchanged = 123;
+        wrong = g;
+        CHECK(afw_zlib_bound(&b, &wrong, 10, &unchanged) == -1 && unchanged == 123);
+        CHECK(afw_zlib_bound(&b, &g, UINT64_C(0x100000000), &unchanged) == -1 && unchanged == 123);
+        CHECK(afw_zlib_end(&b, &g) == Z_OK);
+        CHECK(deflateEnd(&native) == Z_OK);
+        CHECK(afw_zlib_bound(&b, &g, 10, &unchanged) == -1 && unchanged == 123);
+    }
+}
+
 int main(void) {
+    test_bounds();
     test_callbacks();
     test_dictionary_counters();
     const uint8_t plain[] = "AFW zlib stream: fragmented input and output, LP64 counters";

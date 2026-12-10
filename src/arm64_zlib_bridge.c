@@ -166,6 +166,19 @@ int afw_zlib_dictionary(afw_zlib_bridge *b, afw_arm64_z_stream *g,
     return rc;
 }
 
+int afw_zlib_bound(afw_zlib_bridge *b, afw_arm64_z_stream *g,
+                   uint64_t length, uint64_t *out) {
+    /* Do not narrow or allow a 32-bit host bound to wrap. For supported
+     * stream configurations and inputs <= INT32_MAX the zlib overhead
+     * fits in uLong even on LLP64. */
+    if (!out || !owned(b, g) || b->mode != 2 || b->callback_failed ||
+        length > INT32_MAX) return -1;
+    uint64_t bound = (uint64_t)deflateBound(&b->host, (uLong)length);
+    if (bound < length) return -1;
+    *out = bound;
+    return 0;
+}
+
 int afw_zlib_end(afw_zlib_bridge *b, afw_arm64_z_stream *g) {
     if (!owned(b, g)) return Z_STREAM_ERROR;
     int rc = b->mode == 1 ? inflateEnd(&b->host) : deflateEnd(&b->host);

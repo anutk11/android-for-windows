@@ -474,6 +474,36 @@ static void test_zlib_import_dispatch(void) {
         if (handles[i] > 0) check("zlib import fixture unload", afw_arm64_unload(handles[i]) == 0);
 }
 
+static void test_zlib_bound_import(void) {
+    const char *names[] = {"deflateInit_", "deflateBound", "deflateEnd"};
+    int handles[3], ok = 1;
+    uint64_t pc[3] = {0};
+    for (int i = 0; i < 3; ++i) {
+        handles[i] = load_checked_import(names[i], &pc[i]);
+        if (handles[i] <= 0 || !pc[i]) ok = 0;
+    }
+    check("deflateBound import relocated", ok);
+    if (ok) {
+        afw_arm64_z_stream g = {0};
+        uint64_t x[8] = {(uint64_t)(uintptr_t)&g, 6, (uint64_t)(uintptr_t)"1.2", 112}, r = 0;
+        int rc = afw_arm64_exec(pc[0], x, NULL, NULL, NULL, &r, NULL);
+        check("bound stream init", rc == 0 && (int32_t)r == Z_OK);
+        if (rc == 0 && (int32_t)r == Z_OK) {
+            x[1] = 32768;
+            check("deflateBound import returns unsigned bound",
+                  afw_arm64_exec(pc[1], x, NULL, NULL, NULL, &r, NULL) == 0 && r > x[1] && r < 65536);
+            x[1] = UINT64_C(0x100000000);
+            check("oversized bound fails rather than returning a wrapped size",
+                  afw_arm64_exec(pc[1], x, NULL, NULL, NULL, &r, NULL) == -12);
+            check("bound stream end", afw_arm64_exec(pc[2], x, NULL, NULL, NULL, &r, NULL) == 0 && (int32_t)r == Z_OK);
+            x[1] = 10;
+            check("bound rejects stale stream", afw_arm64_exec(pc[1], x, NULL, NULL, NULL, &r, NULL) == -12);
+        }
+    }
+    for (int i = 0; i < 3; ++i) if (handles[i] > 0)
+        check("bound import fixture unload", afw_arm64_unload(handles[i]) == 0);
+}
+
 static void test_sized_deallocation(void) {
     uint64_t alloc_pc = 0, aligned_pc = 0, free_pc[2] = {0};
     int ah = load_checked_import("malloc", &alloc_pc);
@@ -1573,6 +1603,7 @@ int main(void) {
     test_checked_imports();
     test_sized_deallocation();
     test_zlib_import_dispatch();
+    test_zlib_bound_import();
     test_zlib_guest_callbacks();
     test_zlib_needed();
     test_fused_rounding();

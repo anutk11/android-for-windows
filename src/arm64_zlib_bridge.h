@@ -35,6 +35,10 @@ int afw_zlib_step(afw_zlib_bridge *b, afw_arm64_z_stream *g, int flush);
 int afw_zlib_reset(afw_zlib_bridge *b, afw_arm64_z_stream *g);
 int afw_zlib_dictionary(afw_zlib_bridge *b, afw_arm64_z_stream *g,
                         const uint8_t *dictionary, uint32_t length);
+/* Return 0 and publish a valid unsigned bound, or -1 without modifying out.
+ * Bound queries above INT32_MAX are not yet supported on LLP64. */
+int afw_zlib_bound(afw_zlib_bridge *b, afw_arm64_z_stream *g,
+                   uint64_t length, uint64_t *out);
 int afw_zlib_end(afw_zlib_bridge *b, afw_arm64_z_stream *g);
 void afw_zlib_dispose(afw_zlib_bridge *b);
 #endif
