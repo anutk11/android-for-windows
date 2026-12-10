@@ -15,6 +15,7 @@
 #include "../src/arm64_emu.h"
 #include "../src/arm64_bitmap_pixels.h"
 #include "../src/arm64_zlib_abi.h"
+#include "../src/fd.h"
 #include <zlib.h>
 
 static int g_pass = 0, g_fail = 0;
@@ -678,6 +679,63 @@ static void test_guest_entropy(void) {
     }
     for (int i = 0; i < 4; ++i) if (h[i] > 0)
         check("guest entropy fixture unload", afw_arm64_unload(h[i]) == 0);
+    afw_arm64_set_jit(1);
+}
+
+static void test_guest_fd_imports(void) {
+    static const char *names[] = {"open", "read", "__read_chk", "close", "lseek", "write", "__errno"};
+    int h[7], ok = 1;
+    uint64_t pc[7] = {0};
+    for (int i = 0; i < 7; ++i) {
+        h[i] = load_checked_import(names[i], &pc[i]);
+        if (h[i] <= 0 || !pc[i]) ok = 0;
+    }
+    check("guest FD imports relocated", ok);
+    if (ok) {
+        uint64_t e = 0, r = 0;
+        int rc = afw_arm64_exec(pc[6], NULL, NULL, NULL, NULL, &e, NULL);
+        if (!rc && e >= 4096) {
+            int32_t *err = (int32_t *)(uintptr_t)e, saved = *err;
+            for (int jit = 0; jit <= 1; ++jit) {
+                afw_arm64_set_jit(jit);
+                uint64_t x[8] = {(uint64_t)(uintptr_t)"/dev/urandom", 0x80000};
+                rc = afw_arm64_exec(pc[0], x, NULL, NULL, NULL, &r, NULL);
+                check("guest opens OS-backed urandom", rc == 0 && r < AFW_MAX_FDS);
+                if (rc || r >= AFW_MAX_FDS) continue;
+                int64_t fd = (int64_t)r;
+                uint8_t a[18], b[18], unchanged[16];
+                memset(a, 0xa5, sizeof a); memset(b, 0xa5, sizeof b);
+                memset(unchanged, 0xa5, sizeof unchanged);
+                x[0] = (uint64_t)fd; x[1] = (uint64_t)(uintptr_t)(a + 1); x[2] = 16; x[3] = 16;
+                check("guest checked read returns real bytes",
+                    afw_arm64_exec(pc[2], x, NULL, NULL, NULL, &r, NULL) == 0 && r == 16 &&
+                    a[0] == 0xa5 && a[17] == 0xa5 && memcmp(a + 1, unchanged, 16));
+                x[1] = (uint64_t)(uintptr_t)(b + 1); x[3] = 15;
+                check("guest checked read rejects overflow before write",
+                    afw_arm64_exec(pc[2], x, NULL, NULL, NULL, &r, NULL) == -12 &&
+                    !memcmp(b + 1, unchanged, 16));
+                check("shared FD table produces fresh entropy",
+                    afw_fd_read(fd, b + 1, 16) == 16 &&
+                    b[0] == 0xa5 && b[17] == 0xa5 && memcmp(a + 1, b + 1, 16));
+                check("read-only urandom rejects writes",
+                    afw_arm64_exec(pc[5], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                    r == UINT64_MAX && *err == 9);
+                x[1] = 0; x[2] = 0;
+                check("guest random device seek",
+                    afw_arm64_exec(pc[4], x, NULL, NULL, NULL, &r, NULL) == 0 && r == 0);
+                check("guest closes shared FD",
+                    afw_arm64_exec(pc[3], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                    (int32_t)r == 0 && afw_fd_read(fd, a, 1) == -9);
+                x[1] = (uint64_t)(uintptr_t)a; x[2] = 1;
+                check("guest read closed FD translates EBADF",
+                    afw_arm64_exec(pc[1], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                    r == UINT64_MAX && *err == 9);
+            }
+            *err = saved;
+        } else check("guest FD errno available", 0);
+    }
+    for (int i = 0; i < 7; ++i) if (h[i] > 0)
+        check("guest FD fixture unload", afw_arm64_unload(h[i]) == 0);
     afw_arm64_set_jit(1);
 }
 
@@ -1778,6 +1836,7 @@ int main(void) {
     test_elf_dependencies();
     test_zlib_guest_layout();
     test_checked_imports();
+    test_guest_fd_imports();
     test_guest_entropy();
     test_guest_errno();
     test_mupdf_math_imports();

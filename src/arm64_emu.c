@@ -6,6 +6,7 @@
 #include "arm64_cpu.h"
 #include "arm64_jit.h"
 #include "arm64_zlib_bridge.h"
+#include "fd.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1671,6 +1672,43 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx,
         } else if (!arc) {
             c->x[0] = entropy ? 0 : len;
         }
+        return 0;
+    }
+
+    /* Reuse the runtime FD table; never reinterpret a guest int as a
+     * host HANDLE or FILE*. Translate Linux negative errno to libc -1.
+     * Restrict open flags to those shared by AArch64 and x86-64. */
+    if (!strcmp(nm, "open") || !strcmp(nm, "open64") || !strcmp(nm, "openat") ||
+        !strcmp(nm, "close") || !strcmp(nm, "read") || !strcmp(nm, "__read_chk") ||
+        !strcmp(nm, "write") || !strcmp(nm, "__write_chk") ||
+        !strcmp(nm, "lseek") || !strcmp(nm, "lseek64")) {
+        int64_t result;
+        if (!strcmp(nm, "open") || !strcmp(nm, "open64") || !strcmp(nm, "openat")) {
+            int at = !strcmp(nm, "openat");
+            uint64_t path = c->x[at ? 1 : 0];
+            uint32_t flags = (uint32_t)c->x[at ? 2 : 1];
+            const uint32_t common_flags = 3u | 0x40u | 0x80u | 0x100u |
+                                          0x200u | 0x400u | 0x80000u;
+            if (path < 4096) result = -14;
+            else if (flags & ~common_flags) result = -22;
+            else result = afw_fd_openat(at ? (int32_t)c->x[0] : -100,
+                (const char *)(uintptr_t)path, flags, (uint32_t)c->x[at ? 3 : 2]);
+        } else if (!strcmp(nm, "close")) {
+            result = afw_fd_close((int32_t)c->x[0]);
+        } else if (!strcmp(nm, "lseek") || !strcmp(nm, "lseek64")) {
+            result = afw_fd_lseek((int32_t)c->x[0], (int64_t)c->x[1], (int32_t)c->x[2]);
+        } else {
+            uint64_t ptr = c->x[1], len = c->x[2];
+            if (nm[0] == '_' && len > c->x[3]) goto fortify_failure;
+            if (len && (ptr < 4096 || ptr > UINT64_MAX - len)) result = -14;
+            else if (!strcmp(nm, "read") || !strcmp(nm, "__read_chk"))
+                result = afw_fd_read((int32_t)c->x[0], (void *)(uintptr_t)ptr, len);
+            else result = afw_fd_write((int32_t)c->x[0], (const void *)(uintptr_t)ptr, len);
+        }
+        if (result < 0) {
+            g_arm64_guest_errno = (int32_t)-result;
+            c->x[0] = UINT64_MAX;
+        } else c->x[0] = (uint64_t)result;
         return 0;
     }
 

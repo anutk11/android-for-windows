@@ -471,7 +471,7 @@ jobs:
           cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra \
              -o out/gles_test tools/gles_test.c src/gles_host.c -lm
           cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra -pthread \
-             -o out/arm64_emu_test tools/arm64_emu_test.c src/arm64_emu.c src/arm64_jit.c src/arm64_zlib_bridge.c src/platform.c -lm -lz
+             -o out/arm64_emu_test tools/arm64_emu_test.c src/arm64_emu.c src/arm64_jit.c src/arm64_zlib_bridge.c src/fd.c src/platform.c -lm -lz
           cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra -pthread \
              -o out/sqlite_test tools/sqlite_test.c src/sqlite_host.c src/platform.c -lsqlite3
           cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra \
@@ -867,7 +867,7 @@ jobs:
           out\gles_test.exe
           if errorlevel 1 exit /b 1
           if not exist out\a64obj mkdir out\a64obj
-          clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS -Iout\zlib-src /Fe:out\arm64_emu_test.exe /Foout\a64obj\ tools\arm64_emu_test.c src\arm64_emu.c src\arm64_jit.c src\arm64_zlib_bridge.c src\platform.c out\afw-zlib.lib /link synchronization.lib
+          clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS -Iout\zlib-src /Fe:out\arm64_emu_test.exe /Foout\a64obj\ tools\arm64_emu_test.c src\arm64_emu.c src\arm64_jit.c src\arm64_zlib_bridge.c src\fd.c src\platform.c out\afw-zlib.lib /link synchronization.lib
           if errorlevel 1 exit /b 1
           out\arm64_emu_test.exe
           if errorlevel 1 exit /b 1

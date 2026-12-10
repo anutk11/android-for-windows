@@ -198,3 +198,18 @@ reported as successful. Guest pointers remain trusted, not isolated.
 Relocated import tests cover buffer boundaries, distinct output, zero
 length and errors in both modes. These tests are not a randomness proof.
 The real AntennaPod and MuPDF diagnoses remain unresolved.
+
+## ARM64 shared FD imports (pending CI)
+
+Route open/open64/openat, close, read/write, checked read/write and
+lseek/lseek64 through the existing runtime FD table. Linux negative
+errno becomes libc -1 and guest errno. Open accepts only the shared
+flag subset; architecture-specific flags and stat structure marshalling
+are not implemented. The shared table now provides a read-only virtual
+/dev/urandom using the OS CSPRNG, never a fake zero-byte success or a
+predictable generator. This is deliberately not a complete Linux device
+emulation. Tests use real relocations, checked read failure, shared FD
+ownership, error translation and both execution modes. Host paths and
+pointers remain trusted under the existing runtime model. AntennaPod
+still needs additional imports and real APK verification; libstdc++.so
+remains unresolved.
