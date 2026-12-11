@@ -17,10 +17,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <utility>
 #include <string>
 #include <type_traits>
 #include <vector>
 #include "../src/arm64_emu.h"
+#include "../src/arm64_bitmap_pixels.h"
 
 struct AfwHostEvent {
     int32_t type;
@@ -204,10 +207,15 @@ static fn_gles_draw_arrays     g_gles_draw_arrays = nullptr;
 static fn_gles_get_error       g_gles_get_error = nullptr;
 
 static fn_arm64_load           g_arm64_load = nullptr;
+static fn_arm64_load           g_arm64_load_with_needed = nullptr;
 static fn_arm64_unload         g_arm64_unload = nullptr;
+static decltype(&afw_arm64_unload_with_hook) g_arm64_unload_with_hook = nullptr;
 static fn_arm64_sym            g_arm64_sym = nullptr;
+static decltype(&afw_arm64_list_exports) g_arm64_list_exports = nullptr;
 static fn_arm64_exec           g_arm64_exec = nullptr;
 static decltype(&afw_arm64_exec_raw) g_arm64_exec_raw = nullptr;
+static decltype(&afw_arm64_pin_native) g_arm64_pin_native = nullptr;
+static decltype(&afw_arm64_unpin_native) g_arm64_unpin_native = nullptr;
 static decltype(&afw_arm64_pack_jni_args) g_arm64_pack_jni_args = nullptr;
 static fn_net_resolve_host     g_net_resolve_host = nullptr;
 static fn_sqlite_open          g_sqlite_open = nullptr;
@@ -295,10 +303,15 @@ static bool resolve_host_shims() {
     g_gles_get_error       = reinterpret_cast<fn_gles_get_error>(dlsym(RTLD_DEFAULT, "__afw_gles_get_error"));
 
     g_arm64_load           = reinterpret_cast<fn_arm64_load>(dlsym(RTLD_DEFAULT, "__afw_arm64_load"));
+    g_arm64_load_with_needed = reinterpret_cast<fn_arm64_load>(dlsym(RTLD_DEFAULT, "__afw_arm64_load_with_needed"));
     g_arm64_unload         = reinterpret_cast<fn_arm64_unload>(dlsym(RTLD_DEFAULT, "__afw_arm64_unload"));
+    g_arm64_unload_with_hook = reinterpret_cast<decltype(g_arm64_unload_with_hook)>(dlsym(RTLD_DEFAULT, "__afw_arm64_unload_with_hook"));
     g_arm64_sym            = reinterpret_cast<fn_arm64_sym>(dlsym(RTLD_DEFAULT, "__afw_arm64_sym"));
+    g_arm64_list_exports = reinterpret_cast<decltype(g_arm64_list_exports)>(dlsym(RTLD_DEFAULT, "__afw_arm64_list_exports"));
     g_arm64_exec           = reinterpret_cast<fn_arm64_exec>(dlsym(RTLD_DEFAULT, "__afw_arm64_exec"));
     g_arm64_exec_raw = reinterpret_cast<decltype(g_arm64_exec_raw)>(dlsym(RTLD_DEFAULT, "__afw_arm64_exec_raw"));
+    g_arm64_pin_native = reinterpret_cast<decltype(g_arm64_pin_native)>(dlsym(RTLD_DEFAULT, "__afw_arm64_pin_native"));
+    g_arm64_unpin_native = reinterpret_cast<decltype(g_arm64_unpin_native)>(dlsym(RTLD_DEFAULT, "__afw_arm64_unpin_native"));
     g_arm64_pack_jni_args = reinterpret_cast<decltype(g_arm64_pack_jni_args)>(dlsym(RTLD_DEFAULT, "__afw_arm64_pack_jni_args"));
     g_net_resolve_host     = reinterpret_cast<fn_net_resolve_host>(dlsym(RTLD_DEFAULT, "__afw_net_resolve_host"));
     g_sqlite_open          = reinterpret_cast<fn_sqlite_open>(dlsym(RTLD_DEFAULT, "__afw_sqlite_open"));
@@ -1035,6 +1048,51 @@ struct Arm64MethodEntry {
     jobjectArray parameter_types;
 };
 
+struct Arm64FieldEntry {
+    jfieldID id;
+    jclass owner;
+    jclass reference_type;
+    char kind;
+    bool is_static;
+};
+
+struct Arm64NativeSpec {
+    std::string name, descriptor;
+    uint64_t target;
+    Arm64MethodEntry signature;
+    jclass return_type;
+};
+
+struct Arm64NativeBatch {
+    jclass owner;
+    std::vector<Arm64NativeSpec> methods;
+};
+
+/* Serialize native bitmap leases across invocations; Java-side mutation
+ * is detected on unlock via generation and backing-array identity. */
+static std::mutex g_arm64_bitmap_mutex;
+static jobject g_arm64_bitmap_pins[32] = {};
+static jobject arm64_bitmap_pin(JNIEnv *env, jobject bitmap) {
+    std::lock_guard<std::mutex> lock(g_arm64_bitmap_mutex);
+    jobject *empty = nullptr;
+    for (auto &pin : g_arm64_bitmap_pins) {
+        if (pin && env->IsSameObject(pin, bitmap)) return nullptr;
+        if (!pin && !empty) empty = &pin;
+    }
+    if (!empty) return nullptr;
+    *empty = env->NewGlobalRef(bitmap);
+    return *empty;
+}
+static void arm64_bitmap_unpin(JNIEnv *env, jobject pin) {
+    std::lock_guard<std::mutex> lock(g_arm64_bitmap_mutex);
+    for (auto &entry : g_arm64_bitmap_pins) {
+        if (entry != pin) continue;
+        entry = nullptr;
+        env->DeleteGlobalRef(pin);
+        return;
+    }
+}
+
 struct Arm64ReferenceCall {
     JNIEnv *env;
     jclass bridge_class;
@@ -1042,20 +1100,164 @@ struct Arm64ReferenceCall {
     uint64_t known[512];
     bool deletable[512];
     size_t used;
-    Arm64MethodEntry methods[128];
-    size_t method_count;
+    struct { uint64_t token; jobject pin; } globals[512];
+    size_t global_count;
+    bool initializing;
+    jint library_handle;
+    std::vector<Arm64NativeBatch> registration_batches;
+    size_t registration_total;
+    bool named_exports;
+    // Copy-based primitive array leases scoped to this guest invocation.
+    // One shared slot and byte budget across all eight primitive kinds.
+    struct ArrayLease { jarray array; void *buffer; jsize length; size_t bytes; char kind; bool critical; };
+    ArrayLease array_leases[128] = {};
+    struct StringLease { jstring string; void *buffer; size_t bytes; char kind; };
+    StringLease string_leases[128] = {};
+    // Retain Java-owned direct storage through the current invocation.
+    jobject direct_buffer_pins[128] = {};
+    struct BitmapLease {
+        jobject bitmap; // global pin owned by registry until unlock/cleanup
+        jintArray array;
+        uint32_t info[5];
+        jint generation;
+        jint *argb;
+        uint8_t *rgba;
+        size_t count;
+        size_t bytes;
+    };
+    BitmapLease bitmap_leases[8] = {};
+    ~Arm64ReferenceCall() {
+        for (auto &lease : array_leases) {
+            if (lease.array) env->DeleteLocalRef(lease.array);
+            std::free(lease.buffer);
+        }
+        for (auto &lease : string_leases) {
+            if (lease.string) env->DeleteLocalRef(lease.string);
+            std::free(lease.buffer);
+        }
+        for (auto pin : direct_buffer_pins) if (pin) env->DeleteLocalRef(pin);
+        for (auto &lease : bitmap_leases) {
+            if (lease.array) env->DeleteLocalRef(lease.array);
+            if (lease.bitmap) arm64_bitmap_unpin(env, lease.bitmap);
+            std::free(lease.argb);
+            std::free(lease.rgba);
+        }
+    }
 };
 
-static bool arm64_known_ref(const Arm64ReferenceCall *ctx, uint64_t ref) {
-    if (!ref) return true;
-    for (size_t i = 0; i < ctx->used; ++i)
-        if (ctx->known[i] == ref) return true;
+/* VM-wide strong references use opaque, never-recycled guest tokens.
+ * Pin a local copy under the registry lock before use so a concurrent
+ * DeleteGlobalRef cannot free an ART handle currently in a callback.
+ * Tokens are not pointers and must never be passed directly to ART. */
+static constexpr uint64_t kArm64GlobalTag = UINT64_C(0xaf64000000000000);
+static constexpr uint64_t kArm64GlobalMask = UINT64_C(0xffff000000000000);
+static std::mutex g_arm64_global_lock;
+static struct { uint64_t token; jobject ref; const Arm64ReferenceCall *init_owner; } g_arm64_globals[512];
+static uint64_t g_arm64_global_next = 1;
+
+static bool arm64_global_token(uint64_t bits) {
+    return (bits & kArm64GlobalMask) == kArm64GlobalTag;
+}
+
+static bool arm64_new_global(Arm64ReferenceCall *ctx, jobject obj, uint64_t *out) {
+    *out = 0;
+    if (!obj) return true;
+    std::lock_guard<std::mutex> lock(g_arm64_global_lock);
+    for (auto &entry : g_arm64_globals) {
+        if (entry.token) continue;
+        if (g_arm64_global_next > ~kArm64GlobalMask) return false;
+        jobject ref = ctx->env->NewGlobalRef(obj);
+        if (!ref || ctx->env->ExceptionCheck()) return ctx->env->ExceptionCheck();
+        entry.ref = ref;
+        entry.init_owner = ctx->initializing ? ctx : nullptr;
+        entry.token = kArm64GlobalTag | g_arm64_global_next++;
+        *out = entry.token;
+        return true;
+    }
     return false;
+}
+
+static bool arm64_delete_global(JNIEnv *env, uint64_t token) {
+    if (!token) return true;
+    std::lock_guard<std::mutex> lock(g_arm64_global_lock);
+    for (auto &entry : g_arm64_globals) {
+        if (entry.token != token) continue;
+        env->DeleteGlobalRef(entry.ref);
+        entry.ref = nullptr;
+        entry.init_owner = nullptr;
+        entry.token = 0;
+        return true;
+    }
+    return false;
+}
+
+static void arm64_finish_init_globals(Arm64ReferenceCall *ctx, bool success) {
+    std::lock_guard<std::mutex> lock(g_arm64_global_lock);
+    for (auto &entry : g_arm64_globals) {
+        if (entry.init_owner != ctx) continue;
+        entry.init_owner = nullptr;
+        if (!success) {
+            ctx->env->DeleteGlobalRef(entry.ref);
+            entry.ref = nullptr;
+            entry.token = 0;
+        }
+    }
+}
+
+static bool arm64_resolve_ref(Arm64ReferenceCall *ctx, uint64_t bits, jobject *out) {
+    *out = nullptr;
+    if (!bits) return true;
+    if (arm64_global_token(bits)) {
+        std::lock_guard<std::mutex> lock(g_arm64_global_lock);
+        for (const auto &entry : g_arm64_globals) {
+            if (entry.token != bits) continue;
+            for (size_t i = 0; i < ctx->global_count; ++i) {
+                if (ctx->globals[i].token == bits) {
+                    *out = ctx->globals[i].pin;
+                    return true;
+                }
+            }
+            if (ctx->global_count == sizeof ctx->globals / sizeof ctx->globals[0])
+                return false;
+            jobject pin = ctx->env->NewLocalRef(entry.ref);
+            if (!pin || ctx->env->ExceptionCheck()) return false;
+            ctx->globals[ctx->global_count].token = bits;
+            ctx->globals[ctx->global_count++].pin = pin;
+            *out = pin;
+            return true;
+        }
+        return false;
+    }
+    for (size_t i = 0; i < ctx->used; ++i) {
+        if (ctx->known[i] == bits) {
+            *out = reinterpret_cast<jobject>(static_cast<uintptr_t>(bits));
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool arm64_known_ref(Arm64ReferenceCall *ctx, uint64_t ref) {
+    jobject resolved;
+    return arm64_resolve_ref(ctx, ref, &resolved);
+}
+
+static jobject arm64_object(Arm64ReferenceCall *ctx, uint64_t bits) {
+    // The caller has already validated the token and pinned its referent.
+    if (arm64_global_token(bits)) {
+        for (size_t i = 0; i < ctx->global_count; ++i)
+            if (ctx->globals[i].token == bits) return ctx->globals[i].pin;
+        return nullptr;
+    }
+    return reinterpret_cast<jobject>(static_cast<uintptr_t>(bits));
 }
 
 static bool arm64_track_ref(Arm64ReferenceCall *ctx, uint64_t ref,
                             bool deletable = false) {
-    if (arm64_known_ref(ctx, ref)) return true;
+    if (!ref) return true;
+    if (arm64_global_token(ref)) return false;
+    for (size_t i = 0; i < ctx->used; ++i)
+        if (ctx->known[i] == ref) return true;
     if (ctx->used == sizeof ctx->known / sizeof ctx->known[0]) return false;
     ctx->known[ctx->used] = ref;
     ctx->deletable[ctx->used++] = deletable;
@@ -1063,14 +1265,11 @@ static bool arm64_track_ref(Arm64ReferenceCall *ctx, uint64_t ref,
 }
 
 /* Only refs created within the guest call may be explicitly deleted.
- * Keep the initial receiver/arguments and lookup classes live: a cached
- * method entry retains the actual lookup-class handle. Reject rather than
- * handing an invalid or stale handle to ART. */
+ * Keep the initial receiver/arguments live. Cached members now have
+ * independent global class roots, so their lookup locals may be deleted.
+ * Reject invalid or stale handles rather than handing them to ART. */
 static bool arm64_delete_ref(Arm64ReferenceCall *ctx, uint64_t ref) {
     if (!ref) return true;
-    for (size_t i = 0; i < ctx->method_count; ++i)
-        if (reinterpret_cast<uintptr_t>(ctx->methods[i].owner) == ref)
-            return false;
     for (size_t i = 0; i < ctx->used; ++i) {
         if (ctx->known[i] != ref) continue;
         if (!ctx->deletable[i]) return false;
@@ -1083,16 +1282,60 @@ static bool arm64_delete_ref(Arm64ReferenceCall *ctx, uint64_t ref) {
     return false;
 }
 
-/* Standard bootstrap classes only; no app class-loader lookup is implied.
- * A known local handle can still have the wrong JNI type. Check before
- * passing it to ART's typed string/array/Class entry points. */
+/* Bootstrap identities are VM-wide. Initialize once on the launcher
+ * thread before any app runs, publish only a complete immutable cache.
+ * The launcher owns one VM and exits the process at shutdown; these
+ * twelve global references live for that VM's lifetime. Never expose
+ * cache handles to guest code or mix them with app class-loader lookup. */
+static struct {
+    const char *name;
+    jclass ref;
+} g_arm64_bootstrap[] = {
+    {"java/lang/Class", nullptr}, {"java/lang/String", nullptr},
+    {"java/lang/Throwable", nullptr}, {"[Ljava/lang/Object;", nullptr},
+    {"[Z", nullptr}, {"[B", nullptr}, {"[C", nullptr}, {"[S", nullptr},
+    {"[I", nullptr}, {"[J", nullptr}, {"[F", nullptr}, {"[D", nullptr}
+};
+
+static bool arm64_init_bootstrap(JNIEnv *env) {
+    for (auto &entry : g_arm64_bootstrap) {
+        jclass local = env->FindClass(entry.name);
+        if (local && !env->ExceptionCheck())
+            entry.ref = static_cast<jclass>(env->NewGlobalRef(local));
+        if (local) env->DeleteLocalRef(local);
+        if (!entry.ref || env->ExceptionCheck()) {
+            // Roll back every partial entry; the optional cache must not
+            // prevent startup. The caller clears/reports the init exception.
+            for (auto &old : g_arm64_bootstrap) {
+                if (old.ref) env->DeleteGlobalRef(old.ref);
+                old.ref = nullptr;
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+static jclass arm64_bootstrap_class(JNIEnv *env, const char *name, bool *local) {
+    for (const auto &entry : g_arm64_bootstrap) {
+        if (entry.ref && std::strcmp(entry.name, name) == 0) {
+            *local = false;
+            return entry.ref;
+        }
+    }
+    *local = true;
+    return env->FindClass(name);
+}
+
+/* A known local handle can still have the wrong JNI type. */
 static bool arm64_ref_is(Arm64ReferenceCall *ctx, uint64_t bits, const char *name) {
     if (!bits || !arm64_known_ref(ctx, bits)) return false;
-    jclass cls = ctx->env->FindClass(name);
-    if (!cls) return false;
+    bool local = false;
+    jclass cls = arm64_bootstrap_class(ctx->env, name, &local);
+    if (!cls || ctx->env->ExceptionCheck()) return false;
     bool yes = ctx->env->IsInstanceOf(
-        reinterpret_cast<jobject>(static_cast<uintptr_t>(bits)), cls) == JNI_TRUE;
-    ctx->env->DeleteLocalRef(cls);
+        arm64_object(ctx, bits), cls) == JNI_TRUE;
+    if (local) ctx->env->DeleteLocalRef(cls);
     return yes && !ctx->env->ExceptionCheck();
 }
 
@@ -1137,6 +1380,87 @@ static bool arm64_method_signature(const char *sig, Arm64MethodEntry *entry) {
         return false;
     entry->argument_count = n;
     return true;
+}
+
+/* JNI IDs are not local references. Keep their metadata immutable and
+ * VM-wide, rooting the actual lookup class and reflected reference types.
+ * Opaque guest tokens distinguish lookup classes even when ART uses the
+ * same underlying ID for inherited members. Slots are never recycled.
+ * This deliberately pins classes until process exit; no class unloading
+ * or unbounded ID growth is supported by this launcher. */
+static constexpr size_t kArm64MemberLimit = 1024;
+static constexpr uint64_t kArm64MethodTag = UINT64_C(0xaf65000000000000);
+static constexpr uint64_t kArm64FieldTag = UINT64_C(0xaf66000000000000);
+static std::mutex g_arm64_member_lock;
+static Arm64MethodEntry g_arm64_methods[kArm64MemberLimit];
+static Arm64FieldEntry g_arm64_fields[kArm64MemberLimit];
+static size_t g_arm64_method_count, g_arm64_field_count;
+
+static uint64_t arm64_save_method(JNIEnv *env, const Arm64MethodEntry &entry) {
+    std::lock_guard<std::mutex> lock(g_arm64_member_lock);
+    for (size_t i = 0; i < g_arm64_method_count; ++i) {
+        const auto &old = g_arm64_methods[i];
+        if (old.id == entry.id && old.is_static == entry.is_static &&
+            old.is_constructor == entry.is_constructor &&
+            env->IsSameObject(old.owner, entry.owner))
+            return kArm64MethodTag | (i + 1);
+    }
+    if (g_arm64_method_count == kArm64MemberLimit) return 0;
+    Arm64MethodEntry saved = entry;
+    saved.owner = static_cast<jclass>(env->NewGlobalRef(entry.owner));
+    if (!saved.owner || env->ExceptionCheck()) {
+        if (saved.owner) env->DeleteGlobalRef(saved.owner);
+        return 0;
+    }
+    saved.parameter_types = entry.parameter_types ? static_cast<jobjectArray>(
+        env->NewGlobalRef(entry.parameter_types)) : nullptr;
+    if (env->ExceptionCheck() || (entry.parameter_types && !saved.parameter_types)) {
+        if (saved.parameter_types) env->DeleteGlobalRef(saved.parameter_types);
+        env->DeleteGlobalRef(saved.owner);
+        return 0;
+    }
+    g_arm64_methods[g_arm64_method_count++] = saved;
+    return kArm64MethodTag | g_arm64_method_count;
+}
+
+static uint64_t arm64_save_field(JNIEnv *env, const Arm64FieldEntry &entry) {
+    std::lock_guard<std::mutex> lock(g_arm64_member_lock);
+    for (size_t i = 0; i < g_arm64_field_count; ++i) {
+        const auto &old = g_arm64_fields[i];
+        if (old.id == entry.id && old.is_static == entry.is_static &&
+            env->IsSameObject(old.owner, entry.owner))
+            return kArm64FieldTag | (i + 1);
+    }
+    if (g_arm64_field_count == kArm64MemberLimit) return 0;
+    Arm64FieldEntry saved = entry;
+    saved.owner = static_cast<jclass>(env->NewGlobalRef(entry.owner));
+    if (!saved.owner || env->ExceptionCheck()) {
+        if (saved.owner) env->DeleteGlobalRef(saved.owner);
+        return 0;
+    }
+    saved.reference_type = entry.reference_type ? static_cast<jclass>(
+        env->NewGlobalRef(entry.reference_type)) : nullptr;
+    if (env->ExceptionCheck() || (entry.reference_type && !saved.reference_type)) {
+        if (saved.reference_type) env->DeleteGlobalRef(saved.reference_type);
+        env->DeleteGlobalRef(saved.owner);
+        return 0;
+    }
+    g_arm64_fields[g_arm64_field_count++] = saved;
+    return kArm64FieldTag | g_arm64_field_count;
+}
+
+static const Arm64MethodEntry *arm64_find_method(uint64_t token) {
+    if ((token & UINT64_C(0xffff000000000000)) != kArm64MethodTag) return nullptr;
+    uint64_t index = token & UINT64_C(0x0000ffffffffffff);
+    std::lock_guard<std::mutex> lock(g_arm64_member_lock);
+    return index && index <= g_arm64_method_count ? &g_arm64_methods[index - 1] : nullptr;
+}
+
+static const Arm64FieldEntry *arm64_find_field(uint64_t token) {
+    if ((token & UINT64_C(0xffff000000000000)) != kArm64FieldTag) return nullptr;
+    uint64_t index = token & UINT64_C(0x0000ffffffffffff);
+    std::lock_guard<std::mutex> lock(g_arm64_member_lock);
+    return index && index <= g_arm64_field_count ? &g_arm64_fields[index - 1] : nullptr;
 }
 
 static bool arm64_method_parameter_types(JNIEnv *env, Arm64MethodEntry *entry) {
@@ -1241,6 +1565,393 @@ static bool arm64_variadic_args(const afw_arm64_call_args *frame,
     return true;
 }
 
+/* First registration slice: one bounded batch in JNI_OnLoad, using
+ * compiler-generated host ABI thunks for explicitly supported descriptors.
+ * Never give ART an ARM64 instruction address. Defer publication until
+ * OnLoad has returned a supported JNI version. */
+static bool arm64_stage_registration(Arm64ReferenceCall *ctx, jclass owner,
+                                     uint64_t methods, jint count) {
+    if (!ctx->initializing || !g_arm64_pin_native ||
+        !g_arm64_unpin_native || !methods || count <= 0 || count > 512 ||
+        ctx->registration_total + static_cast<size_t>(count) > 1024)
+        return false;
+    Arm64NativeBatch *existing = nullptr;
+    for (auto &batch : ctx->registration_batches)
+        if (ctx->env->IsSameObject(batch.owner, owner)) { existing = &batch; break; }
+    if ((!existing && ctx->registration_batches.size() >= 64) ||
+        (existing && existing->methods.size() + static_cast<size_t>(count) > 512))
+        return false;
+    if (ctx->env->EnsureLocalCapacity(count + 8) < 0) return false;
+    // Guest JNINativeMethod contains three 64-bit pointers, as on host.
+    // Raw guest memory is trusted, not a sandbox.
+    struct GuestMethod { uint64_t name, sig, target; };
+    static_assert(sizeof(GuestMethod) == 24, "guest native method layout");
+    const auto *table = reinterpret_cast<const unsigned char *>(static_cast<uintptr_t>(methods));
+    std::vector<Arm64NativeSpec> staged;
+    staged.reserve(static_cast<size_t>(count));
+    for (jint i = 0; i < count; ++i) {
+        GuestMethod entry{};
+        std::memcpy(&entry, table + static_cast<size_t>(i) * sizeof entry, sizeof entry);
+        if (!entry.name || !entry.sig || !entry.target) return false;
+        const char *name = reinterpret_cast<const char *>(static_cast<uintptr_t>(entry.name));
+        const char *sig = reinterpret_cast<const char *>(static_cast<uintptr_t>(entry.sig));
+        Arm64MethodEntry signature{};
+        if (!*name || *name == '<' || std::strlen(name) > 255 ||
+            !arm64_method_signature(sig, &signature)) {
+            std::fprintf(stderr, "[afw] ARM64 RegisterNatives: invalid descriptor at entry %d\n", i);
+            return false;
+        }
+        for (const auto &old : staged)
+            if (old.name == name && old.descriptor == sig) return false;
+        if (existing) for (const auto &old : existing->methods)
+            if (old.name == name && old.descriptor == sig) return false;
+        JNIEnv *env = ctx->env;
+        jmethodID resolve = env->GetStaticMethodID(ctx->bridge_class, "registeredNativeReturn",
+                "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Class;");
+        if (!resolve || env->ExceptionCheck()) return false;
+        jstring jname = env->NewStringUTF(name);
+        if (!jname || env->ExceptionCheck()) return false;
+        jstring jsig = env->NewStringUTF(sig);
+        if (!jsig || env->ExceptionCheck()) { env->DeleteLocalRef(jname); return false; }
+        jvalue argv[3] = {};
+        argv[0].l = owner; argv[1].l = jname; argv[2].l = jsig;
+        jclass return_type = static_cast<jclass>(
+            env->CallStaticObjectMethodA(ctx->bridge_class, resolve, argv));
+        env->DeleteLocalRef(jname);
+        env->DeleteLocalRef(jsig);
+        if (!return_type || env->ExceptionCheck()) {
+            std::fprintf(stderr, "[afw] ARM64 RegisterNatives: reflection rejected method %s%s\n", name, sig);
+            return false;
+        }
+        staged.push_back({name, sig, entry.target, signature, return_type});
+    }
+    jclass saved = static_cast<jclass>(ctx->env->NewLocalRef(owner));
+    if (!saved || ctx->env->ExceptionCheck()) return false;
+    size_t pinned = 0;
+    for (const auto &entry : staged) {
+        if (g_arm64_pin_native(ctx->library_handle, entry.target) != 0) {
+            while (pinned) { --pinned; g_arm64_unpin_native(ctx->library_handle); }
+            ctx->env->DeleteLocalRef(saved);
+            return false;
+        }
+        ++pinned;
+    }
+    if (existing) {
+        existing->methods.insert(existing->methods.end(), staged.begin(), staged.end());
+        ctx->env->DeleteLocalRef(saved);
+    } else {
+        ctx->registration_batches.push_back({saved, std::move(staged)});
+    }
+    ctx->registration_total += static_cast<size_t>(count);
+    return true;
+}
+
+static bool arm64_unregister_class(Arm64ReferenceCall *ctx, jclass owner);
+
+/* AndroidBitmap ABI: width, height, stride, format, flags (five u32).
+ * Only the actually backed ARGB_8888 format is accepted. Other Java
+ * Bitmap.Config values must not be advertised as native pixel storage. */
+static int32_t arm64_bitmap_read_info(Arm64ReferenceCall *ctx, uint64_t bits, uint32_t info[5]) {
+    JNIEnv *env = ctx->env;
+    if (!arm64_ref_is(ctx, bits, "android/graphics/Bitmap"))
+        return env->ExceptionCheck() ? -1 : 0;
+    jobject bitmap = arm64_object(ctx, bits);
+    if (env->PushLocalFrame(16) < 0) return -1;
+    jclass cls = env->GetObjectClass(bitmap);
+    bool ok = false;
+    if (cls && !env->ExceptionCheck()) {
+        jmethodID width = env->GetMethodID(cls, "getWidth", "()I");
+        jmethodID height = width ? env->GetMethodID(cls, "getHeight", "()I") : nullptr;
+        jmethodID recycled = height ? env->GetMethodID(cls, "isRecycled", "()Z") : nullptr;
+        jmethodID config = recycled ? env->GetMethodID(cls, "getConfig", "()Landroid/graphics/Bitmap$Config;") : nullptr;
+        jmethodID alpha = config ? env->GetMethodID(cls, "hasAlpha", "()Z") : nullptr;
+        if (alpha && !env->ExceptionCheck()) {
+            jint w = env->CallIntMethod(bitmap, width);
+            jint h = env->ExceptionCheck() ? 0 : env->CallIntMethod(bitmap, height);
+            jboolean dead = env->ExceptionCheck() ? JNI_TRUE : env->CallBooleanMethod(bitmap, recycled);
+            jobject cfg = env->ExceptionCheck() ? nullptr : env->CallObjectMethod(bitmap, config);
+            jboolean has_alpha = env->ExceptionCheck() ? JNI_FALSE : env->CallBooleanMethod(bitmap, alpha);
+            jclass cfg_cls = cfg && !env->ExceptionCheck() ? env->GetObjectClass(cfg) : nullptr;
+            jfieldID argb = cfg_cls && !env->ExceptionCheck() ?
+                env->GetStaticFieldID(cfg_cls, "ARGB_8888", "Landroid/graphics/Bitmap$Config;") : nullptr;
+            jobject expected = argb && !env->ExceptionCheck() ? env->GetStaticObjectField(cfg_cls, argb) : nullptr;
+            size_t pixels = 0, bytes = 0;
+            if (!env->ExceptionCheck() && expected && env->IsSameObject(cfg, expected) &&
+                !dead && w > 0 && h > 0 &&
+                afw_bitmap_rgba_size(static_cast<uint32_t>(w), static_cast<uint32_t>(h), &pixels, &bytes) == 0) {
+                info[0] = static_cast<uint32_t>(w);
+                info[1] = static_cast<uint32_t>(h);
+                info[2] = static_cast<uint32_t>(w) * 4u;
+                info[3] = 1; // ANDROID_BITMAP_FORMAT_RGBA_8888
+                info[4] = has_alpha ? AFW_BITMAP_ALPHA_PREMUL : AFW_BITMAP_ALPHA_OPAQUE;
+                ok = true;
+            }
+        }
+    }
+    env->PopLocalFrame(nullptr);
+    if (env->ExceptionCheck()) return -1;
+    return ok ? 1 : 0;
+}
+
+static int32_t arm64_bitmap_get_info(Arm64ReferenceCall *ctx, const uint64_t *x,
+                                     afw_arm64_call_result *result) {
+    result->x[0] = static_cast<uint32_t>(-1);
+    if (x[2] < 4096) return 0;
+    uint32_t info[5] = {};
+    int rc = arm64_bitmap_read_info(ctx, x[1], info);
+    if (rc > 0) {
+        std::memcpy(reinterpret_cast<void *>(static_cast<uintptr_t>(x[2])), info, sizeof(info));
+        result->x[0] = 0;
+    }
+    return rc < 0 ? -1 : 0;
+}
+
+static jintArray arm64_bitmap_array(JNIEnv *env, jobject bitmap, jint *generation,
+                                    bool *mutable_bitmap, bool bump) {
+    jclass cls = env->GetObjectClass(bitmap);
+    if (!cls || env->ExceptionCheck()) return nullptr;
+    jmethodID array = env->GetMethodID(cls, "getPixelsArray", "()[I");
+    jmethodID gen = array && !env->ExceptionCheck() ?
+        env->GetMethodID(cls, "getGenerationId", "()I") : nullptr;
+    jmethodID mut = gen && !env->ExceptionCheck() ?
+        env->GetMethodID(cls, "isMutable", "()Z") : nullptr;
+    jmethodID bump_id = bump && mut && !env->ExceptionCheck() ?
+        env->GetMethodID(cls, "bumpGeneration", "()V") : nullptr;
+    env->DeleteLocalRef(cls);
+    if (!mut || (bump && !bump_id) || env->ExceptionCheck()) return nullptr;
+    if (bump) {
+        env->CallVoidMethod(bitmap, bump_id);
+        return nullptr;
+    }
+    *generation = env->CallIntMethod(bitmap, gen);
+    *mutable_bitmap = !env->ExceptionCheck() && env->CallBooleanMethod(bitmap, mut) == JNI_TRUE;
+    return env->ExceptionCheck() ? nullptr :
+        static_cast<jintArray>(env->CallObjectMethod(bitmap, array));
+}
+
+static int32_t arm64_bitmap_lock_pixels(Arm64ReferenceCall *ctx, const uint64_t *x,
+                                        afw_arm64_call_result *result) {
+    JNIEnv *env = ctx->env;
+    result->x[0] = static_cast<uint32_t>(-1);
+    if (x[2] < 4096) return 0;
+    Arm64ReferenceCall::BitmapLease *available = nullptr;
+    for (auto &entry : ctx->bitmap_leases)
+        if (!entry.bitmap) { available = &entry; break; }
+    if (!available) return 0;
+    Arm64ReferenceCall::BitmapLease lease{};
+    int rc = arm64_bitmap_read_info(ctx, x[1], lease.info);
+    if (rc <= 0) return rc;
+    size_t n = 0, bytes = 0, used = 0;
+    for (const auto &other : ctx->bitmap_leases) used += 2 * other.bytes;
+    if (afw_bitmap_rgba_size(lease.info[0], lease.info[1], &n, &bytes) ||
+        n > INT32_MAX || !afw_bitmap_lease_fits(bytes, used, 64u * 1024u * 1024u)) {
+        result->x[0] = static_cast<uint32_t>(-3);
+        return 0;
+    }
+    jobject bitmap = arm64_object(ctx, x[1]);
+    lease.bitmap = arm64_bitmap_pin(env, bitmap);
+    if (!lease.bitmap) return env->ExceptionCheck() ? -1 : 0;
+    bool mutable_bitmap = false;
+    lease.array = arm64_bitmap_array(env, lease.bitmap, &lease.generation, &mutable_bitmap, false);
+    bool ok = lease.array && !env->ExceptionCheck() && mutable_bitmap &&
+              env->GetArrayLength(lease.array) >= static_cast<jsize>(n);
+    if (ok && !env->ExceptionCheck()) {
+        lease.argb = static_cast<jint *>(std::malloc(bytes));
+        lease.rgba = static_cast<uint8_t *>(std::malloc(bytes));
+        if (lease.argb && lease.rgba) {
+            env->GetIntArrayRegion(lease.array, 0, static_cast<jsize>(n), lease.argb);
+            if (!env->ExceptionCheck()) {
+                afw_bitmap_argb_to_rgba(reinterpret_cast<const uint32_t *>(lease.argb),
+                                       lease.rgba, n, (lease.info[4] & AFW_BITMAP_ALPHA_MASK) == AFW_BITMAP_ALPHA_PREMUL);
+                lease.count = n;
+                lease.bytes = bytes;
+                *available = lease;
+                uint64_t ptr = reinterpret_cast<uintptr_t>(lease.rgba);
+                std::memcpy(reinterpret_cast<void *>(static_cast<uintptr_t>(x[2])), &ptr, sizeof ptr);
+                result->x[0] = 0;
+                return 0;
+            }
+        } else {
+            result->x[0] = static_cast<uint32_t>(-3);
+        }
+        std::free(lease.argb);
+        std::free(lease.rgba);
+    }
+    if (lease.array) env->DeleteLocalRef(lease.array);
+    arm64_bitmap_unpin(env, lease.bitmap);
+    return env->ExceptionCheck() ? -1 : 0;
+}
+
+static int32_t arm64_bitmap_unlock_pixels(Arm64ReferenceCall *ctx, const uint64_t *x,
+                                          afw_arm64_call_result *result) {
+    JNIEnv *env = ctx->env;
+    result->x[0] = static_cast<uint32_t>(-1);
+    if (!arm64_ref_is(ctx, x[1], "android/graphics/Bitmap"))
+        return env->ExceptionCheck() ? -1 : 0;
+    jobject bitmap = arm64_object(ctx, x[1]);
+    for (auto &entry : ctx->bitmap_leases) {
+        auto *it = &entry;
+        if (!it->bitmap || !env->IsSameObject(it->bitmap, bitmap)) continue;
+        uint32_t info[5] = {};
+        int rc = arm64_bitmap_read_info(ctx, x[1], info);
+        jint generation = 0;
+        bool mutable_bitmap = false;
+        jintArray current = rc > 0 ? arm64_bitmap_array(env, bitmap, &generation, &mutable_bitmap, false) : nullptr;
+        if (current && !env->ExceptionCheck() && mutable_bitmap &&
+            env->IsSameObject(current, it->array) && generation == it->generation &&
+            std::memcmp(info, it->info, sizeof info) == 0 &&
+            env->GetArrayLength(current) >= static_cast<jsize>(it->count)) {
+            afw_bitmap_rgba_to_argb(it->rgba, reinterpret_cast<uint32_t *>(it->argb),
+                                   it->count, (info[4] & AFW_BITMAP_ALPHA_MASK) == AFW_BITMAP_ALPHA_PREMUL);
+            env->SetIntArrayRegion(current, 0, static_cast<jsize>(it->count), it->argb);
+            if (!env->ExceptionCheck()) {
+                arm64_bitmap_array(env, bitmap, &generation, &mutable_bitmap, true);
+                if (!env->ExceptionCheck()) result->x[0] = 0;
+            }
+        }
+        if (current) env->DeleteLocalRef(current);
+        env->DeleteLocalRef(it->array);
+        arm64_bitmap_unpin(env, it->bitmap);
+        std::free(it->argb);
+        std::free(it->rgba);
+        *it = {};
+        return env->ExceptionCheck() ? -1 : 0;
+    }
+    return 0;
+}
+
+enum class Arm64ArrayOp { Acquire, Release, Read, Write };
+
+template<class Array, class Element, class Read, class Write>
+static int32_t arm64_primitive_array(Arm64ReferenceCall *ctx, Array array, char kind,
+                                    Arm64ArrayOp op, const uint64_t *x,
+                                    afw_arm64_call_result *result, Read read, Write write, bool critical = false) {
+    JNIEnv *env = ctx->env;
+    if (op == Arm64ArrayOp::Read || op == Arm64ArrayOp::Write) {
+        jsize length = static_cast<jsize>(x[3]);
+        if (length < 0 || (length && x[4] < 4096)) return -1;
+        Element *buffer = reinterpret_cast<Element *>(static_cast<uintptr_t>(x[4]));
+        Element empty{};
+        if (!length && !buffer) buffer = &empty;
+        if (op == Arm64ArrayOp::Read) read(array, static_cast<jsize>(x[2]), length, buffer);
+        else write(array, static_cast<jsize>(x[2]), length, buffer);
+        return 0; // preserve pending Java exceptions from region bounds checks
+    }
+    if (op == Arm64ArrayOp::Acquire) {
+        if (x[2] && x[2] < 4096) return -1;
+        jsize length = env->GetArrayLength(array);
+        if (env->ExceptionCheck() || length < 0) return -1;
+        constexpr size_t limit = 64u * 1024u * 1024u;
+        size_t count = length ? static_cast<size_t>(length) : 1u;
+        if (count > limit / sizeof(Element)) return -1;
+        size_t bytes = count * sizeof(Element), used = 0;
+        Arm64ReferenceCall::ArrayLease *available = nullptr;
+        for (auto &entry : ctx->array_leases) {
+            if (!entry.array && !available) available = &entry;
+            if (entry.array) used += entry.bytes;
+        }
+        if (!available || used > limit || bytes > limit - used) return -1;
+        auto pin = static_cast<Array>(env->NewLocalRef(array));
+        if (!pin || env->ExceptionCheck()) return -1;
+        auto *buffer = static_cast<Element *>(std::malloc(bytes));
+        if (!buffer) { env->DeleteLocalRef(pin); return -1; }
+        if (length) read(pin, 0, length, buffer);
+        if (env->ExceptionCheck()) {
+            std::free(buffer);
+            env->DeleteLocalRef(pin);
+            return -1;
+        }
+        *available = {pin, buffer, length, bytes, kind, critical};
+        if (x[2]) *reinterpret_cast<jboolean *>(static_cast<uintptr_t>(x[2])) = JNI_TRUE;
+        result->x[0] = reinterpret_cast<uintptr_t>(buffer);
+        return 0;
+    }
+    jint mode = static_cast<jint>(x[3]);
+    if (!x[2] || (mode != 0 && mode != JNI_COMMIT && mode != JNI_ABORT)) return -1;
+    for (auto &entry : ctx->array_leases) {
+        if (!entry.array || entry.kind != kind || entry.critical != critical ||
+            reinterpret_cast<uintptr_t>(entry.buffer) != x[2] ||
+            !env->IsSameObject(entry.array, array)) continue;
+        if (mode != JNI_ABORT && entry.length)
+            write(static_cast<Array>(entry.array), 0, entry.length, static_cast<Element *>(entry.buffer));
+        if (mode != JNI_COMMIT) {
+            env->DeleteLocalRef(entry.array);
+            std::free(entry.buffer);
+            entry = {};
+        }
+        return env->ExceptionCheck() ? -1 : 0;
+    }
+    return -1;
+}
+
+// Read-only, invocation-scoped copies avoid retaining ART pins and prevent
+// mismatched string/pointer/family releases from reaching host JNI.
+static int32_t arm64_string_lease(Arm64ReferenceCall *ctx, jstring string, char kind,
+                                  bool acquire, const uint64_t *x,
+                                  afw_arm64_call_result *result) {
+    JNIEnv *env = ctx->env;
+    if (!acquire) {
+        if (!x[2]) return -1;
+        for (auto &lease : ctx->string_leases) {
+            if (!lease.string || lease.kind != kind ||
+                reinterpret_cast<uintptr_t>(lease.buffer) != x[2] ||
+                !env->IsSameObject(lease.string, string)) continue;
+            env->DeleteLocalRef(lease.string);
+            std::free(lease.buffer);
+            lease = {};
+            return 0;
+        }
+        return -1;
+    }
+    if (x[2] && x[2] < 4096) return -1;
+    jsize length = env->GetStringLength(string);
+    if (env->ExceptionCheck() || length < 0) return -1;
+    constexpr size_t limit = 64u * 1024u * 1024u;
+    size_t bytes = 0, used = 0;
+    if (kind == '8') {
+        jsize utf = env->GetStringUTFLength(string);
+        if (env->ExceptionCheck() || utf < 0) return -1;
+        bytes = static_cast<size_t>(utf) + 1;
+    } else {
+        if (static_cast<size_t>(length) > limit / sizeof(jchar)) return -1;
+        bytes = (length ? static_cast<size_t>(length) : 1u) * sizeof(jchar);
+    }
+    Arm64ReferenceCall::StringLease *available = nullptr;
+    for (auto &lease : ctx->string_leases) {
+        if (!lease.string && !available) available = &lease;
+        if (lease.string) used += lease.bytes;
+    }
+    if (!available || used > limit || bytes > limit - used) return -1;
+    auto pin = static_cast<jstring>(env->NewLocalRef(string));
+    if (!pin || env->ExceptionCheck()) return -1;
+    void *buffer = std::malloc(bytes);
+    if (!buffer) { env->DeleteLocalRef(pin); return -1; }
+    bool ok = true;
+    if (kind == '8') {
+        const char *utf = env->GetStringUTFChars(pin, nullptr);
+        if (!utf) ok = false;
+        else {
+            size_t actual = std::strlen(utf);
+            if (actual != bytes - 1) ok = false;
+            else std::memcpy(buffer, utf, bytes);
+            env->ReleaseStringUTFChars(pin, utf);
+        }
+    } else if (length) {
+        env->GetStringRegion(pin, 0, length, static_cast<jchar *>(buffer));
+    } else {
+        *static_cast<jchar *>(buffer) = 0;
+    }
+    if (!ok || env->ExceptionCheck()) {
+        std::free(buffer);
+        env->DeleteLocalRef(pin);
+        return env->ExceptionCheck() ? 0 : -1;
+    }
+    *available = {pin, buffer, bytes, kind};
+    if (x[2]) *reinterpret_cast<jboolean *>(static_cast<uintptr_t>(x[2])) = JNI_TRUE;
+    result->x[0] = reinterpret_cast<uintptr_t>(buffer);
+    return 0;
+}
+
 static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args *frame,
                                         afw_arm64_call_result *result, void *ud) {
     auto *ctx = static_cast<Arm64ReferenceCall *>(ud);
@@ -1248,21 +1959,80 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     const uint64_t *x = frame->x;
     using JniTable = std::remove_const_t<std::remove_pointer_t<decltype(env->functions)>>;
 #define AFW_JNI_SLOT(name) static_cast<int32_t>(offsetof(JniTable, name) / sizeof(void *))
-    auto object = [](uint64_t bits) -> jobject {
-        return reinterpret_cast<jobject>(static_cast<uintptr_t>(bits));
-    };
+    auto object = [&](uint64_t bits) -> jobject { return arm64_object(ctx, bits); };
     auto track = [&](jobject ref) -> int32_t {
         result->x[0] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ref));
-        if (env->ExceptionCheck()) return -1;
+        if (env->ExceptionCheck()) {
+            result->x[0] = 0;
+            return 0; // Java exception remains pending, not a bridge failure.
+        }
         return arm64_track_ref(ctx, result->x[0], true) ? 0 : -1;
     };
-    // Successful guest calls may query the exception state. Pending Java
-    // exceptions still abort translated execution at the originating slot.
-    if (slot == AFW_JNI_SLOT(ExceptionCheck)) {
+    // Only explicitly supported pending-exception-safe operations may run
+    // while ART has a pending exception. Do not perform class/type lookup
+    // in that state. Invalid guest ABI still aborts the translation.
+    switch (slot) {
+    case AFW_JNI_SLOT(ExceptionCheck):
         result->x[0] = env->ExceptionCheck() == JNI_TRUE ? 1 : 0;
         return 0;
+    case AFW_JNI_SLOT(ExceptionOccurred): {
+        jthrowable ex = env->ExceptionOccurred();
+        result->x[0] = reinterpret_cast<uintptr_t>(ex);
+        return arm64_track_ref(ctx, result->x[0], true) ? 0 : -1;
+    }
+    case AFW_JNI_SLOT(ExceptionClear):
+        env->ExceptionClear();
+        return 0;
+    case AFW_JNI_SLOT(DeleteLocalRef):
+        return arm64_delete_ref(ctx, x[1]) ? 0 : -1;
+    case AFW_JNI_SLOT(DeleteGlobalRef):
+        return arm64_delete_global(env, x[1]) ? 0 : -1;
+    default: break;
     }
     if (env->ExceptionCheck()) return -1;
+    if (slot == AFW_ARM64_BITMAP_GET_INFO) return arm64_bitmap_get_info(ctx, x, result);
+    if (slot == AFW_ARM64_BITMAP_LOCK) return arm64_bitmap_lock_pixels(ctx, x, result);
+    if (slot == AFW_ARM64_BITMAP_UNLOCK) return arm64_bitmap_unlock_pixels(ctx, x, result);
+    if (slot == AFW_JNI_SLOT(UnregisterNatives)) {
+        if (!arm64_ref_is(ctx, x[1], "java/lang/Class")) return -1;
+        bool ok = arm64_unregister_class(ctx, static_cast<jclass>(object(x[1])));
+        result->x[0] = static_cast<uint32_t>(ok ? JNI_OK : JNI_ERR);
+        return 0;
+    }
+    if (slot == AFW_JNI_SLOT(RegisterNatives)) {
+        if (!arm64_ref_is(ctx, x[1], "java/lang/Class")) return -1;
+        bool ok = arm64_stage_registration(ctx, static_cast<jclass>(object(x[1])),
+                                           x[2], static_cast<jint>(x[3]));
+        std::fprintf(stderr, "[afw] ARM64 RegisterNatives: count=%d result=%s staged=%zu classes=%zu\n",
+                     static_cast<jint>(x[3]), ok ? "ok" : "rejected",
+                     ctx->registration_total, ctx->registration_batches.size());
+        result->x[0] = static_cast<uint32_t>(ok ? JNI_OK : JNI_ERR);
+        return 0;
+    }
+    if (slot == AFW_JNI_SLOT(GetJavaVM)) {
+        // The engine writes its stable guest JavaVM, never ART's host VM.
+        if (!x[1]) return -1;
+        result->x[0] = JNI_OK;
+        return 0;
+    }
+    if (slot == AFW_JNI_SLOT(Throw)) {
+        if (!arm64_ref_is(ctx, x[1], "java/lang/Throwable")) return -1;
+        result->x[0] = static_cast<uint32_t>(env->Throw(static_cast<jthrowable>(object(x[1]))));
+        return 0;
+    }
+    if (slot == AFW_JNI_SLOT(ThrowNew)) {
+        if (!arm64_ref_is(ctx, x[1], "java/lang/Class")) return -1;
+        jclass cls = static_cast<jclass>(object(x[1]));
+        bool local = false;
+        jclass throwable = arm64_bootstrap_class(env, "java/lang/Throwable", &local);
+        if (!throwable || env->ExceptionCheck()) return -1;
+        bool valid = env->IsAssignableFrom(cls, throwable) == JNI_TRUE;
+        if (local) env->DeleteLocalRef(throwable);
+        if (!valid || env->ExceptionCheck()) return -1;
+        result->x[0] = static_cast<uint32_t>(env->ThrowNew(cls,
+            reinterpret_cast<const char *>(static_cast<uintptr_t>(x[2]))));
+        return 0;
+    }
     enum class ArgMode { Array, Variadic, VaList };
     ArgMode mode = ArgMode::Array;
     switch (slot) {
@@ -1333,8 +2103,7 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     switch (slot) {
     case AFW_JNI_SLOT(GetMethodID):
     case AFW_JNI_SLOT(GetStaticMethodID): {
-        if (!arm64_ref_is(ctx, x[1], "java/lang/Class") || !x[2] || !x[3] ||
-            ctx->method_count >= sizeof ctx->methods / sizeof ctx->methods[0])
+        if (!arm64_ref_is(ctx, x[1], "java/lang/Class") || !x[2] || !x[3])
             return -1;
         const char *name = reinterpret_cast<const char *>(static_cast<uintptr_t>(x[2]));
         const char *sig = reinterpret_cast<const char *>(static_cast<uintptr_t>(x[3]));
@@ -1348,11 +2117,11 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
             return -1;
         entry.id = entry.is_static ? env->GetStaticMethodID(entry.owner, name, sig)
                                    : env->GetMethodID(entry.owner, name, sig);
-        if (!entry.id || env->ExceptionCheck() || !arm64_method_parameter_types(env, &entry))
-            return -1;
-        ctx->methods[ctx->method_count++] = entry;
-        result->x[0] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(entry.id));
-        return 0;
+        if (env->ExceptionCheck()) return 0; // GetMethodID may fail normally.
+        if (!entry.id || !arm64_method_parameter_types(env, &entry)) return -1;
+        result->x[0] = arm64_save_method(env, entry);
+        if (entry.parameter_types) env->DeleteLocalRef(entry.parameter_types);
+        return result->x[0] || env->ExceptionCheck() ? 0 : -1;
     }
     case AFW_JNI_SLOT(NewObjectA):
     case AFW_JNI_SLOT(CallObjectMethodA):
@@ -1429,22 +2198,17 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         const uint64_t id_bits = x[is_nonvirtual ? 3 : 2];
         const uint64_t argv_bits = x[is_nonvirtual ? 4 : 3];
         if (!id_bits) return -1;
-        jmethodID id = reinterpret_cast<jmethodID>(static_cast<uintptr_t>(id_bits));
-        const Arm64MethodEntry *method = nullptr;
-        for (size_t i = 0; i < ctx->method_count; ++i) {
-            const auto &m = ctx->methods[i];
-            if (m.id != id || m.return_kind != kind || m.is_static != is_static ||
-                m.is_constructor != is_constructor)
-                continue;
-            bool compatible = (is_static || is_constructor) ? env->IsSameObject(receiver, m.owner)
-                                        : env->IsInstanceOf(receiver, m.owner);
-            if (compatible && is_nonvirtual)
-                compatible = env->IsSameObject(object(x[2]), m.owner) == JNI_TRUE;
-            if (compatible) { method = &m; break; }
-        }
-        if (!method || env->ExceptionCheck() ||
+        const Arm64MethodEntry *method = arm64_find_method(id_bits);
+        if (!method || method->return_kind != kind || method->is_static != is_static ||
+            method->is_constructor != is_constructor) return -1;
+        bool compatible = (is_static || is_constructor) ? env->IsSameObject(receiver, method->owner)
+                                    : env->IsInstanceOf(receiver, method->owner);
+        if (compatible && is_nonvirtual)
+            compatible = env->IsSameObject(object(x[2]), method->owner) == JNI_TRUE;
+        if (!compatible || env->ExceptionCheck() ||
             (mode == ArgMode::Array && method->argument_count && !argv_bits))
             return -1;
+        jmethodID id = method->id;
         static_assert(sizeof(jvalue) == 8, "JNI A argument layout");
         jvalue argv[255] = {};
         if (mode != ArgMode::Array) {
@@ -1466,6 +2230,7 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
             bool compatible = env->IsInstanceOf(object(bits), parameter) == JNI_TRUE;
             env->DeleteLocalRef(parameter);
             if (!compatible || env->ExceptionCheck()) return -1;
+            argv[i].l = object(bits);
         }
         jclass owner = method->owner;
         if (is_constructor) return track(env->NewObjectA(owner, id, argv));
@@ -1490,7 +2255,224 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         case 'V': if (is_static) env->CallStaticVoidMethodA(owner, id, argv); else if (is_nonvirtual) env->CallNonvirtualVoidMethodA(receiver, owner, id, argv); else env->CallVoidMethodA(receiver, id, argv); break;
         default: return -1;
         }
-        return env->ExceptionCheck() ? -1 : 0;
+        if (env->ExceptionCheck()) std::memset(result, 0, sizeof *result);
+        return 0;
+    }
+    case AFW_JNI_SLOT(GetFieldID):
+    case AFW_JNI_SLOT(GetStaticFieldID): {
+        if (!arm64_ref_is(ctx, x[1], "java/lang/Class") || !x[2] || !x[3])
+            return -1;
+        const char *name = reinterpret_cast<const char *>(static_cast<uintptr_t>(x[2]));
+        const char *sig = reinterpret_cast<const char *>(static_cast<uintptr_t>(x[3]));
+        if (!*name || !*sig || *name == '<') return -1;
+        std::string descriptor = std::string("()") + sig;
+        afw_arm64_call_args packed{};
+        Arm64FieldEntry field{};
+        if (g_arm64_pack_jni_args(descriptor.c_str(), 0, nullptr, 0, nullptr, 0,
+                                 &packed, &field.kind) || field.kind == 'V')
+            return -1;
+        field.owner = static_cast<jclass>(object(x[1]));
+        field.is_static = slot == AFW_JNI_SLOT(GetStaticFieldID);
+        field.id = field.is_static ? env->GetStaticFieldID(field.owner, name, sig)
+                                   : env->GetFieldID(field.owner, name, sig);
+        if (env->ExceptionCheck()) return 0;
+        if (!field.id) return -1;
+        if (field.kind == 'L') {
+            jobject reflected = env->ToReflectedField(field.owner, field.id,
+                                            field.is_static ? JNI_TRUE : JNI_FALSE);
+            if (!reflected || env->ExceptionCheck()) return -1;
+            jclass cls = env->GetObjectClass(reflected);
+            jmethodID get_type = cls ? env->GetMethodID(cls, "getType", "()Ljava/lang/Class;") : nullptr;
+            field.reference_type = get_type ? static_cast<jclass>(
+                env->CallObjectMethodA(reflected, get_type, nullptr)) : nullptr;
+            if (cls) env->DeleteLocalRef(cls);
+            env->DeleteLocalRef(reflected);
+            if (!field.reference_type || env->ExceptionCheck()) return -1;
+        }
+        result->x[0] = arm64_save_field(env, field);
+        if (field.reference_type) env->DeleteLocalRef(field.reference_type);
+        return result->x[0] || env->ExceptionCheck() ? 0 : -1;
+    }
+    case AFW_JNI_SLOT(GetObjectField):
+    case AFW_JNI_SLOT(SetObjectField):
+    case AFW_JNI_SLOT(GetStaticObjectField):
+    case AFW_JNI_SLOT(SetStaticObjectField):
+    case AFW_JNI_SLOT(GetBooleanField):
+    case AFW_JNI_SLOT(SetBooleanField):
+    case AFW_JNI_SLOT(GetStaticBooleanField):
+    case AFW_JNI_SLOT(SetStaticBooleanField):
+    case AFW_JNI_SLOT(GetByteField):
+    case AFW_JNI_SLOT(SetByteField):
+    case AFW_JNI_SLOT(GetStaticByteField):
+    case AFW_JNI_SLOT(SetStaticByteField):
+    case AFW_JNI_SLOT(GetCharField):
+    case AFW_JNI_SLOT(SetCharField):
+    case AFW_JNI_SLOT(GetStaticCharField):
+    case AFW_JNI_SLOT(SetStaticCharField):
+    case AFW_JNI_SLOT(GetShortField):
+    case AFW_JNI_SLOT(SetShortField):
+    case AFW_JNI_SLOT(GetStaticShortField):
+    case AFW_JNI_SLOT(SetStaticShortField):
+    case AFW_JNI_SLOT(GetIntField):
+    case AFW_JNI_SLOT(SetIntField):
+    case AFW_JNI_SLOT(GetStaticIntField):
+    case AFW_JNI_SLOT(SetStaticIntField):
+    case AFW_JNI_SLOT(GetLongField):
+    case AFW_JNI_SLOT(SetLongField):
+    case AFW_JNI_SLOT(GetStaticLongField):
+    case AFW_JNI_SLOT(SetStaticLongField):
+    case AFW_JNI_SLOT(GetFloatField):
+    case AFW_JNI_SLOT(SetFloatField):
+    case AFW_JNI_SLOT(GetStaticFloatField):
+    case AFW_JNI_SLOT(SetStaticFloatField):
+    case AFW_JNI_SLOT(GetDoubleField):
+    case AFW_JNI_SLOT(SetDoubleField):
+    case AFW_JNI_SLOT(GetStaticDoubleField):
+    case AFW_JNI_SLOT(SetStaticDoubleField): {
+        if (!x[1] || !arm64_known_ref(ctx, x[1]) || !x[2]) return -1;
+        const jobject receiver = object(x[1]);
+        char kind = 0;
+        bool is_static = false, set = false;
+        switch (slot) {
+        case AFW_JNI_SLOT(GetObjectField): kind = 'L'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetObjectField): kind = 'L'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticObjectField): kind = 'L'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticObjectField): kind = 'L'; is_static = true; set = true; break;
+        case AFW_JNI_SLOT(GetBooleanField): kind = 'Z'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetBooleanField): kind = 'Z'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticBooleanField): kind = 'Z'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticBooleanField): kind = 'Z'; is_static = true; set = true; break;
+        case AFW_JNI_SLOT(GetByteField): kind = 'B'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetByteField): kind = 'B'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticByteField): kind = 'B'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticByteField): kind = 'B'; is_static = true; set = true; break;
+        case AFW_JNI_SLOT(GetCharField): kind = 'C'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetCharField): kind = 'C'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticCharField): kind = 'C'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticCharField): kind = 'C'; is_static = true; set = true; break;
+        case AFW_JNI_SLOT(GetShortField): kind = 'S'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetShortField): kind = 'S'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticShortField): kind = 'S'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticShortField): kind = 'S'; is_static = true; set = true; break;
+        case AFW_JNI_SLOT(GetIntField): kind = 'I'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetIntField): kind = 'I'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticIntField): kind = 'I'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticIntField): kind = 'I'; is_static = true; set = true; break;
+        case AFW_JNI_SLOT(GetLongField): kind = 'J'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetLongField): kind = 'J'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticLongField): kind = 'J'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticLongField): kind = 'J'; is_static = true; set = true; break;
+        case AFW_JNI_SLOT(GetFloatField): kind = 'F'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetFloatField): kind = 'F'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticFloatField): kind = 'F'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticFloatField): kind = 'F'; is_static = true; set = true; break;
+        case AFW_JNI_SLOT(GetDoubleField): kind = 'D'; is_static = false; set = false; break;
+        case AFW_JNI_SLOT(SetDoubleField): kind = 'D'; is_static = false; set = true; break;
+        case AFW_JNI_SLOT(GetStaticDoubleField): kind = 'D'; is_static = true; set = false; break;
+        case AFW_JNI_SLOT(SetStaticDoubleField): kind = 'D'; is_static = true; set = true; break;
+        default: return -1;
+        }
+        const Arm64FieldEntry *field = arm64_find_field(x[2]);
+        if (!field || field->kind != kind || field->is_static != is_static) return -1;
+        bool compatible = is_static ? env->IsSameObject(receiver, field->owner) :
+                                      env->IsInstanceOf(receiver, field->owner);
+        if (!compatible || env->ExceptionCheck()) return -1;
+        jfieldID id = field->id;
+        jclass owner = field->owner;
+        if (set) {
+            switch (kind) {
+            case 'L': {
+                if (!arm64_known_ref(ctx, x[3])) return -1;
+                jobject val = object(x[3]);
+                if (val && !env->IsInstanceOf(val, field->reference_type)) return -1;
+                if (env->ExceptionCheck()) return -1;
+                if (is_static) env->SetStaticObjectField(owner, id, val);
+                else env->SetObjectField(receiver, id, val);
+                break;
+            }
+            case 'Z': {
+                jboolean val;
+                val = static_cast<jboolean>(x[3]);
+                if (is_static) env->SetStaticBooleanField(owner, id, val);
+                else env->SetBooleanField(receiver, id, val);
+                break;
+            }
+            case 'B': {
+                jbyte val;
+                val = static_cast<jbyte>(x[3]);
+                if (is_static) env->SetStaticByteField(owner, id, val);
+                else env->SetByteField(receiver, id, val);
+                break;
+            }
+            case 'C': {
+                jchar val;
+                val = static_cast<jchar>(x[3]);
+                if (is_static) env->SetStaticCharField(owner, id, val);
+                else env->SetCharField(receiver, id, val);
+                break;
+            }
+            case 'S': {
+                jshort val;
+                val = static_cast<jshort>(x[3]);
+                if (is_static) env->SetStaticShortField(owner, id, val);
+                else env->SetShortField(receiver, id, val);
+                break;
+            }
+            case 'I': {
+                jint val;
+                val = static_cast<jint>(x[3]);
+                if (is_static) env->SetStaticIntField(owner, id, val);
+                else env->SetIntField(receiver, id, val);
+                break;
+            }
+            case 'J': {
+                jlong val;
+                val = static_cast<jlong>(x[3]);
+                if (is_static) env->SetStaticLongField(owner, id, val);
+                else env->SetLongField(receiver, id, val);
+                break;
+            }
+            case 'F': {
+                jfloat val;
+                std::memcpy(&val, &frame->v[0][0], sizeof val);
+                if (is_static) env->SetStaticFloatField(owner, id, val);
+                else env->SetFloatField(receiver, id, val);
+                break;
+            }
+            case 'D': {
+                jdouble val;
+                std::memcpy(&val, &frame->v[0][0], sizeof val);
+                if (is_static) env->SetStaticDoubleField(owner, id, val);
+                else env->SetDoubleField(receiver, id, val);
+                break;
+            }
+            default: return -1;
+            }
+            return 0;
+        }
+        switch (kind) {
+        case 'L': return track(is_static ? env->GetStaticObjectField(owner, id)
+                                        : env->GetObjectField(receiver, id));
+        case 'Z': result->x[0] = static_cast<uint8_t>(is_static ? env->GetStaticBooleanField(owner, id) : env->GetBooleanField(receiver, id)); break;
+        case 'B': result->x[0] = static_cast<uint8_t>(is_static ? env->GetStaticByteField(owner, id) : env->GetByteField(receiver, id)); break;
+        case 'C': result->x[0] = static_cast<uint16_t>(is_static ? env->GetStaticCharField(owner, id) : env->GetCharField(receiver, id)); break;
+        case 'S': result->x[0] = static_cast<uint16_t>(is_static ? env->GetStaticShortField(owner, id) : env->GetShortField(receiver, id)); break;
+        case 'I': result->x[0] = static_cast<uint32_t>(is_static ? env->GetStaticIntField(owner, id) : env->GetIntField(receiver, id)); break;
+        case 'J': result->x[0] = static_cast<uint64_t>(is_static ? env->GetStaticLongField(owner, id) : env->GetLongField(receiver, id)); break;
+        case 'F': {
+            jfloat val = is_static ? env->GetStaticFloatField(owner, id) : env->GetFloatField(receiver, id);
+            std::memcpy(&result->v[0][0], &val, sizeof val);
+            break;
+        }
+        case 'D': {
+            jdouble val = is_static ? env->GetStaticDoubleField(owner, id) : env->GetDoubleField(receiver, id);
+            std::memcpy(&result->v[0][0], &val, sizeof val);
+            break;
+        }
+        default: return -1;
+        }
+        if (env->ExceptionCheck()) std::memset(result, 0, sizeof *result);
+        return 0;
     }
     case AFW_JNI_SLOT(FindClass): {
         if (!x[1]) return -1;
@@ -1501,7 +2483,8 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
                 "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Class;");
         if (!resolve || env->ExceptionCheck()) return -1;
         jstring text = env->NewStringUTF(name);
-        if (!text || env->ExceptionCheck()) return -1;
+        if (env->ExceptionCheck()) return 0;
+        if (!text) return -1;
         jvalue args[2] = {};
         args[0].l = ctx->declaring_class;
         args[1].l = text;
@@ -1509,11 +2492,12 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
         env->DeleteLocalRef(text);
         return track(resolved);
     }
+    case AFW_JNI_SLOT(NewGlobalRef):
+        if (!arm64_known_ref(ctx, x[1])) return -1;
+        return arm64_new_global(ctx, object(x[1]), &result->x[0]) ? 0 : -1;
     case AFW_JNI_SLOT(NewLocalRef):
         if (!arm64_known_ref(ctx, x[1])) return -1;
         return track(env->NewLocalRef(object(x[1])));
-    case AFW_JNI_SLOT(DeleteLocalRef):
-        return arm64_delete_ref(ctx, x[1]) && !env->ExceptionCheck() ? 0 : -1;
     case AFW_JNI_SLOT(GetObjectClass):
         if (!x[1] || !arm64_known_ref(ctx, x[1])) return -1;
         return track(env->GetObjectClass(object(x[1])));
@@ -1540,22 +2524,153 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
             !arm64_known_ref(ctx, x[3])) return -1;
         env->SetObjectArrayElement(static_cast<jobjectArray>(object(x[1])),
                                    static_cast<jsize>(x[2]), object(x[3]));
-        return env->ExceptionCheck() ? -1 : 0;
-    case AFW_JNI_SLOT(NewByteArray):
-        return track(env->NewByteArray(static_cast<jsize>(x[1])));
-    case AFW_JNI_SLOT(GetByteArrayRegion):
-    case AFW_JNI_SLOT(SetByteArrayRegion): {
-        if (!arm64_ref_is(ctx, x[1], "[B")) return -1;
-        jsize length = static_cast<jsize>(x[3]);
-        if (length < 0 || (length && !x[4])) return -1;
-        auto *buffer = reinterpret_cast<jbyte *>(static_cast<uintptr_t>(x[4]));
-        if (slot == AFW_JNI_SLOT(GetByteArrayRegion))
-            env->GetByteArrayRegion(static_cast<jbyteArray>(object(x[1])),
-                                    static_cast<jsize>(x[2]), length, buffer);
+        return 0;
+#define AFW_ARRAY_CASE(Name, Type, Sig) \
+    case AFW_JNI_SLOT(New##Name##Array): \
+        return track(env->New##Name##Array(static_cast<jsize>(x[1]))); \
+    case AFW_JNI_SLOT(Get##Name##ArrayElements): \
+    case AFW_JNI_SLOT(Release##Name##ArrayElements): \
+    case AFW_JNI_SLOT(Get##Name##ArrayRegion): \
+    case AFW_JNI_SLOT(Set##Name##ArrayRegion): { \
+        if (!arm64_ref_is(ctx, x[1], "[" Sig)) return -1; \
+        auto array = static_cast<Type##Array>(object(x[1])); \
+        auto op = slot == AFW_JNI_SLOT(Get##Name##ArrayElements) ? Arm64ArrayOp::Acquire : \
+                  slot == AFW_JNI_SLOT(Release##Name##ArrayElements) ? Arm64ArrayOp::Release : \
+                  slot == AFW_JNI_SLOT(Get##Name##ArrayRegion) ? Arm64ArrayOp::Read : Arm64ArrayOp::Write; \
+        return arm64_primitive_array<Type##Array, Type>(ctx, array, Sig[0], op, x, result, \
+            [&](Type##Array a, jsize o, jsize n, Type *p) { env->Get##Name##ArrayRegion(a, o, n, p); }, \
+            [&](Type##Array a, jsize o, jsize n, const Type *p) { env->Set##Name##ArrayRegion(a, o, n, p); }); \
+    }
+    AFW_ARRAY_CASE(Boolean, jboolean, "Z")
+    AFW_ARRAY_CASE(Byte, jbyte, "B")
+    AFW_ARRAY_CASE(Char, jchar, "C")
+    AFW_ARRAY_CASE(Short, jshort, "S")
+    AFW_ARRAY_CASE(Int, jint, "I")
+    AFW_ARRAY_CASE(Long, jlong, "J")
+    AFW_ARRAY_CASE(Float, jfloat, "F")
+    AFW_ARRAY_CASE(Double, jdouble, "D")
+#undef AFW_ARRAY_CASE
+    case AFW_JNI_SLOT(GetPrimitiveArrayCritical):
+    case AFW_JNI_SLOT(ReleasePrimitiveArrayCritical): {
+        // Copy rather than pin ART's moving heap across translated guest execution.
+        // Critical and Elements leases share the budget but cannot release one another.
+        auto op = slot == AFW_JNI_SLOT(GetPrimitiveArrayCritical) ? Arm64ArrayOp::Acquire : Arm64ArrayOp::Release;
+#define AFW_CRITICAL_CASE(Name, Type, Sig) \
+        if (arm64_ref_is(ctx, x[1], "[" Sig)) { \
+            return arm64_primitive_array<Type##Array, Type>(ctx, static_cast<Type##Array>(object(x[1])), Sig[0], op, x, result, \
+                [&](Type##Array a, jsize o, jsize n, Type *p) { env->Get##Name##ArrayRegion(a, o, n, p); }, \
+                [&](Type##Array a, jsize o, jsize n, const Type *p) { env->Set##Name##ArrayRegion(a, o, n, p); }, true); \
+        } \
+        if (env->ExceptionCheck()) return -1;
+        AFW_CRITICAL_CASE(Boolean, jboolean, "Z")
+        AFW_CRITICAL_CASE(Byte, jbyte, "B")
+        AFW_CRITICAL_CASE(Char, jchar, "C")
+        AFW_CRITICAL_CASE(Short, jshort, "S")
+        AFW_CRITICAL_CASE(Int, jint, "I")
+        AFW_CRITICAL_CASE(Long, jlong, "J")
+        AFW_CRITICAL_CASE(Float, jfloat, "F")
+        AFW_CRITICAL_CASE(Double, jdouble, "D")
+#undef AFW_CRITICAL_CASE
+        return -1;
+    }
+    case AFW_JNI_SLOT(GetStringChars):
+    case AFW_JNI_SLOT(ReleaseStringChars):
+    case AFW_JNI_SLOT(GetStringUTFChars):
+    case AFW_JNI_SLOT(ReleaseStringUTFChars):
+    case AFW_JNI_SLOT(GetStringCritical):
+    case AFW_JNI_SLOT(ReleaseStringCritical): {
+        if (!arm64_ref_is(ctx, x[1], "java/lang/String")) return -1;
+        bool acquire = slot == AFW_JNI_SLOT(GetStringChars) ||
+                       slot == AFW_JNI_SLOT(GetStringUTFChars) ||
+                       slot == AFW_JNI_SLOT(GetStringCritical);
+        char kind = slot == AFW_JNI_SLOT(GetStringUTFChars) ||
+                    slot == AFW_JNI_SLOT(ReleaseStringUTFChars) ? '8' :
+                    slot == AFW_JNI_SLOT(GetStringCritical) ||
+                    slot == AFW_JNI_SLOT(ReleaseStringCritical) ? 'C' : 'W';
+        return arm64_string_lease(ctx, static_cast<jstring>(object(x[1])), kind, acquire, x, result);
+    }
+    case AFW_JNI_SLOT(GetStringRegion):
+    case AFW_JNI_SLOT(GetStringUTFRegion): {
+        if (!arm64_ref_is(ctx, x[1], "java/lang/String")) return -1;
+        jsize start = static_cast<jsize>(x[2]), length = static_cast<jsize>(x[3]);
+        if (x[4] < 4096 && (length != 0 || x[4])) return -1;
+        auto string = static_cast<jstring>(object(x[1]));
+        jchar empty[2] = {};
+        void *buffer = x[4] ? reinterpret_cast<void *>(static_cast<uintptr_t>(x[4])) : empty;
+        if (slot == AFW_JNI_SLOT(GetStringRegion))
+            env->GetStringRegion(string, start, length, static_cast<jchar *>(buffer));
         else
-            env->SetByteArrayRegion(static_cast<jbyteArray>(object(x[1])),
-                                    static_cast<jsize>(x[2]), length, buffer);
-        return env->ExceptionCheck() ? -1 : 0;
+            env->GetStringUTFRegion(string, start, length, static_cast<char *>(buffer));
+        return 0;
+    }
+    case AFW_JNI_SLOT(GetDirectBufferCapacity):
+    case AFW_JNI_SLOT(GetDirectBufferAddress): {
+        bool capacity = slot == AFW_JNI_SLOT(GetDirectBufferCapacity);
+        result->x[0] = capacity ? UINT64_MAX : 0;
+        if (!x[1] || !arm64_known_ref(ctx, x[1])) return -1;
+        if (!arm64_ref_is(ctx, x[1], "java/nio/Buffer"))
+            return env->ExceptionCheck() ? -1 : 0;
+        jobject buffer = object(x[1]);
+        jlong n = env->GetDirectBufferCapacity(buffer);
+        if (env->ExceptionCheck()) return -1;
+        if (capacity) {
+            result->x[0] = static_cast<uint64_t>(n);
+            return 0;
+        }
+        if (n < 0) return 0;
+        void *address = env->GetDirectBufferAddress(buffer);
+        if (env->ExceptionCheck()) return -1;
+        if (!address) return 0;
+        jobject *available = nullptr;
+        for (auto &pin : ctx->direct_buffer_pins) {
+            if (pin && env->IsSameObject(pin, buffer)) {
+                result->x[0] = reinterpret_cast<uintptr_t>(address);
+                return 0;
+            }
+            if (!pin && !available) available = &pin;
+        }
+        if (!available) return -1;
+        *available = env->NewLocalRef(buffer);
+        if (!*available || env->ExceptionCheck()) return -1;
+        result->x[0] = reinterpret_cast<uintptr_t>(address);
+        return 0;
+    }
+    case AFW_JNI_SLOT(NewDirectByteBuffer): {
+        // Only construct escaping views of already exposed Java ByteBuffers.
+        // Typed view capacities are in elements, not bytes; don't use them.
+        // Reject native stack, array leases and unknown guest allocations.
+        result->x[0] = 0;
+        jlong requested = static_cast<jlong>(x[2]);
+        if (!x[1] || requested < 0 || requested > INT32_MAX) return 0;
+        bool local = false;
+        jclass byte_buffer = arm64_bootstrap_class(env, "java/nio/ByteBuffer", &local);
+        if (!byte_buffer || env->ExceptionCheck()) return -1;
+        jobject owner = nullptr;
+        jint offset = 0;
+        for (auto pin : ctx->direct_buffer_pins) {
+            if (!pin || !env->IsInstanceOf(pin, byte_buffer)) continue;
+            jlong capacity = env->GetDirectBufferCapacity(pin);
+            uintptr_t base = reinterpret_cast<uintptr_t>(env->GetDirectBufferAddress(pin));
+            if (env->ExceptionCheck()) break;
+            if (!base || capacity < 0 || capacity > INT32_MAX || x[1] < base) continue;
+            uint64_t delta = x[1] - base;
+            if (delta > static_cast<uint64_t>(capacity) ||
+                static_cast<uint64_t>(requested) > static_cast<uint64_t>(capacity) - delta) continue;
+            owner = pin;
+            offset = static_cast<jint>(delta);
+            break;
+        }
+        if (local) env->DeleteLocalRef(byte_buffer);
+        if (env->ExceptionCheck()) return -1;
+        if (!owner) return 0;
+        jmethodID make = env->GetStaticMethodID(ctx->bridge_class, "directBufferView",
+                "(Ljava/nio/ByteBuffer;II)Ljava/nio/ByteBuffer;");
+        if (!make || env->ExceptionCheck()) return -1;
+        jvalue args[3] = {};
+        args[0].l = owner;
+        args[1].i = offset;
+        args[2].i = static_cast<jint>(requested);
+        return track(env->CallStaticObjectMethodA(ctx->bridge_class, make, args));
     }
     case AFW_JNI_SLOT(GetStringLength):
         if (!arm64_ref_is(ctx, x[1], "java/lang/String")) return -1;
@@ -1569,35 +2684,447 @@ static int32_t arm64_reference_dispatch(int32_t slot, const afw_arm64_call_args 
     }
 
     /* Existing slots have a smaller, known set of reference types. */
-    bool creates = slot == AFW_JNI_SLOT(NewStringUTF) || slot == AFW_JNI_SLOT(NewIntArray);
+    bool creates = slot == AFW_JNI_SLOT(NewStringUTF);
     switch (slot) {
     case AFW_JNI_SLOT(GetStringUTFLength):
-    case AFW_JNI_SLOT(GetStringUTFChars):
-    case AFW_JNI_SLOT(ReleaseStringUTFChars):
         if (!arm64_ref_is(ctx, x[1], "java/lang/String")) return -1;
         break;
     case AFW_JNI_SLOT(GetArrayLength):
         if (!arm64_ref_is_array(ctx, x[1])) return -1;
-        break;
-    case AFW_JNI_SLOT(GetIntArrayElements):
-    case AFW_JNI_SLOT(ReleaseIntArrayElements):
-    case AFW_JNI_SLOT(SetIntArrayRegion):
-        if (!arm64_ref_is(ctx, x[1], "[I")) return -1;
-        break;
-    case AFW_JNI_SLOT(GetShortArrayElements):
-    case AFW_JNI_SLOT(ReleaseShortArrayElements):
-        if (!arm64_ref_is(ctx, x[1], "[S")) return -1;
         break;
     default: break;
     }
     if (!creates && slot != AFW_JNI_SLOT(GetVersion) && !arm64_known_ref(ctx, x[1]))
         return -1;
     bool supported = false;
-    result->x[0] = arm64_jni_dispatch_impl(slot, x, env, &supported);
-    if (!supported || env->ExceptionCheck()) return -1;
+    uint64_t host_x[8];
+    std::memcpy(host_x, x, sizeof host_x);
+    if (!creates && slot != AFW_JNI_SLOT(GetVersion))
+        host_x[1] = reinterpret_cast<uintptr_t>(object(x[1]));
+    result->x[0] = arm64_jni_dispatch_impl(slot, host_x, env, &supported);
+    if (!supported) return -1;
+    if (env->ExceptionCheck()) { result->x[0] = 0; return 0; }
     if (creates && !arm64_track_ref(ctx, result->x[0], true)) return -1;
 #undef AFW_JNI_SLOT
     return 0;
+}
+
+/* Each slot is published at most once. Failed ART registration disables
+ * its thunks permanently: ART may have accepted a prefix of the batch.
+ * Keep those libraries pinned and do not recycle potentially visible slots.
+ * The immutable owner/bridge references live for the VM lifetime. */
+/* SysV x86-64 scalar JNI ABI. The launcher itself is an Android x86-64
+ * ELF, not a Windows-ABI executable. The fixed, linked RX stubs capture
+ * the two independent argument banks and original stack arguments;
+ * no executable heap or dynamically generated host code is required. */
+static constexpr size_t kArm64NativeSlots = 2048;
+static constexpr size_t kArm64NativeStubSize = 16;
+static std::mutex g_arm64_native_lock;
+/* Serialize class-wide registration operations, separately from the
+ * invocation lock. Do not wait for running guests during unregister. */
+static std::mutex g_arm64_registration_lock;
+static struct Arm64NativeBinding {
+    bool active;
+    bool pinned;
+    bool retired;
+    size_t invocations;
+    jint library_handle;
+    uint64_t target;
+    jclass owner, bridge, return_type;
+    std::string descriptor;
+    Arm64MethodEntry signature;
+    std::string name;
+    bool logged_return;
+} g_arm64_native_bindings[kArm64NativeSlots];
+static size_t g_arm64_native_used;
+
+/* Caller holds the native lock. A retired slot is never reused; keep
+ * the metadata and global class refs for VM lifetime. Release its code
+ * pin only after its last admitted invocation has finished. */
+static void arm64_release_retired(Arm64NativeBinding &binding) {
+    if (binding.retired && binding.pinned && !binding.invocations &&
+        g_arm64_unpin_native(binding.library_handle) == 0)
+        binding.pinned = false;
+}
+
+struct Arm64NativeInvocation {
+    Arm64NativeBinding *binding;
+    ~Arm64NativeInvocation() {
+        std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+        --binding->invocations;
+        arm64_release_retired(*binding);
+    }
+};
+
+static bool arm64_unregister_class(Arm64ReferenceCall *ctx, jclass owner) {
+    if (ctx->initializing || ctx->library_handle <= 0) return false;
+    JNIEnv *env = ctx->env;
+    std::lock_guard<std::mutex> serial(g_arm64_registration_lock);
+    std::vector<size_t> matched;
+    {
+        std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+        for (size_t i = 0; i < g_arm64_native_used; ++i) {
+            const auto &binding = g_arm64_native_bindings[i];
+            if (!binding.pinned || binding.retired ||
+                !env->IsSameObject(owner, binding.owner)) continue;
+            if (binding.library_handle != ctx->library_handle) return false;
+            matched.push_back(i);
+        }
+    }
+    if (matched.empty() || env->ExceptionCheck()) return false;
+    // JNI UnregisterNatives is class-wide, not a per-method operation.
+    // On failure, retain every pin and leave the bridge state intact.
+    if (env->UnregisterNatives(owner) != JNI_OK || env->ExceptionCheck())
+        return false;
+    std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+    for (size_t i : matched) {
+        auto &binding = g_arm64_native_bindings[i];
+        binding.active = false;
+        binding.retired = true;
+        arm64_release_retired(binding);
+    }
+    return true;
+}
+
+struct Arm64HostNativeFrame {
+    uint64_t gp[6];
+    uint64_t fp[8];
+    const uint64_t *stack;
+    uint64_t integer_result, floating_result;
+};
+static_assert(offsetof(Arm64HostNativeFrame, fp) == 48 &&
+              offsetof(Arm64HostNativeFrame, stack) == 112 &&
+              offsetof(Arm64HostNativeFrame, integer_result) == 120 &&
+              offsetof(Arm64HostNativeFrame, floating_result) == 128 &&
+              sizeof(Arm64HostNativeFrame) == 136, "host thunk ABI layout");
+static_assert(kArm64NativeSlots == 2048 && kArm64NativeStubSize == 16,
+              "host thunk assembly table layout");
+
+extern "C" const unsigned char afw_arm64_native_stubs[];
+extern "C" __attribute__((visibility("hidden"), used))
+void afw_arm64_registered_dispatch(uint32_t slot, Arm64HostNativeFrame *frame) {
+    frame->integer_result = frame->floating_result = 0;
+    JNIEnv *env = reinterpret_cast<JNIEnv *>(frame->gp[0]);
+    jobject receiver = reinterpret_cast<jobject>(frame->gp[1]);
+    if (!env || slot >= kArm64NativeSlots) return;
+    Arm64NativeBinding *binding;
+    {
+        std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+        binding = &g_arm64_native_bindings[slot];
+        if (!binding->active) {
+            binding = nullptr;
+        } else {
+            ++binding->invocations;
+        }
+    }
+    if (!binding) {
+        arm64_throw(env, "java/lang/UnsatisfiedLinkError", "Inactive ARM64 native binding");
+        return;
+    }
+    Arm64NativeInvocation invocation{binding};
+    // Opt-in diagnostic only: never print argument values, JNI references or
+    // addresses. Flush immediately so an access violation cannot hide entry.
+    const char *trace_env = std::getenv("AFW_TRACE_ARM64_NATIVE");
+    const bool trace_native = trace_env && std::strcmp(trace_env, "1") == 0;
+    if (trace_native) {
+        std::fprintf(stderr, "[afw] ARM64 native enter: handle=%d slot=%u %s%s\n",
+                     binding->library_handle, static_cast<unsigned>(slot),
+                     binding->name.c_str(), binding->descriptor.c_str());
+        std::fflush(stderr);
+    }
+
+    // Immutable metadata and class refs survive retirement. The invocation
+    // guard keeps the library pin alive through guest execution.
+    if (!receiver || env->EnsureLocalCapacity(1536) < 0) return;
+    Arm64ReferenceCall ctx{};
+    ctx.env = env;
+    ctx.bridge_class = binding->bridge;
+    ctx.declaring_class = binding->owner;
+    ctx.library_handle = binding->library_handle;
+    uint64_t self = reinterpret_cast<uintptr_t>(receiver);
+    if (!arm64_track_ref(&ctx, self)) return;
+    uint64_t values[255] = {}, spill[255] = {};
+    size_t gp = 2, fp = 0, stk = 0;
+    const auto &sig = binding->signature;
+    for (size_t i = 0; i < sig.argument_count; ++i) {
+        char kind = sig.argument_kinds[i];
+        bool floating = kind == 'F' || kind == 'D';
+        if (floating && fp < 8) values[i] = frame->fp[fp++];
+        else if (!floating && gp < 6) values[i] = frame->gp[gp++];
+        else values[i] = frame->stack[stk++];
+        if (kind == 'L' && !arm64_track_ref(&ctx, values[i])) return;
+    }
+    afw_arm64_call_args args{};
+    afw_arm64_call_result out{};
+    char kind = 0;
+    if (g_arm64_pack_jni_args(binding->descriptor.c_str(), self, values,
+            sig.argument_count, spill, 255, &args, &kind) != 0 ||
+        g_arm64_exec_raw(binding->target, &args, arm64_reference_dispatch, &ctx, &out) != 0) {
+        arm64_throw(env, "java/lang/IllegalStateException", "Registered ARM64 execution failed");
+        return;
+    }
+    if (env->ExceptionCheck()) return;
+    if (kind == 'L') {
+        jobject ref = nullptr;
+        if (!arm64_resolve_ref(&ctx, out.x[0], &ref) ||
+            (ref && !env->IsInstanceOf(ref, binding->return_type))) {
+            arm64_throw(env, "java/lang/ClassCastException", "ARM64 native returned invalid reference");
+            return;
+        }
+        frame->integer_result = reinterpret_cast<uintptr_t>(ref);
+    } else if (kind == 'F' || kind == 'D') {
+        frame->floating_result = out.v[0][0];
+    } else if (kind != 'V') {
+        frame->integer_result = out.x[0];
+    }
+    if (trace_native) {
+        std::fprintf(stderr, "[afw] ARM64 native leave: handle=%d slot=%u %s%s\n",
+                     binding->library_handle, static_cast<unsigned>(slot),
+                     binding->name.c_str(), binding->descriptor.c_str());
+        std::fflush(stderr);
+    }
+    if (!env->ExceptionCheck()) {
+        std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+        if (!binding->logged_return) {
+            binding->logged_return = true;
+            std::fprintf(stdout, "[afw] ARM64 native first return: handle=%d %s%s\n",
+                         binding->library_handle, binding->name.c_str(), binding->descriptor.c_str());
+        }
+    }
+}
+
+asm(
+    ".pushsection .text.afw_arm64_native_stubs,\"ax\",@progbits\n"
+    ".balign 16\n"
+    ".globl afw_arm64_native_stubs\n"
+    ".hidden afw_arm64_native_stubs\n"
+    ".type afw_arm64_native_stubs,@function\n"
+    "afw_arm64_native_stubs:\n"
+    ".set afw_native_slot,0\n"
+    ".rept 2048\n"
+    ".byte 0xf3,0x0f,0x1e,0xfa\n" // endbr64
+    ".byte 0x41,0xba\n"           // mov imm32,r10d
+    ".long afw_native_slot\n"
+    ".byte 0xe9\n"                // fixed-width rel32 jmp
+    ".long .Lafw_native_entry - . - 4\n"
+    ".byte 0x90\n"
+    ".set afw_native_slot,afw_native_slot+1\n"
+    ".endr\n"
+    ".size afw_arm64_native_stubs,.-afw_arm64_native_stubs\n"
+    ".Lafw_native_entry:\n"
+    ".cfi_startproc\n"
+    "subq $152,%rsp\n"
+    ".cfi_def_cfa_offset 160\n"
+    "movq %rdi,0(%rsp)\n"
+    "movq %rsi,8(%rsp)\n"
+    "movq %rdx,16(%rsp)\n"
+    "movq %rcx,24(%rsp)\n"
+    "movq %r8,32(%rsp)\n"
+    "movq %r9,40(%rsp)\n"
+    "movq %xmm0,48(%rsp)\n"
+    "movq %xmm1,56(%rsp)\n"
+    "movq %xmm2,64(%rsp)\n"
+    "movq %xmm3,72(%rsp)\n"
+    "movq %xmm4,80(%rsp)\n"
+    "movq %xmm5,88(%rsp)\n"
+    "movq %xmm6,96(%rsp)\n"
+    "movq %xmm7,104(%rsp)\n"
+    "leaq 160(%rsp),%rax\n"
+    "movq %rax,112(%rsp)\n"
+    "movl %r10d,%edi\n"
+    "movq %rsp,%rsi\n"
+    "call afw_arm64_registered_dispatch\n"
+    "movq 120(%rsp),%rax\n"
+    "movq 128(%rsp),%xmm0\n"
+    "addq $152,%rsp\n"
+    ".cfi_def_cfa_offset 8\n"
+    "ret\n"
+    ".cfi_endproc\n"
+    ".popsection\n");
+
+static void *arm64_native_thunk(size_t slot) {
+    return reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(afw_arm64_native_stubs) +
+                                     slot * kArm64NativeStubSize);
+}
+
+static bool arm64_publish_batch(Arm64ReferenceCall *ctx, Arm64NativeBatch &batch, bool success) {
+    if (batch.methods.empty()) return success;
+    JNIEnv *env = ctx->env;
+    auto release_pins = [&]() {
+        for (const auto &entry : batch.methods) {
+            (void)entry;
+            g_arm64_unpin_native(ctx->library_handle);
+        }
+    };
+    if (!success) { release_pins(); return false; }
+    // Caller serializes the entire publication transaction. Named
+    // exports supplement explicit registration from the same library,
+    // without replacing an already registered name+descriptor pair.
+    std::vector<bool> skip(batch.methods.size(), false);
+    {
+        std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+        for (size_t i = 0; i < g_arm64_native_used; ++i) {
+            const auto &old = g_arm64_native_bindings[i];
+            if (!old.pinned || old.retired ||
+                !env->IsSameObject(old.owner, batch.owner)) continue;
+            if (!ctx->named_exports || old.library_handle != ctx->library_handle ||
+                !old.active) {
+                release_pins();
+                return false;
+            }
+            for (size_t j = 0; j < batch.methods.size(); ++j)
+                if (old.name == batch.methods[j].name &&
+                    old.descriptor == batch.methods[j].descriptor) skip[j] = true;
+        }
+    }
+    for (size_t j = skip.size(); j > 0; --j) {
+        if (!skip[j - 1]) continue;
+        g_arm64_unpin_native(ctx->library_handle);
+        batch.methods.erase(batch.methods.begin() + (j - 1));
+    }
+    if (batch.methods.empty()) return true;
+    jclass owner = static_cast<jclass>(env->NewGlobalRef(batch.owner));
+    jclass bridge = owner && !env->ExceptionCheck()
+        ? static_cast<jclass>(env->NewGlobalRef(ctx->bridge_class)) : nullptr;
+    if (!owner || !bridge || env->ExceptionCheck()) {
+        if (owner) env->DeleteGlobalRef(owner);
+        if (bridge) env->DeleteGlobalRef(bridge);
+        release_pins();
+        return false;
+    }
+    std::vector<jclass> return_types;
+    for (const auto &entry : batch.methods) {
+        jclass type = static_cast<jclass>(env->NewGlobalRef(entry.return_type));
+        if (!type || env->ExceptionCheck()) {
+            if (type) env->DeleteGlobalRef(type);
+            for (jclass old : return_types) env->DeleteGlobalRef(old);
+            env->DeleteGlobalRef(owner);
+            env->DeleteGlobalRef(bridge);
+            release_pins();
+            return false;
+        }
+        return_types.push_back(type);
+    }
+    std::vector<JNINativeMethod> methods;
+    size_t base;
+    {
+        std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+        if (batch.methods.size() > kArm64NativeSlots - g_arm64_native_used) {
+            for (jclass type : return_types) env->DeleteGlobalRef(type);
+            env->DeleteGlobalRef(owner);
+            env->DeleteGlobalRef(bridge);
+            release_pins();
+            return false;
+        }
+        base = g_arm64_native_used;
+        methods.reserve(batch.methods.size());
+        for (auto &entry : batch.methods) {
+            size_t slot = g_arm64_native_used++;
+            g_arm64_native_bindings[slot] = {true, true, false, 0, ctx->library_handle,
+                                             entry.target, owner, bridge,
+                                             return_types[slot - base], entry.descriptor, entry.signature, entry.name, false};
+            methods.push_back({const_cast<char *>(entry.name.c_str()),
+                               const_cast<char *>(entry.descriptor.c_str()),
+                               arm64_native_thunk(slot)});
+        }
+    }
+    if (env->RegisterNatives(batch.owner, methods.data(),
+                             static_cast<jint>(methods.size())) != JNI_OK || env->ExceptionCheck()) {
+        std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+        for (size_t i = 0; i < methods.size(); ++i)
+            g_arm64_native_bindings[base + i].active = false;
+        // A partial ART registration can still hold these thunk addresses.
+        // Retain pins and class refs rather than risk a use-after-unload.
+        return false;
+    }
+    return true;
+}
+
+/* Multiple OnLoad registrations are staged before publication. A failed
+ * later ART batch may have exposed a prefix of thunks; disable every
+ * slot published by this transaction and retain those pins permanently.
+ * Unpublished batches release their pins. No stale thunk is recycled. */
+static bool arm64_publish_registration(Arm64ReferenceCall *ctx, bool success) {
+    // Serialize the complete transaction against other publishers/retirement.
+    std::lock_guard<std::mutex> serial(g_arm64_registration_lock);
+    size_t first;
+    {
+        std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+        first = g_arm64_native_used;
+    }
+    bool ok = success;
+    for (auto &batch : ctx->registration_batches)
+        ok = arm64_publish_batch(ctx, batch, ok) && ok;
+    if (!ok) {
+        std::lock_guard<std::mutex> lock(g_arm64_native_lock);
+        for (size_t n = first; n < g_arm64_native_used; ++n)
+            if (g_arm64_native_bindings[n].library_handle == ctx->library_handle)
+                g_arm64_native_bindings[n].active = false;
+    }
+    return ok;
+}
+
+static jobjectArray JNICALL jni_arm64_exported_symbols(JNIEnv *env, jclass, jint handle) {
+    if (!g_arm64_list_exports) return nullptr;
+    std::vector<char> buf(256 * 1024, 0);
+    int32_t count = g_arm64_list_exports(handle, "Java_", buf.data(), static_cast<int32_t>(buf.size()));
+    if (count < 0 || count > 4096) return nullptr;
+    jclass string = env->FindClass("java/lang/String");
+    if (!string) return nullptr;
+    jobjectArray result = env->NewObjectArray(count, string, nullptr);
+    env->DeleteLocalRef(string);
+    if (!result) return nullptr;
+    size_t pos = 0;
+    for (int32_t i = 0; i < count; ++i) {
+        if (pos >= buf.size() || !buf[pos]) return nullptr;
+        const char *end = static_cast<const char *>(std::memchr(buf.data() + pos, 0, buf.size() - pos));
+        if (!end) return nullptr;
+        jstring item = env->NewStringUTF(buf.data() + pos);
+        if (!item) return nullptr;
+        env->SetObjectArrayElement(result, i, item);
+        env->DeleteLocalRef(item);
+        if (env->ExceptionCheck()) return nullptr;
+        pos = static_cast<size_t>(end - buf.data()) + 1;
+    }
+    return result;
+}
+
+static jboolean JNICALL jni_arm64_bind_exported_class(JNIEnv *env, jclass bridge,
+        jint handle, jclass owner, jobjectArray triples) {
+    if (!owner || !triples || !g_arm64_sym || !g_arm64_pin_native ||
+        !g_arm64_unpin_native) return JNI_FALSE;
+    jsize n = env->GetArrayLength(triples);
+    if (n <= 0 || n % 3 || n > 1536) return JNI_FALSE;
+    if (env->EnsureLocalCapacity(1536) < 0) return JNI_FALSE;
+    std::vector<std::string> strings;
+    strings.reserve(static_cast<size_t>(n));
+    for (jsize i = 0; i < n; ++i) {
+        jstring str = static_cast<jstring>(env->GetObjectArrayElement(triples, i));
+        if (!str || env->ExceptionCheck()) return JNI_FALSE;
+        const char *p = env->GetStringUTFChars(str, nullptr);
+        if (!p) { env->DeleteLocalRef(str); return JNI_FALSE; }
+        strings.emplace_back(p);
+        env->ReleaseStringUTFChars(str, p);
+        env->DeleteLocalRef(str);
+    }
+    struct GuestMethod { uint64_t name, sig, target; };
+    std::vector<GuestMethod> methods;
+    for (size_t i = 0; i < strings.size(); i += 3) {
+        uint64_t addr = g_arm64_sym(handle, strings[i+2].c_str());
+        if (!addr) return JNI_FALSE;
+        methods.push_back({reinterpret_cast<uintptr_t>(strings[i].c_str()),
+                           reinterpret_cast<uintptr_t>(strings[i+1].c_str()), addr});
+    }
+    Arm64ReferenceCall ctx{};
+    ctx.env = env;
+    ctx.bridge_class = bridge;
+    ctx.declaring_class = owner;
+    ctx.library_handle = handle;
+    ctx.initializing = true;
+    ctx.named_exports = true;
+    if (!arm64_stage_registration(&ctx, owner, reinterpret_cast<uintptr_t>(methods.data()),
+                                  static_cast<jint>(methods.size()))) return JNI_FALSE;
+    return arm64_publish_registration(&ctx, true) ? JNI_TRUE : JNI_FALSE;
 }
 
 /* Java constructs the descriptor from actual Class objects and validates
@@ -1641,7 +3168,7 @@ static jobject JNICALL jni_arm64_call_typed(JNIEnv *env, jclass bridge_class, ji
     /* The enclosing Java native method already owns a local reference
      * frame. Returning a local reference directly is standard JNI.
      * Avoid a second frame/promotion across the translated boundary. */
-    if (env->EnsureLocalCapacity(768) < 0) {
+    if (env->EnsureLocalCapacity(1536) < 0) {
         env->ReleaseStringUTFChars(jdesc, desc);
         return nullptr;
     }
@@ -1649,6 +3176,7 @@ static jobject JNICALL jni_arm64_call_typed(JNIEnv *env, jclass bridge_class, ji
     ctx.env = env;
     ctx.bridge_class = bridge_class;
     ctx.declaring_class = receiver;
+    ctx.library_handle = handle;
     arm64_track_ref(&ctx, cls);
     const char *cursor = desc + 1;
     for (jsize i = 0; i < count; ++i) {
@@ -1685,7 +3213,7 @@ static jobject JNICALL jni_arm64_call_typed(JNIEnv *env, jclass bridge_class, ji
         if (!arm64_known_ref(&ctx, result.x[0])) {
             rc = -1; // never hand an untracked guest value to ART
         } else {
-            ret = reinterpret_cast<jobject>(static_cast<uintptr_t>(result.x[0]));
+            ret = arm64_object(&ctx, result.x[0]);
             if (ret && !env->IsInstanceOf(ret, return_class)) {
                 ret = nullptr;
                 arm64_throw(env, "java/lang/ClassCastException", "ARM64 result has wrong reference type");
@@ -1705,7 +3233,29 @@ static jobject JNICALL jni_arm64_call_typed(JNIEnv *env, jclass bridge_class, ji
     return ret;
 }
 
+/* Keep handle-slot lifecycle metadata synchronized with loader reuse.
+ * Reject overlapping/reentrant explicit load/unload without holding a
+ * mutex across Java callbacks or guest code. */
+static std::mutex g_arm64_lifecycle_lock;
+static bool g_arm64_lifecycle_operation;
+struct Arm64LifecycleOperation {
+    bool admitted;
+    Arm64LifecycleOperation() {
+        std::lock_guard<std::mutex> lock(g_arm64_lifecycle_lock);
+        admitted = !g_arm64_lifecycle_operation;
+        if (admitted) g_arm64_lifecycle_operation = true;
+    }
+    ~Arm64LifecycleOperation() {
+        if (admitted) {
+            std::lock_guard<std::mutex> lock(g_arm64_lifecycle_lock);
+            g_arm64_lifecycle_operation = false;
+        }
+    }
+};
+
 static jint JNICALL jni_arm64_load(JNIEnv *env, jclass, jstring jpath) {
+    Arm64LifecycleOperation operation;
+    if (!operation.admitted) return -2;
     if (!g_arm64_load || !jpath) return -1;
     const char *p = env->GetStringUTFChars(jpath, nullptr);
     int32_t h = p ? g_arm64_load(p) : -1;
@@ -1713,8 +3263,203 @@ static jint JNICALL jni_arm64_load(JNIEnv *env, jclass, jstring jpath) {
     return h;
 }
 
-static jint JNICALL jni_arm64_unload(JNIEnv *, jclass, jint handle) {
-    return g_arm64_unload ? g_arm64_unload(handle) : -1;
+/* Explicit loading path with the native declaring class's loader. The
+ * caller must not publish the handle before initialization completes. */
+/* Explicit initialized root loads only. A successful load records an
+ * optional JNI_OnUnload hook. Keep metadata alive until unloading succeeds.
+ * The callback runs in an attached Java thread with bootstrap FindClass
+ * semantics (JNI_OnUnload has no application declaring class). */
+static struct Arm64Lifecycle {
+    jclass bridge;
+    jclass bootstrap;
+    bool busy;
+    bool failed;
+} g_arm64_lifecycle[32];
+
+static int32_t SYSV arm64_run_unload_hook(int32_t handle, void *ud) {
+    auto *ctx = static_cast<Arm64ReferenceCall *>(ud);
+    ctx->library_handle = handle;
+    uint64_t addr = g_arm64_sym(handle, "JNI_OnUnload");
+    if (!addr) return 0;
+    afw_arm64_call_args args{};
+    afw_arm64_call_result result{};
+    args.x[0] = AFW_ARM64_RAW_VM_ENTRY;
+    int rc = g_arm64_exec_raw(addr, &args, arm64_reference_dispatch, ctx, &result);
+    if (rc || ctx->env->ExceptionCheck()) return -14;
+    return 0;
+}
+
+static jint JNICALL jni_arm64_load_initialized(JNIEnv *env, jclass bridge_class,
+                                               jstring path, jclass declaring_class) {
+    Arm64LifecycleOperation operation;
+    if (!operation.admitted) return -2;
+    if (!path || !declaring_class || !g_arm64_load_with_needed || !g_arm64_unload ||
+        !g_arm64_unload_with_hook || !g_arm64_sym || !g_arm64_exec_raw || !g_arm64_pack_jni_args) {
+        arm64_throw(env, "java/lang/IllegalArgumentException", "Missing ARM64 load context");
+        return -1;
+    }
+    if (env->EnsureLocalCapacity(1536) < 0) return -1;
+    const char *native_path = env->GetStringUTFChars(path, nullptr);
+    if (!native_path) return -1;
+    int32_t h = g_arm64_load_with_needed(native_path);
+    env->ReleaseStringUTFChars(path, native_path);
+    if (h <= 0 || env->ExceptionCheck()) return h;
+    uint64_t onload = g_arm64_sym(h, "JNI_OnLoad");
+    uint64_t onunload = g_arm64_sym(h, "JNI_OnUnload");
+    Arm64Lifecycle lifecycle{};
+    if (onunload) {
+        bool local = false;
+        jclass bootstrap = arm64_bootstrap_class(env, "java/lang/String", &local);
+        lifecycle.bridge = bootstrap && !env->ExceptionCheck()
+            ? static_cast<jclass>(env->NewGlobalRef(bridge_class)) : nullptr;
+        lifecycle.bootstrap = lifecycle.bridge && !env->ExceptionCheck()
+            ? static_cast<jclass>(env->NewGlobalRef(bootstrap)) : nullptr;
+        if (local && bootstrap) env->DeleteLocalRef(bootstrap);
+        if (!lifecycle.bridge || !lifecycle.bootstrap || env->ExceptionCheck()) {
+            if (lifecycle.bridge) env->DeleteGlobalRef(lifecycle.bridge);
+            if (lifecycle.bootstrap) env->DeleteGlobalRef(lifecycle.bootstrap);
+            g_arm64_unload(h);
+            arm64_throw(env, "java/lang/UnsatisfiedLinkError", "ARM64 unload metadata unavailable");
+            return -1;
+        }
+    }
+    Arm64ReferenceCall ctx{};
+    ctx.env = env;
+    ctx.bridge_class = bridge_class;
+    ctx.declaring_class = declaring_class;
+    ctx.initializing = true;
+    ctx.library_handle = h;
+    afw_arm64_call_args args{};
+    afw_arm64_call_result result{};
+    args.x[0] = AFW_ARM64_RAW_VM_ENTRY;
+    int rc = onload ? g_arm64_exec_raw(onload, &args, arm64_reference_dispatch, &ctx, &result) : 0;
+    uint32_t version = onload ? static_cast<uint32_t>(result.x[0]) : JNI_VERSION_1_6;
+    bool ok = rc == 0 && !env->ExceptionCheck() &&
+              (version == JNI_VERSION_1_2 || version == JNI_VERSION_1_4 ||
+               version == JNI_VERSION_1_6);
+    if (!ok) std::fprintf(stderr, "[afw] ARM64 JNI_OnLoad: exec=%d version=0x%x batches=%zu methods=%zu pending=%d\n",
+                         rc, version, ctx.registration_batches.size(), ctx.registration_total,
+                         env->ExceptionCheck());
+    ok = arm64_publish_registration(&ctx, ok);
+    arm64_finish_init_globals(&ctx, ok);
+    if (!ok) {
+        if (lifecycle.bridge) env->DeleteGlobalRef(lifecycle.bridge);
+        if (lifecycle.bootstrap) env->DeleteGlobalRef(lifecycle.bootstrap);
+        if (g_arm64_unload(h) != 0)
+            std::fprintf(stderr, "[afw] WARN: failed to unload ARM64 library after JNI_OnLoad failure\n");
+        arm64_throw(env, "java/lang/UnsatisfiedLinkError", "ARM64 JNI_OnLoad failed");
+        return -1;
+    }
+    if (onunload) {
+        std::lock_guard<std::mutex> lock(g_arm64_lifecycle_lock);
+        g_arm64_lifecycle[h - 1] = lifecycle;
+    }
+    return h;
+}
+
+static jint JNICALL jni_arm64_unload(JNIEnv *env, jclass, jint handle) {
+    Arm64LifecycleOperation operation;
+    if (!operation.admitted) return -2;
+    if (!g_arm64_unload || handle <= 0 || handle > 32) return -1;
+    Arm64Lifecycle lifecycle{};
+    {
+        std::lock_guard<std::mutex> lock(g_arm64_lifecycle_lock);
+        auto &entry = g_arm64_lifecycle[handle - 1];
+        if (entry.busy || entry.failed) return -2;
+        entry.busy = true;
+        lifecycle = entry;
+    }
+    int32_t rc;
+    if (lifecycle.bridge) {
+        Arm64ReferenceCall ctx{};
+        ctx.env = env;
+        ctx.bridge_class = lifecycle.bridge;
+        ctx.declaring_class = lifecycle.bootstrap;
+        rc = env->EnsureLocalCapacity(1536) < 0 ? -2 :
+            g_arm64_unload_with_hook(handle, arm64_run_unload_hook, &ctx);
+    } else {
+        rc = g_arm64_unload(handle);
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_arm64_lifecycle_lock);
+        auto &entry = g_arm64_lifecycle[handle - 1];
+        if (rc == 0) {
+            if (entry.bridge) env->DeleteGlobalRef(entry.bridge);
+            if (entry.bootstrap) env->DeleteGlobalRef(entry.bootstrap);
+            entry = {};
+        } else {
+            entry.busy = false;
+            // A partially executed cleanup is not safe to retry.
+            if (rc == -14) entry.failed = true;
+        }
+    }
+    return rc;
+}
+
+/* Android 14 Runtime.nativeLoad delegates to JVM_NativeLoad. Retain
+ * the original implementation for every non-AFW path. No ART code patch,
+ * no guessing offsets in ArtMethod, and no replacement of x86 libraries. */
+using fn_jvm_native_load = jstring (*)(JNIEnv *, jstring, jobject, jclass);
+static fn_jvm_native_load g_jvm_native_load;
+static jclass g_arm64_runtime_bridge;
+static jmethodID g_arm64_runtime_route;
+
+static jstring JNICALL arm64_runtime_native_load(JNIEnv *env, jclass,
+                                                jstring path, jobject loader, jclass caller) {
+    jvalue args[3] = {};
+    args[0].l = path; args[1].l = loader; args[2].l = caller;
+    jstring route = static_cast<jstring>(
+        env->CallStaticObjectMethodA(g_arm64_runtime_bridge, g_arm64_runtime_route, args));
+    if (env->ExceptionCheck()) return nullptr;
+    if (!route) return g_jvm_native_load(env, path, loader, caller);
+    if (env->GetStringLength(route) == 0) {
+        env->DeleteLocalRef(route);
+        return nullptr;
+    }
+    return route;
+}
+
+static jboolean JNICALL jni_arm64_install_runtime_hook(JNIEnv *env, jclass bridge) {
+    // Only called during launcher startup, before publishing the app loader.
+    if (g_arm64_runtime_bridge) return JNI_TRUE;
+    auto original = reinterpret_cast<fn_jvm_native_load>(
+        dlsym(RTLD_DEFAULT, "JVM_NativeLoad"));
+    if (!original) {
+        void *jvm = dlopen("libopenjdkjvm.so", RTLD_NOW);
+        if (jvm) original = reinterpret_cast<fn_jvm_native_load>(dlsym(jvm, "JVM_NativeLoad"));
+        // Keep the module loaded for the lifetime of the hook.
+    }
+    if (!original) {
+        std::fprintf(stderr, "[afw] WARN: JVM_NativeLoad unavailable; ARM64 routing disabled\n");
+        return JNI_FALSE;
+    }
+    jclass runtime = env->FindClass("java/lang/Runtime");
+    const char *descriptor = "(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/lang/Class;)Ljava/lang/String;";
+    jmethodID route = runtime ? env->GetStaticMethodID(bridge, "tryAutomaticLoad", descriptor) : nullptr;
+    jmethodID native_load = route ? env->GetStaticMethodID(runtime, "nativeLoad", descriptor) : nullptr;
+    jclass saved = native_load && !env->ExceptionCheck()
+        ? static_cast<jclass>(env->NewGlobalRef(bridge)) : nullptr;
+    if (!saved || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        if (saved) env->DeleteGlobalRef(saved);
+        if (runtime) env->DeleteLocalRef(runtime);
+        return JNI_FALSE;
+    }
+    g_jvm_native_load = original;
+    g_arm64_runtime_bridge = saved;
+    g_arm64_runtime_route = route;
+    JNINativeMethod hook = {const_cast<char *>("nativeLoad"), const_cast<char *>(descriptor),
+                            reinterpret_cast<void *>(arm64_runtime_native_load)};
+    int rc = env->RegisterNatives(runtime, &hook, 1);
+    env->DeleteLocalRef(runtime);
+    if (rc != JNI_OK || env->ExceptionCheck()) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        // Retain metadata if ART could have published the hook. Disable
+        // app path search (return false); existing paths still delegate.
+        std::fprintf(stderr, "[afw] WARN: Runtime.nativeLoad hook registration failed\n");
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
 }
 
 static jint JNICALL jni_arm64_call_int2(JNIEnv *env, jclass cls, jint handle, jstring jsym, jint a, jint b) {
@@ -2300,6 +4045,10 @@ int main(int argc, char **argv) {
     if (arm64_cls) {
         static const JNINativeMethod arm64_methods[] = {
             { const_cast<char *>("load"),        const_cast<char *>("(Ljava/lang/String;)I"),                    reinterpret_cast<void *>(jni_arm64_load) },
+            { const_cast<char *>("loadInitialized"), const_cast<char *>("(Ljava/lang/String;Ljava/lang/Class;)I"), reinterpret_cast<void *>(jni_arm64_load_initialized) },
+            { const_cast<char *>("installRuntimeHook"), const_cast<char *>("()Z"), reinterpret_cast<void *>(jni_arm64_install_runtime_hook) },
+            { const_cast<char *>("exportedJniSymbols"), const_cast<char *>("(I)[Ljava/lang/String;"), reinterpret_cast<void *>(jni_arm64_exported_symbols) },
+            { const_cast<char *>("bindExportedClass"), const_cast<char *>("(ILjava/lang/Class;[Ljava/lang/String;)Z"), reinterpret_cast<void *>(jni_arm64_bind_exported_class) },
             { const_cast<char *>("unload"),      const_cast<char *>("(I)I"),                                     reinterpret_cast<void *>(jni_arm64_unload) },
             { const_cast<char *>("callInt2"),    const_cast<char *>("(ILjava/lang/String;II)I"),                 reinterpret_cast<void *>(jni_arm64_call_int2) },
             { const_cast<char *>("callString0"), const_cast<char *>("(ILjava/lang/String;)Ljava/lang/String;"),  reinterpret_cast<void *>(jni_arm64_call_string0) },
@@ -2310,6 +4059,11 @@ int main(int argc, char **argv) {
                                  static_cast<jint>(sizeof(arm64_methods) / sizeof(arm64_methods[0]))) != 0) {
             if (env->ExceptionCheck()) env->ExceptionDescribe();
             env->ExceptionClear();
+        } else if (!arm64_init_bootstrap(env)) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            std::fprintf(stderr, "[afw] WARN: ARM64 bootstrap cache unavailable; using local lookup\n");
+        } else {
+            std::printf("[afw] ARM64 bootstrap cache: 12 classes\n");
         }
     } else {
         env->ExceptionClear();

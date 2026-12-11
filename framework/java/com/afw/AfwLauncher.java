@@ -68,6 +68,18 @@ public final class AfwLauncher {
         String key = libName.endsWith(".so") ? libName : ("lib" + libName + ".so");
         return sArm64Libs.get(key);
     }
+    static String matchArm64LibraryPath(String path) {
+        if (path == null) return null;
+        // No basename-only match: only accept a path from this APK's
+        // extraction map, including its equivalent absolute spelling.
+        File candidate = new File(path);
+        if (!candidate.isAbsolute()) return null;
+        String absolute = candidate.getAbsolutePath();
+        for (String extracted : sArm64Libs.values()) {
+            if (absolute.equals(new File(extracted).getAbsolutePath())) return extracted;
+        }
+        return null;
+    }
     public static ClassLoader getAppClassLoader() {
         return sAppClassLoader != null ? sAppClassLoader : ClassLoader.getSystemClassLoader();
     }
@@ -80,6 +92,7 @@ public final class AfwLauncher {
             return;
         }
         boolean wasTop = (!sActivityStack.isEmpty() && sActivityStack.peek() == act);
+        System.out.println("[afw] activity finish: " + act.getClass().getName() + " stack_before=" + sActivityStack.size());
         sActivityStack.remove(act);
         act.dispatchPause();
         act.dispatchStop();
@@ -93,6 +106,7 @@ public final class AfwLauncher {
     public static void startActivity(final Activity from, final Intent intent) {
         if (intent == null) return;
         if (intent.getClassName() == null) {
+            System.out.println("[afw] implicit activity request: action=" + intent.getAction());
             if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
                 String uri = intent.getData().toString();
                 if (uri.startsWith("http://") || uri.startsWith("https://")) {
@@ -380,7 +394,7 @@ public final class AfwLauncher {
         return apks;
     }
 
-    private static ClassLoader createUnifiedAppClassLoader(java.util.List<String> dexPaths, File libDir) {
+    private static ClassLoader createUnifiedAppClassLoader(java.util.List<String> dexPaths, File libDir, File arm64Dir) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < dexPaths.size(); i++) {
             if (i > 0) sb.append(':');
@@ -389,8 +403,21 @@ public final class AfwLauncher {
         String joined = sb.toString();
         try {
             Class<?> pcl = Class.forName("dalvik.system.PathClassLoader");
+            String nativePaths = libDir.getPath();
+            if (!sArm64Libs.isEmpty() && AfwArm64.installRuntimeHook()) {
+                // Default remains x86-64 first. An explicit host-side diagnostic
+                // setting chooses ARM64 before any native library executes.
+                // Never retry a possibly partially initialized x86-64 library.
+                boolean preferArm64 = "1".equals(System.getenv("AFW_PREFER_ARM64"));
+                nativePaths = preferArm64
+                    ? arm64Dir.getPath() + ":" + nativePaths
+                    : nativePaths + ":" + arm64Dir.getPath();
+                System.out.println("[afw] native ABI preference: " +
+                    (preferArm64 ? "arm64-v8a first (diagnostic)" : "x86_64 first"));
+                System.out.println("[afw] ARM64 Runtime.nativeLoad routing enabled");
+            }
             return (ClassLoader) pcl.getConstructor(String.class, String.class, ClassLoader.class)
-                .newInstance(joined, libDir.getPath(), ClassLoader.getSystemClassLoader());
+                .newInstance(joined, nativePaths, ClassLoader.getSystemClassLoader());
         } catch (Throwable t) {
             System.err.println("[afw] PathClassLoader init fallback: " + t);
             return ClassLoader.getSystemClassLoader();
@@ -578,7 +605,7 @@ public final class AfwLauncher {
             Resources res = new Resources(am, dm, sResStrings, sResInts, sResNames, sResTypes,
                 sResStringArrays, sResIntArrays, sResStyles, sResTypeNames);
 
-            sAppClassLoader = createUnifiedAppClassLoader(dexClassPaths, libDir);
+            sAppClassLoader = createUnifiedAppClassLoader(dexClassPaths, libDir, arm64Dir);
             Thread.currentThread().setContextClassLoader(sAppClassLoader);
 
             if (sManifest.applicationClass != null) {
@@ -608,7 +635,9 @@ public final class AfwLauncher {
             mainAct.attachAfw(sApplication, launchIntent);
             sActivityStack.push(mainAct);
 
+            System.out.println("[afw] activity create: " + mainAct.getClass().getName());
             mainAct.dispatchCreate(null);
+            System.out.println("[afw] activity created: finishing=" + mainAct.isFinishing() + " stack=" + sActivityStack.size());
             if (!mainAct.isFinishing()) {
                 mainAct.dispatchStart();
                 mainAct.dispatchResume();

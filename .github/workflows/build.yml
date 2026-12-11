@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main, g3-art-runtime]
+    branches: [main, g3-art-runtime, review/checker2-stage6-arm64-native]
   pull_request:
   workflow_dispatch:
 
@@ -186,7 +186,7 @@ jobs:
             -lm -o out/libsample_jni.so test/sample_apk/jni/sample_jni.cpp
           "$TC/clang++" --target=aarch64-linux-android24 -shared -fPIC -O2 -fno-exceptions -fno-rtti -nostdlib++ \
             -Wl,--pack-dyn-relocs=none -Wl,-soname,libarm64_jni.so \
-            -o out/libarm64_jni.so test/sample_apk/jni/arm64_jni.cpp
+            -o out/libarm64_jni.so test/sample_apk/jni/arm64_jni.cpp -ljnigraphics -lz
           echo "--- libarm64_jni.so ELF header (must be AArch64)"
           "$TC/llvm-readelf" -h out/libarm64_jni.so | grep -E "Class|Machine"
           "$TC/llvm-readelf" -h out/libarm64_jni.so | grep -q "AArch64" || { echo "libarm64_jni.so is not AArch64"; exit 1; }
@@ -439,6 +439,12 @@ jobs:
         with:
           name: libhello
           path: out
+      - name: ARM64 zlib bridge (Linux sanitizer gate)
+        run: |
+          if [ ! -f /usr/include/zlib.h ]; then sudo apt-get update -qq && sudo apt-get install -y -qq zlib1g-dev; fi
+          mkdir -p out
+          cc -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra -Werror -o out/arm64_zlib_test tools/arm64_zlib_test.c src/arm64_zlib_bridge.c -lz
+          ASAN_OPTIONS=detect_leaks=1 out/arm64_zlib_test
       - name: Build loader and VMA tests with ASan + UBSan
         run: |
           if [ ! -f /usr/include/sqlite3.h ]; then sudo apt-get update -qq && sudo apt-get install -y -qq libsqlite3-dev; fi
@@ -465,7 +471,7 @@ jobs:
           cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra \
              -o out/gles_test tools/gles_test.c src/gles_host.c -lm
           cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra -pthread \
-             -o out/arm64_emu_test tools/arm64_emu_test.c src/arm64_emu.c src/arm64_jit.c src/platform.c -lm
+             -o out/arm64_emu_test tools/arm64_emu_test.c src/arm64_emu.c src/arm64_jit.c src/arm64_zlib_bridge.c src/fd.c src/platform.c -lm -lz
           cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra -pthread \
              -o out/sqlite_test tools/sqlite_test.c src/sqlite_host.c src/platform.c -lsqlite3
           cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra \
@@ -592,6 +598,13 @@ jobs:
       - name: Build afw-loader.exe
         shell: cmd
         run: build.bat
+      - name: ARM64 zlib bridge (Windows LLP64 gate)
+        shell: cmd
+        run: |
+          if not exist out\zlib-testobj mkdir out\zlib-testobj
+          clang-cl /nologo /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS -Iout\zlib-src /Fe:out\arm64_zlib_test.exe /Foout\zlib-testobj\ tools\arm64_zlib_test.c src\arm64_zlib_bridge.c out\afw-zlib.lib
+          if errorlevel 1 exit /b 1
+          out\arm64_zlib_test.exe
       - name: Run M0 tests on Windows
         shell: cmd
         run: out\afw-loader.exe out\libhello.so
@@ -615,10 +628,10 @@ jobs:
         shell: cmd
         run: |
           if not exist out\testobj mkdir out\testobj
-          clang-cl /nologo /O2 /W3 /DAFW_TEST /D_CRT_SECURE_NO_WARNINGS -Wno-unused-function -Iout\zydis-amalg -Iout\sqlite-amalg ^
+          clang-cl /nologo /O2 /W3 /DAFW_TEST /D_CRT_SECURE_NO_WARNINGS -Wno-unused-function -Iout\zydis-amalg -Iout\sqlite-amalg -Iout\zlib-src ^
               /Fe:out\afw-loader-test.exe /Foout\testobj\ ^
               src\main.c src\elf_loader.c src\bionic_shim.c src\platform.c src\tls_patch.c src\crash.c ^
-              src\patch.c src\attest.c src\sha256.c src\syscall.c src\thread.c src\fd.c src\filemap.c src\funcs.c src\vma.c src\tls_layout.c src\tls_static.c src\loader_api.c src\callback_bridge.c src\exec.c src\win_host.c src\net.c src\gles_host.c src\arm64_emu.c src\arm64_jit.c src\sqlite_host.c src\gfx_backend.c src\gfx_sw.c out\gfx_d2d.obj out\Zydis.obj out\sqlite3.obj ^
+              src\patch.c src\attest.c src\sha256.c src\syscall.c src\thread.c src\fd.c src\filemap.c src\funcs.c src\vma.c src\tls_layout.c src\tls_static.c src\loader_api.c src\callback_bridge.c src\exec.c src\win_host.c src\net.c src\gles_host.c src\arm64_emu.c src\arm64_jit.c src\arm64_zlib_bridge.c src\sqlite_host.c src\gfx_backend.c src\gfx_sw.c out\gfx_d2d.obj out\Zydis.obj out\sqlite3.obj out\afw-zlib.lib ^
               /link dbghelp.lib user32.lib gdi32.lib comdlg32.lib shell32.lib winmm.lib ws2_32.lib ole32.lib windowscodecs.lib mfplat.lib mfreadwrite.lib mfuuid.lib /STACK:8388608,8388608
           if errorlevel 1 exit /b 1
           out\afw-loader-test.exe out\libhello.so --finish-fail-late=tls:out\libtls_test.so
@@ -854,7 +867,7 @@ jobs:
           out\gles_test.exe
           if errorlevel 1 exit /b 1
           if not exist out\a64obj mkdir out\a64obj
-          clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Fe:out\arm64_emu_test.exe /Foout\a64obj\ tools\arm64_emu_test.c src\arm64_emu.c src\arm64_jit.c src\platform.c /link synchronization.lib
+          clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS -Iout\zlib-src /Fe:out\arm64_emu_test.exe /Foout\a64obj\ tools\arm64_emu_test.c src\arm64_emu.c src\arm64_jit.c src\arm64_zlib_bridge.c src\fd.c src\platform.c out\afw-zlib.lib /link synchronization.lib
           if errorlevel 1 exit /b 1
           out\arm64_emu_test.exe
           if errorlevel 1 exit /b 1
@@ -890,6 +903,15 @@ jobs:
           findstr /c:"[SAMPLE_APK] BOOT dsp=AFW-Native-DSP-1.0 asset=\"AFW-Asset-Ready\" png=32x32 http=AFW-HTTP-OK mf_ms=100 arm64=AFW-ARM64-OK:42 clip=AFW-CLIP-OK parcel=OK live=OK gms=0 multidex=DEX2-OK wifi=true db_rows=1" out\g4-apk-gate.txt >nul || (echo missing BOOT subsystem check & exit /b 1)
           findstr /c:"[SAMPLE_APK] BUTTON_CLICKED taps=1 note=E4" out\g4-apk-gate.txt >nul || (echo injected click did not fire OnClickListener & exit /b 1)
           findstr /c:"[SAMPLE_APK] SUMMARY dsp=AFW-Native-DSP-1.0 asset=AFW-Asset-Ready taps=1 saved_taps=1 http=AFW-HTTP-OK mf_ms=100 arm64=AFW-ARM64-OK:42 gles=OK" out\g4-apk-gate.txt >nul || (echo summary/GLES2/ARM64/SharedPreferences mismatch & exit /b 1)
+          findstr /c:"ARM64 JNI byte lease lifecycle PASS" out\g4-apk-gate.txt >nul || (echo missing JNI byte lease lifecycle check & exit /b 1)
+          findstr /c:"ARM64 JNI all primitive array leases PASS" out\g4-apk-gate.txt >nul || (echo missing primitive array lease checks & exit /b 1)
+          findstr /c:"ARM64 JNI primitive critical leases PASS" out\g4-apk-gate.txt >nul || (echo missing primitive critical lease checks & exit /b 1)
+          findstr /c:"ARM64 JNI string lease lifecycle PASS" out\g4-apk-gate.txt >nul || (echo missing JNI string lease checks & exit /b 1)
+          findstr /c:"ARM64 JNI direct buffer access PASS" out\g4-apk-gate.txt >nul || (echo missing direct buffer access checks & exit /b 1)
+          findstr /c:"ARM64 JNI bounded direct buffer view PASS" out\g4-apk-gate.txt >nul || (echo missing bounded direct buffer view checks & exit /b 1)
+          findstr /c:"ARM64 automatic JNI leases and absolute load PASS" out\g4-apk-gate.txt >nul || (echo missing automatic JNI lease and absolute load checks & exit /b 1)
+          findstr /c:"ARM64 real NDK zlib dependency and callbacks PASS" out\g4-apk-gate.txt >nul || (echo missing real NDK zlib dependency checks & exit /b 1)
+          findstr /c:"ARM64 JNI bitmap pixel lifecycle PASS" out\g4-apk-gate.txt >nul || (echo missing JNI bitmap pixel lifecycle check & exit /b 1)
           findstr /c:"[afw] clean shutdown" out\g4-apk-gate.txt >nul || (echo missing clean shutdown & exit /b 1)
           python -I tools\build_sample_apk.py verify-bmp out\sample_screen.bmp
           if errorlevel 1 exit /b 1

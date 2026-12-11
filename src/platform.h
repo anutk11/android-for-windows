@@ -178,6 +178,8 @@ uintptr_t afw_os_atomic_xchg_uptr(uintptr_t *addr, uintptr_t val);
 void      afw_os_atomic_store_uptr(uintptr_t *addr, uintptr_t val);
 uintptr_t afw_os_atomic_load_uptr(const uintptr_t *addr);
 void      afw_os_wake_address_all(void *addr);
+/* Wait while an aligned word equals expected, for at most 100 ms. */
+void      afw_os_wait_i32_100ms(int32_t *addr, int32_t expected);
 void      afw_os_exit_thread(int code);
 int       afw_os_clone_supported(void);
 void      afw_os_clone_enter_bionic(afw_os_clone_trampoline *t);

@@ -5,6 +5,8 @@
 #include "arm64_emu.h"
 #include "arm64_cpu.h"
 #include "arm64_jit.h"
+#include "arm64_zlib_bridge.h"
+#include "fd.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -16,6 +18,7 @@
 #define PT_LOAD              1
 #define PT_DYNAMIC           2
 #define DT_NULL              0
+#define DT_NEEDED            1
 #define DT_PLTRELSZ          2
 #define DT_HASH              4
 #define DT_STRTAB            5
@@ -25,6 +28,7 @@
 #define DT_RELAENT           9
 #define DT_STRSZ             10
 #define DT_SYMENT            11
+#define DT_INIT              12
 #define DT_PLTREL            20
 #define DT_JMPREL            23
 #define DT_INIT_ARRAY        25
@@ -52,6 +56,17 @@
 #define ARM64_IMPORT_END     0xFFFF100000010000ULL
 #define ARM64_JNI_BASE       0xFFFF200000000000ULL
 #define ARM64_JNI_END        0xFFFF200000010000ULL
+#define ARM64_VM_BASE        0xFFFF300000000000ULL
+#define ARM64_VM_END         (ARM64_VM_BASE + 32ULL)
+#define ARM64_JNI_GET_VM     219u
+
+/* JavaVM is stable for the process; JNIEnv is local to the executing
+ * guest invocation. The invocation table never contains host functions. */
+static const uint64_t g_arm64_vm_vtable[8] = {
+    0, 0, 0, ARM64_VM_BASE + 12, ARM64_VM_BASE + 16,
+    ARM64_VM_BASE + 20, ARM64_VM_BASE + 24, ARM64_VM_BASE + 28
+};
+static const uint64_t *const g_arm64_vm_interface = g_arm64_vm_vtable;
 
 typedef struct {
     uint8_t  e_ident[16];
@@ -95,6 +110,12 @@ typedef struct {
     size_t           strsz;
     size_t           nsyms;
     uint32_t         dependencies; /* bit per directly referenced library slot */
+    uint32_t         native_pins;
+    uint32_t         graph_members; /* root owns its entire private graph */
+    int              graph_member;
+    int              scoped_imports;
+    size_t           exec_count;
+    struct { uint64_t va, size; } exec_ranges[64];
 } arm64_lib;
 
 _Static_assert(MAX_ARM64_LIBS <= 32, "dependency mask must cover all library slots");
@@ -103,6 +124,420 @@ static arm64_lib g_libs[MAX_ARM64_LIBS];
 static char      g_imports[MAX_ARM64_IMPORTS][96];
 static int       g_nimports = 0;
 static int32_t   g_exec_active = 0;
+/* Unload hook admission is VM-wide, intentionally conservative. */
+static int g_unload_hook_active;
+/* Bionic errno is a guest int, not the host UCRT errno numbering.
+ * Stable per host thread across JNI calls and nested guest invocations. */
+static _Thread_local int32_t g_arm64_guest_errno;
+static _Thread_local int g_unload_hook_thread;
+
+/* Stable host stream slots. Reserve each slot under the registry lock,
+ * then run zlib without the lock: guest allocators can reenter libc.
+ * Active custom streams keep callback images mapped until explicit End. */
+#define AFW_ZLIB_STREAMS 128
+static struct {
+    afw_zlib_bridge bridge;
+    uint32_t image, callbacks;
+    afw_arm64_z_stream *owner;
+    int busy;
+} g_zlib[AFW_ZLIB_STREAMS];
+static uint64_t g_zlib_serial;
+
+static uint32_t arm64_zlib_image(uint64_t pc) {
+    uint32_t image = 0;
+    afw_libs_rdlock();
+    for (int i = 0; i < MAX_ARM64_LIBS; ++i) {
+        uint64_t base = (uint64_t)(uintptr_t)g_libs[i].mem;
+        if (g_libs[i].used && pc >= base && pc - base < g_libs[i].memsz) {
+            image = UINT32_C(1) << (unsigned)i;
+            break;
+        }
+    }
+    afw_libs_rdunlock();
+    return image;
+}
+
+/* Callback targets must be aligned and within mapped, file-backed PF_X
+ * ranges. The enclosing execution prevents unload while the target runs. */
+static uint32_t arm64_zlib_callback_image(uint64_t pc) {
+    uint32_t mask = 0;
+    if (!pc || (pc & 3u)) return 0;
+    afw_libs_rdlock();
+    for (int i = 0; i < MAX_ARM64_LIBS; ++i) {
+        arm64_lib *lib = &g_libs[i];
+        if (!lib->used || pc < lib->bias) continue;
+        uint64_t va = pc - lib->bias;
+        for (size_t j = 0; j < lib->exec_count; ++j) {
+            uint64_t start = lib->exec_ranges[j].va, n = lib->exec_ranges[j].size;
+            if (va >= start && n >= 4 && va - start <= n - 4)
+                mask |= UINT32_C(1) << (unsigned)i;
+        }
+    }
+    afw_libs_rdunlock();
+    return mask;
+}
+/* Bionic pthread_once uses a 32-bit control with states 0/1/2.
+ * Track active initializers to reject recursive use rather than deadlock. */
+static _Thread_local int32_t *g_once_stack[8];
+static _Thread_local unsigned g_once_depth;
+
+static int arm64_pthread_once(uint64_t control, uint64_t target) {
+    if (control < 4096 || (control & 3u) || control > UINT64_MAX - 4) return -1;
+    int32_t *p = (int32_t *)(uintptr_t)control;
+    for (unsigned i = 0; i < g_once_depth; ++i)
+        if (g_once_stack[i] == p) return -1;
+    for (unsigned waits = 0;;) {
+        int32_t state = afw_os_atomic_load_i32(p);
+        if (state == 2) return 0;
+        if (state == 0) {
+            if (g_once_depth == 8 || !arm64_zlib_callback_image(target)) return -1;
+            if (afw_os_atomic_cmpxchg_i32(p, 0, 1) != 0) continue;
+            g_once_stack[g_once_depth++] = p;
+            int rc = afw_arm64_exec(target, NULL, NULL, NULL, NULL, NULL, NULL);
+            g_once_stack[--g_once_depth] = NULL;
+            /* Publish completion only after the translated callback returns.
+             * On translation failure restore the uninitialized state. */
+            afw_os_atomic_store_i32(p, rc == 0 ? 2 : 0);
+            afw_os_wake_address_all(p);
+            return rc == 0 ? 0 : -1;
+        }
+        if (state != 1 || waits++ >= 300) return -1;
+        afw_os_wait_i32_100ms(p, 1);
+    }
+}
+
+/* Imported private NORMAL mutexes only. Bionic LP64 reserves 40 bytes,
+ * aligned to four; the first word holds the state and the next the owner.
+ * Do not accept recursive/errorcheck/shared/PI layouts as normal mutexes.
+ * The owner word is used by this bridge even for NORMAL mutexes. */
+static int arm64_pthread_mutex(const char *name, uint64_t address, uint64_t attr) {
+    if (address < 4096 || (address & 3u) || address > UINT64_MAX - 40) return 22;
+    int32_t *state = (int32_t *)(uintptr_t)address;
+    int32_t *owner = state + 1;
+    int32_t tid = (int32_t)afw_os_current_tid();
+    if (!strcmp(name, "pthread_mutex_init")) {
+        int32_t flags = 0;
+        if (attr) {
+            if (attr < 4096 || (attr & 3u) || attr > UINT64_MAX - 4) return 22;
+            memcpy(&flags, (const void *)(uintptr_t)attr, sizeof flags);
+        }
+        if (flags != 0) return 95; /* ENOTSUP */
+        /* POSIX requires no concurrent use during init. */
+        memset(state, 0, 40);
+        return 0;
+    }
+    if (!strcmp(name, "pthread_mutex_destroy")) {
+        int32_t old = afw_os_atomic_cmpxchg_i32(state, 0, 0xffff);
+        return old == 0 ? 0 : old == 1 ? 16 : 22;
+    }
+    if (!strcmp(name, "pthread_mutex_unlock")) {
+        if (afw_os_atomic_load_i32(state) != 1 ||
+            afw_os_atomic_load_i32(owner) != tid) return 1; /* EPERM */
+        afw_os_atomic_store_i32(owner, 0);
+        afw_os_atomic_store_i32(state, 0);
+        afw_os_wake_address_all(state);
+        return 0;
+    }
+    int try_only = !strcmp(name, "pthread_mutex_trylock");
+    for (unsigned waits = 0;;) {
+        int32_t old = afw_os_atomic_cmpxchg_i32(state, 0, 1);
+        if (old == 0) {
+            afw_os_atomic_store_i32(owner, tid);
+            return 0;
+        }
+        if (old != 1) return 22;
+        if (try_only) return 16;
+        if (afw_os_atomic_load_i32(owner) == tid) return 35; /* EDEADLK */
+        if (waits++ >= 300) return 110; /* ETIMEDOUT, bounded compatibility wait */
+        afw_os_wait_i32_100ms(state, 1);
+    }
+}
+
+/* Default private rwlock, used only through this import bridge.
+ * Guest storage is 56 bytes, four-byte aligned. State: 0 free,
+ * positive reader count, -1 writer, -2 destroyed. Per-thread reader
+ * ownership is bounded; no host pointers are embedded in guest storage. */
+static _Thread_local struct { int32_t *lock; unsigned count; } g_read_locks[64];
+
+static int arm64_pthread_rwlock(const char *name, uint64_t address, uint64_t attr) {
+    if (address < 4096 || (address & 3u) || address > UINT64_MAX - 56) return 22;
+    int32_t *state = (int32_t *)(uintptr_t)address, *owner = state + 1;
+    int32_t tid = (int32_t)afw_os_current_tid();
+    int slot = -1, free_slot = -1;
+    for (int i = 0; i < 64; ++i) {
+        if (g_read_locks[i].lock == state) slot = i;
+        else if (!g_read_locks[i].lock && free_slot < 0) free_slot = i;
+    }
+    if (!strcmp(name, "pthread_rwlock_init")) {
+        uint64_t flags = 0; /* Bionic LP64 long */
+        if (attr) {
+            if (attr < 4096 || (attr & 7u) || attr > UINT64_MAX - 8) return 22;
+            memcpy(&flags, (const void *)(uintptr_t)attr, 8);
+        }
+        if (flags) return 95;
+        memset(state, 0, 56);
+        return 0;
+    }
+    if (!strcmp(name, "pthread_rwlock_destroy")) {
+        int32_t old = afw_os_atomic_cmpxchg_i32(state, 0, -2);
+        return old == 0 ? 0 : old == -2 ? 22 : 16;
+    }
+    if (!strcmp(name, "pthread_rwlock_unlock")) {
+        int32_t old = afw_os_atomic_load_i32(state);
+        if (old == -1 && afw_os_atomic_load_i32(owner) == tid) {
+            afw_os_atomic_store_i32(owner, 0);
+            afw_os_atomic_store_i32(state, 0);
+            afw_os_wake_address_all(state);
+            return 0;
+        }
+        if (old <= 0 || slot < 0 || !g_read_locks[slot].count) return 1;
+        /* Holding a reader reference prevents transition to writer/free
+         * until this decrement. Other readers may update the count. */
+        int32_t remaining = afw_os_atomic_add_i32(state, -1);
+        if (--g_read_locks[slot].count == 0) g_read_locks[slot].lock = NULL;
+        if (remaining == 0) afw_os_wake_address_all(state);
+        return 0;
+    }
+    int write = !strcmp(name, "pthread_rwlock_wrlock") ||
+                !strcmp(name, "pthread_rwlock_trywrlock");
+    int try_only = !strcmp(name, "pthread_rwlock_trywrlock") ||
+                   !strcmp(name, "pthread_rwlock_tryrdlock");
+    if (write && slot >= 0) return try_only ? 16 : 35;
+    if (!write && slot < 0 && free_slot < 0) return 11;
+    for (unsigned waits = 0;;) {
+        int32_t old = afw_os_atomic_load_i32(state);
+        if (old < -1) return 22;
+        if (old == -1 && afw_os_atomic_load_i32(owner) == tid)
+            return try_only ? 16 : 35;
+        if (write ? old == 0 : old >= 0) {
+            if (!write && old == INT32_MAX) return 11;
+            if (afw_os_atomic_cmpxchg_i32(state, old, write ? -1 : old + 1) != old)
+                continue;
+            if (write) afw_os_atomic_store_i32(owner, tid);
+            else {
+                if (slot < 0) slot = free_slot;
+                g_read_locks[slot].lock = state;
+                ++g_read_locks[slot].count;
+            }
+            return 0;
+        }
+        if (try_only) return 16;
+        if (waits++ >= 300) return 110;
+        afw_os_wait_i32_100ms(state, old);
+    }
+}
+
+static _Thread_local unsigned g_zlib_callback_depth;
+static int arm64_zlib_guest_call(void *context, uint64_t target,
+                                const uint64_t args[3], uint64_t *result) {
+    (void)context;
+    if (g_zlib_callback_depth >= 8 || !arm64_zlib_callback_image(target)) return -1;
+    uint64_t x[8] = {args[0], args[1], args[2]};
+    ++g_zlib_callback_depth;
+    int rc = afw_arm64_exec(target, x, NULL, NULL, NULL, result, NULL);
+    --g_zlib_callback_depth;
+    return rc;
+}
+
+/* Called with the library write lock and no active guest executions.
+ * Registry operations never acquire the library lock while holding FD. */
+static int arm64_zlib_blocks_unload(uint32_t mask) {
+    int blocked = 0;
+    afw_fd_lock();
+    for (int i = 0; i < AFW_ZLIB_STREAMS; ++i) {
+        if (g_zlib[i].owner && g_zlib[i].callbacks &&
+                ((g_zlib[i].image | g_zlib[i].callbacks) & mask)) {
+            blocked = 1; break;
+        }
+    }
+    afw_fd_unlock();
+    return blocked;
+}
+
+static void arm64_zlib_cleanup(uint32_t mask) {
+    afw_fd_lock();
+    for (int i = 0; i < AFW_ZLIB_STREAMS; ++i) {
+        if ((g_zlib[i].image & mask) && !g_zlib[i].callbacks && !g_zlib[i].busy) {
+            afw_zlib_dispose(&g_zlib[i].bridge);
+            memset(&g_zlib[i], 0, sizeof g_zlib[i]);
+        }
+    }
+    afw_fd_unlock();
+}
+
+/* Returns 1 for handled imports, 0 for unrelated names. Like the existing
+ * JNI/libc bridge, this is for trusted in-process guest memory, not a sandbox.
+ * Numeric range checks reject null/overflow but do not prove accessibility. */
+static int arm64_zlib_name(const char *name) {
+    return !strncmp(name, "inflate", 7) || !strncmp(name, "deflate", 7) ||
+           !strncmp(name, "crc32", 5) || !strncmp(name, "adler32", 7) ||
+           !strncmp(name, "compress", 8) || !strncmp(name, "uncompress", 10) ||
+           !strncmp(name, "zlib", 4) || !strncmp(name, "gz", 2) ||
+           !strcmp(name, "get_crc_table") || !strcmp(name, "zError");
+}
+
+static int arm64_zlib_import(const char *name, uint64_t x[8], uint32_t image) {
+    if (!strcmp(name, "compressBound")) {
+        /* zlib's bound for the default compression settings. Keep LP64
+         * arithmetic on both hosts, rather than truncating Windows uLong. */
+        uint64_t n = x[0], extra = (n >> 12) + (n >> 14) + (n >> 25) + 13;
+        x[0] = n <= UINT64_MAX - extra ? n + extra : UINT64_MAX;
+        return 1;
+    }
+    if (!strcmp(name, "compress") || !strcmp(name, "compress2") ||
+        !strcmp(name, "uncompress") || !strcmp(name, "uncompress2")) {
+        int rc = Z_STREAM_ERROR;
+        uint64_t out_cap = 0, in_size = x[3];
+        int read_size = !strcmp(name, "uncompress2");
+        if (x[1] >= 4096 && x[1] <= UINT64_MAX - 8 &&
+            (!read_size || (x[3] >= 4096 && x[3] <= UINT64_MAX - 8))) {
+            memcpy(&out_cap, (const void *)(uintptr_t)x[1], 8);
+            if (read_size) memcpy(&in_size, (const void *)(uintptr_t)x[3], 8);
+            /* Single-shot lengths larger than 4 GiB are not supported on
+             * LLP64; use the streaming API instead. No narrowing silently. */
+            if (out_cap <= UINT32_MAX && in_size <= UINT32_MAX &&
+                x[0] >= 4096 && x[0] <= UINT64_MAX - out_cap &&
+                x[2] >= 4096 && x[2] <= UINT64_MAX - in_size) {
+                uLongf out = (uLongf)out_cap;
+                uLong in = (uLong)in_size;
+                Bytef *dst = (Bytef *)(uintptr_t)x[0];
+                const Bytef *src = (const Bytef *)(uintptr_t)x[2];
+                if (!strcmp(name, "compress"))
+                    rc = compress(dst, &out, src, in);
+                else if (!strcmp(name, "compress2"))
+                    rc = compress2(dst, &out, src, in, (int32_t)x[4]);
+                else if (read_size)
+                    rc = uncompress2(dst, &out, src, &in);
+                else rc = uncompress(dst, &out, src, in);
+                out_cap = (uint64_t)out;
+                memcpy((void *)(uintptr_t)x[1], &out_cap, 8);
+                if (read_size) {
+                    in_size = (uint64_t)in;
+                    memcpy((void *)(uintptr_t)x[3], &in_size, 8);
+                }
+            }
+        }
+        x[0] = (uint32_t)rc;
+        return 1;
+    }
+    if (!strcmp(name, "zError")) {
+        x[0] = (uint64_t)(uintptr_t)zError((int32_t)x[0]);
+        return 1;
+    }
+    if (!strcmp(name, "zlibVersion")) {
+        x[0] = (uint64_t)(uintptr_t)zlibVersion();
+        return 1;
+    }
+    if (!strcmp(name, "crc32") || !strcmp(name, "adler32")) {
+        const Bytef *buf = (const Bytef *)(uintptr_t)x[1];
+        uint32_t n = (uint32_t)x[2];
+        if (buf && x[1] > UINT64_MAX - n) { x[0] = 0; return 1; }
+        x[0] = (uint32_t)(!strcmp(name, "crc32") ?
+            crc32((uLong)(uint32_t)x[0], buf, n) :
+            adler32((uLong)(uint32_t)x[0], buf, n));
+        return 1;
+    }
+    int mode = 0, op = 0, level = Z_DEFAULT_COMPRESSION, window = 15;
+    int mem = 8, strategy = Z_DEFAULT_STRATEGY;
+    uint64_t version = 0, size = 0;
+    if (!strcmp(name, "inflateInit_")) {
+        mode = 1; op = 1; version = x[1]; size = x[2];
+    } else if (!strcmp(name, "inflateInit2_")) {
+        mode = 1; op = 1; window = (int32_t)x[1]; version = x[2]; size = x[3];
+    } else if (!strcmp(name, "deflateInit_")) {
+        mode = 2; op = 1; level = (int32_t)x[1]; version = x[2]; size = x[3];
+    } else if (!strcmp(name, "deflateInit2_")) {
+        mode = 2; op = 1; level = (int32_t)x[1];
+        if ((int32_t)x[2] != Z_DEFLATED) { x[0] = (uint32_t)Z_STREAM_ERROR; return 1; }
+        window = (int32_t)x[3]; mem = (int32_t)x[4]; strategy = (int32_t)x[5];
+        version = x[6]; size = x[7];
+    } else if (!strcmp(name, "inflate") || !strcmp(name, "deflate")) {
+        mode = name[0] == 'i' ? 1 : 2; op = 2;
+    } else if (!strcmp(name, "inflateReset") || !strcmp(name, "deflateReset")) {
+        mode = name[0] == 'i' ? 1 : 2; op = 3;
+    } else if (!strcmp(name, "inflateEnd") || !strcmp(name, "deflateEnd")) {
+        mode = name[0] == 'i' ? 1 : 2; op = 4;
+    } else if (!strcmp(name, "deflateBound")) {
+        mode = 2; op = 6;
+    } else if (!strcmp(name, "inflateSetDictionary") || !strcmp(name, "deflateSetDictionary")) {
+        mode = name[0] == 'i' ? 1 : 2; op = 5;
+    } else if (!strncmp(name, "inflate", 7) || !strncmp(name, "deflate", 7)) {
+        fprintf(stderr, "[arm64] unsupported zlib operation: %s\n", name);
+        x[0] = (uint32_t)Z_STREAM_ERROR;
+        return 1;
+    } else if (arm64_zlib_name(name)) {
+        /* Not every zlib API has an int error result; do not manufacture
+         * a success, pointer, or checksum for unsupported operations. */
+        fprintf(stderr, "[arm64] unsupported zlib import: %s\n", name);
+        return -1;
+    } else return 0;
+    int rc = Z_STREAM_ERROR;
+    if (x[0] < 4096 || (x[0] & 7) || x[0] > UINT64_MAX - sizeof(afw_arm64_z_stream)) {
+        if (op == 6) return -1;
+        x[0] = (uint32_t)rc;
+        return 1;
+    }
+    afw_arm64_z_stream *g = (afw_arm64_z_stream *)(uintptr_t)x[0];
+    uint32_t callback_mask = 0;
+    if (op == 1 && (g->zalloc || g->zfree)) {
+        uint32_t a = arm64_zlib_callback_image(g->zalloc);
+        uint32_t f = arm64_zlib_callback_image(g->zfree);
+        if (!a || !f) { x[0] = (uint32_t)rc; return 1; }
+        callback_mask = a | f;
+    }
+    afw_fd_lock();
+    int found = -1, vacant = -1, selected = -1;
+    uint64_t token = 0;
+    for (int i = 0; i < AFW_ZLIB_STREAMS; ++i) {
+        if (g_zlib[i].owner == g) { found = i; break; }
+        if (!g_zlib[i].owner && vacant < 0) vacant = i;
+    }
+    if (op == 1) {
+        if (found < 0 && vacant >= 0 && g_zlib_serial < UINT64_C(0x0000ffffffffffff)) {
+            selected = vacant;
+            token = UINT64_C(0xaf65000000000000) | ++g_zlib_serial;
+            g_zlib[selected].owner = g;
+            g_zlib[selected].image = image;
+            g_zlib[selected].callbacks = callback_mask;
+        } else if (found < 0) rc = Z_MEM_ERROR;
+    } else if (found >= 0 && !g_zlib[found].busy && g_zlib[found].bridge.mode == mode) {
+        selected = found;
+    }
+    if (selected >= 0) g_zlib[selected].busy = 1;
+    afw_fd_unlock();
+    uint64_t bound = 0;
+    if (selected >= 0) {
+        afw_zlib_bridge *b = &g_zlib[selected].bridge;
+        if (op == 1) {
+            rc = afw_zlib_init_callbacks(b, g, token, mode, level, window, mem, strategy,
+                version >= 4096 ? (const char *)(uintptr_t)version : NULL, (uint32_t)size,
+                callback_mask ? arm64_zlib_guest_call : NULL, NULL);
+        } else if (op == 2) {
+            if ((!g->avail_in || (g->next_in >= 4096 && g->next_in <= UINT64_MAX - g->avail_in)) &&
+                g->next_out >= 4096 && g->next_out <= UINT64_MAX - g->avail_out)
+                rc = afw_zlib_step(b, g, (int32_t)x[1]);
+        } else if (op == 6) rc = afw_zlib_bound(b, g, x[1], &bound);
+        else if (op == 3) rc = afw_zlib_reset(b, g);
+        else if (op == 4) rc = afw_zlib_end(b, g);
+        else if (op == 5 && (!((uint32_t)x[2]) ||
+                   (x[1] >= 4096 && x[1] <= UINT64_MAX - (uint32_t)x[2])))
+            rc = afw_zlib_dictionary(b, g, (const uint8_t *)(uintptr_t)x[1], (uint32_t)x[2]);
+        afw_fd_lock();
+        if (!b->mode) memset(&g_zlib[selected], 0, sizeof g_zlib[selected]);
+        else g_zlib[selected].busy = 0;
+        afw_fd_unlock();
+    }
+    if (op == 6) {
+        if (rc != 0) {
+            fprintf(stderr, "[arm64] deflateBound: invalid stream or unsupported length\n");
+            return -1;
+        }
+        x[0] = bound;
+        return 1;
+    }
+    x[0] = (uint32_t)rc;
+    return 1;
+}
 
 /* Track posix_memalign() allocations so free()/realloc() never mismatch Windows UCRT heaps */
 #define MAX_ALIGNED_ALLOCS 1024
@@ -232,12 +667,13 @@ static const char *lib_sym_name(const arm64_lib *lib, uint32_t st_name) {
 }
 
 /* Caller must hold afw_libs_rdlock or afw_libs_wrlock */
-static uint64_t find_global_arm64_sym_locked(const char *name, int *provider) {
+static uint64_t find_global_arm64_sym_locked(const char *name, int *provider, uint32_t scope) {
     int i;
     if (!name || !name[0]) return 0;
     for (i = 0; i < MAX_ARM64_LIBS; i++) {
         size_t j;
-        if (g_libs[i].used != 1 || !g_libs[i].symtab || !g_libs[i].strtab) continue;
+        if (!(scope & (UINT32_C(1) << (unsigned)i)) ||
+            g_libs[i].used != 1 || !g_libs[i].symtab || !g_libs[i].strtab) continue;
         for (j = 0; j < g_libs[i].nsyms; j++) {
             elf64_sym s;
             const char *nm;
@@ -259,7 +695,8 @@ static uint64_t register_import_locked(arm64_lib *consumer, const char *name,
     int i, provider = -1;
     uint64_t cross;
     if (!name || !name[0]) return 0;
-    cross = find_global_arm64_sym_locked(name, &provider);
+    cross = find_global_arm64_sym_locked(name, &provider,
+        consumer->scoped_imports ? consumer->dependencies : UINT32_MAX);
     if (cross) {
         /* Real ELF S + A; keep the provider alive as long as this consumer
          * contains direct references. Both operations are under the write lock. */
@@ -303,8 +740,26 @@ static int apply_rela_table_locked(arm64_lib *lib, const elf64_rela *rela, size_
                 if (s.st_shndx != 0) {
                     val = lib->bias + s.st_value + (uint64_t)r.r_addend;
                 } else {
-                    val = register_import_locked(lib, lib_sym_name(lib, s.st_name), r.r_addend);
-                    if (!val) return -1;
+                    const char *name = lib_sym_name(lib, s.st_name);
+                    if (!name || !name[0]) return -1;
+                    /* BoringSSL's optional weak allocator overrides must remain
+                     * null if no actual provider exists. A host-call sentinel
+                     * would incorrectly activate the custom allocator path.
+                     * Do not synthesize an allocator or override strong imports.
+                     * Other weak host imports retain the existing bridge policy. */
+                    if ((s.st_info >> 4) == 2 &&
+                        (!strcmp(name, "OPENSSL_memory_alloc") ||
+                         !strcmp(name, "OPENSSL_memory_free") ||
+                         !strcmp(name, "OPENSSL_memory_get_size"))) {
+                        int provider = -1;
+                        uint64_t cross = find_global_arm64_sym_locked(name, &provider,
+                            lib->scoped_imports ? lib->dependencies : UINT32_MAX);
+                        if (cross) lib->dependencies |= UINT32_C(1) << (unsigned)provider;
+                        val = cross + (uint64_t)r.r_addend;
+                    } else {
+                        val = register_import_locked(lib, name, r.r_addend);
+                        if (!val) return -1;
+                    }
                 }
                 memcpy((void *)(uintptr_t)dst_a, &val, 8);
             } else return -1;
@@ -414,18 +869,136 @@ finish:
     return result;
 }
 
-SYSV int32_t afw_arm64_load(const char *path) {
+/* A private graph transaction: identical sibling paths within one graph
+ * share a mapping; separate root loads retain independent instances.
+ * Restrict dependency names to a single basename, never a path. */
+typedef struct {
+    struct { char path[1024]; int32_t handle; uint32_t closure; } nodes[MAX_ARM64_LIBS];
+    size_t count;
+    uint32_t loaded;
+} arm64_load_graph;
+
+static int32_t arm64_load_impl(const char *path, arm64_load_graph *graph, size_t node);
+
+static int32_t arm64_graph_visit(arm64_load_graph *graph, const char *path,
+                                  uint32_t *closure) {
+    for (size_t i = 0; i < graph->count; ++i) {
+        if (strcmp(graph->nodes[i].path, path) != 0) continue;
+        if (graph->nodes[i].handle <= 0) {
+            fprintf(stderr, "[arm64] DT_NEEDED cycle: %s\n", path);
+            return -13;
+        }
+        *closure = graph->nodes[i].closure;
+        return graph->nodes[i].handle;
+    }
+    if (graph->count == MAX_ARM64_LIBS ||
+        strlen(path) >= sizeof graph->nodes[0].path) return -13;
+    size_t node = graph->count++;
+    strcpy(graph->nodes[node].path, path);
+    int32_t h = arm64_load_impl(path, graph, node);
+    if (h > 0) {
+        graph->nodes[node].handle = h;
+        graph->loaded |= UINT32_C(1) << (unsigned)(h - 1);
+        graph->nodes[node].closure |= UINT32_C(1) << (unsigned)(h - 1);
+        *closure = graph->nodes[node].closure;
+    }
+    return h;
+}
+
+static int arm64_platform_needed(const char *name) {
+    /* These are serviced by the existing host-import bridge, not loaded
+     * as x86-64 Android ELF files into the ARM64 interpreter. */
+    return !strcmp(name, "libc.so") || !strcmp(name, "libm.so") ||
+           !strcmp(name, "libdl.so") || !strcmp(name, "liblog.so") ||
+           !strcmp(name, "libjnigraphics.so") || !strcmp(name, "libz.so");
+}
+
+static int arm64_sibling_path(const char *parent, const char *name,
+                              char *out, size_t cap) {
+    size_t prefix = 0, len = strlen(name);
+    if (!len || !strcmp(name, ".") || !strcmp(name, "..")) return -1;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)name[i];
+        if (c < 32 || c == '/' || c == '\\' || c == ':') return -1;
+    }
+    for (size_t i = 0; parent[i]; ++i)
+        if (parent[i] == '/' || parent[i] == '\\') prefix = i + 1;
+    if (prefix >= cap || len >= cap - prefix) return -1;
+    memcpy(out, parent, prefix);
+    memcpy(out + prefix, name, len + 1);
+    return 0;
+}
+
+/* Resolve DT_NEEDED before relocation while the graph's current image
+ * is private. Dynamic string addresses must be in a file-backed PT_LOAD
+ * (validated against the original headers, not zero-filled padding). */
+static int arm64_load_needed(arm64_lib *lib, const uint8_t *filebuf,
+        const elf64_ehdr *eh, uint64_t dyn_va, uint64_t dyn_sz,
+        const char *path, arm64_load_graph *graph, size_t node) {
+    if (!dyn_sz) return 0;
+    const uint8_t *dyn = lib->mem + (dyn_va - lib->min_vaddr);
+    uint64_t str = 0, size = 0;
+    int have_str = 0, have_size = 0, terminated = 0, needed = 0;
+    for (size_t k = 0; k < dyn_sz / sizeof(elf64_dyn); ++k) {
+        elf64_dyn d;
+        memcpy(&d, dyn + k * sizeof d, sizeof d);
+        if (d.d_tag == DT_NULL) { terminated = 1; break; }
+        if (d.d_tag == DT_STRTAB) { str = d.d_val; have_str = 1; }
+        if (d.d_tag == DT_STRSZ) { size = d.d_val; have_size = 1; }
+        if (d.d_tag == DT_NEEDED) needed = 1;
+    }
+    if (!terminated) return -1;
+    if (!needed) return 0;
+    if (!have_str || !have_size || !size ||
+        !in_range_u64(lib->min_vaddr, lib->memsz, str, size)) return -1;
+    int covered = 0;
+    for (size_t i = 0; i < eh->e_phnum; ++i) {
+        elf64_phdr ph;
+        memcpy(&ph, filebuf + eh->e_phoff + i * eh->e_phentsize, sizeof ph);
+        if (ph.p_type == PT_LOAD && str >= ph.p_vaddr &&
+            str - ph.p_vaddr <= ph.p_filesz &&
+            size <= ph.p_filesz - (str - ph.p_vaddr)) { covered = 1; break; }
+    }
+    if (!covered) return -1;
+    const char *strings = (const char *)(lib->mem + (str - lib->min_vaddr));
+    for (size_t k = 0; k < dyn_sz / sizeof(elf64_dyn); ++k) {
+        elf64_dyn d;
+        memcpy(&d, dyn + k * sizeof d, sizeof d);
+        if (d.d_tag == DT_NULL) break;
+        if (d.d_tag != DT_NEEDED) continue;
+        if (d.d_val >= size ||
+            !memchr(strings + d.d_val, 0, (size_t)(size - d.d_val))) return -1;
+        const char *name = strings + d.d_val;
+        char sibling[1024];
+        uint32_t closure = 0;
+        if (arm64_sibling_path(path, name, sibling, sizeof sibling)) return -1;
+        if (arm64_platform_needed(name)) continue;
+        int32_t dependency = arm64_graph_visit(graph, sibling, &closure);
+        if (dependency <= 0) {
+            fprintf(stderr, "[arm64] unresolved/cyclic DT_NEEDED: %s (parent=%s, rc=%d)\n",
+                    name, path, (int)dependency);
+            return -1;
+        }
+        lib->dependencies |= closure;
+        graph->nodes[node].closure |= closure;
+    }
+    return 0;
+}
+
+static int32_t arm64_load_impl(const char *path, arm64_load_graph *graph, size_t node) {
     FILE *f;
     long fsz;
     uint8_t *filebuf = NULL;
     elf64_ehdr eh;
     uint64_t min_va = UINT64_MAX, max_va = 0, dyn_va = 0, dyn_sz = 0, dyn_off = 0;
-    uint64_t init_arr_va = 0, init_arr_sz = 0;
+    uint64_t init_arr_va = 0, init_arr_sz = 0, init_va = 0;
+    int have_init = 0;
     int slot = -1, i, imports_before;
     arm64_lib tmp;
     uint8_t *lib_mem = NULL;
     size_t lib_memsz = 0;
     uint64_t lib_min_vaddr = 0;
+    uint64_t load_align = 4096;
 
     if (!path) return -1;
 
@@ -438,7 +1011,10 @@ SYSV int32_t afw_arm64_load(const char *path) {
         }
         f = (FILE *)afw_os_fopen_utf8(open_path, "rb");
     }
-    if (!f) return -3;
+    if (!f) {
+        fprintf(stderr, "[arm64] cannot open ELF: %s\n", path);
+        return -3;
+    }
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return -4; }
     fsz = ftell(f);
     if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return -4; }
@@ -481,6 +1057,9 @@ SYSV int32_t afw_arm64_load(const char *path) {
             }
         }
         if (ph.p_type == PT_LOAD && ph.p_memsz > 0) {
+            /* Bound supported alignment rather than silently under-aligning. */
+            if (ph.p_align > 65536u) { free(filebuf); return -8; }
+            if (ph.p_align > load_align) load_align = ph.p_align;
             if (ph.p_vaddr < min_va) min_va = ph.p_vaddr;
             if (ph.p_vaddr + ph.p_memsz > max_va) max_va = ph.p_vaddr + ph.p_memsz;
         } else if (ph.p_type == PT_DYNAMIC) {
@@ -513,17 +1092,17 @@ SYSV int32_t afw_arm64_load(const char *path) {
     }
 
     memset(&tmp, 0, sizeof tmp);
-    tmp.min_vaddr = min_va & ~0xFFFULL;
-    if (max_va - tmp.min_vaddr > 256ULL * 1024ULL * 1024ULL + 0xFFFULL) {
+    const uint64_t align_mask = load_align - 1;
+    tmp.min_vaddr = min_va & ~align_mask;
+    if (max_va - tmp.min_vaddr > 256ULL * 1024ULL * 1024ULL + align_mask) {
         free(filebuf);
         return -8;
     }
-    tmp.memsz = (size_t)((max_va - tmp.min_vaddr + 0xFFFULL) & ~0xFFFULL);
-    /* AArch64 ADRP derives a 4 KiB page address from the actual PC.
-     * Since guest addresses are host addresses, a page-aligned virtual
-     * base requires a page-aligned host allocation too. calloc does not
-     * provide that guarantee and can silently misaddress constant data. */
-    tmp.mem = (uint8_t *)afw_os_aligned_alloc_zero(4096u, tmp.memsz);
+    tmp.memsz = (size_t)((max_va - tmp.min_vaddr + align_mask) & ~align_mask);
+    /* Preserve the load bias modulo every PT_LOAD alignment, including
+     * AArch64 ADRP's fixed 4 KiB pages. Both the virtual base and the host
+     * allocation must be aligned, even when the first segment is not. */
+    tmp.mem = (uint8_t *)afw_os_aligned_alloc_zero((size_t)load_align, tmp.memsz);
     if (!tmp.mem) { free(filebuf); return -9; }
     tmp.bias = (uint64_t)(uintptr_t)tmp.mem - tmp.min_vaddr;
 
@@ -531,11 +1110,29 @@ SYSV int32_t afw_arm64_load(const char *path) {
         elf64_phdr ph;
         memcpy(&ph, filebuf + eh.e_phoff + (size_t)i * eh.e_phentsize, sizeof ph);
         if (ph.p_type == PT_LOAD && ph.p_filesz > 0) {
+            if (ph.p_flags & 1u) { /* PF_X, file-backed instruction bytes */
+                if (tmp.exec_count == sizeof tmp.exec_ranges / sizeof tmp.exec_ranges[0]) {
+                    free(filebuf);
+                    afw_os_aligned_free(tmp.mem);
+                    return -8;
+                }
+                tmp.exec_ranges[tmp.exec_count].va = ph.p_vaddr;
+                tmp.exec_ranges[tmp.exec_count++].size = ph.p_filesz;
+            }
             if (ph.p_offset <= (uint64_t)fsz && ph.p_filesz <= (uint64_t)fsz - ph.p_offset &&
                 in_range_u64(tmp.min_vaddr, tmp.memsz, ph.p_vaddr, ph.p_filesz)) {
                 memcpy(tmp.mem + (ph.p_vaddr - tmp.min_vaddr),
                        filebuf + ph.p_offset, (size_t)ph.p_filesz);
             }
+        }
+    }
+    if (graph) {
+        tmp.graph_member = 1;
+        tmp.scoped_imports = 1;
+        if (arm64_load_needed(&tmp, filebuf, &eh, dyn_va, dyn_sz, path, graph, node)) {
+            free(filebuf);
+            afw_os_aligned_free(tmp.mem);
+            return -13;
         }
     }
     free(filebuf);
@@ -583,6 +1180,7 @@ SYSV int32_t afw_arm64_load(const char *path) {
             case DT_RELR:        relr_va = dk.d_val; break;
             case DT_RELRSZ:      relrsz = dk.d_val; break;
             case DT_RELRENT:     relrent = dk.d_val; break;
+            case DT_INIT:        init_va = dk.d_val; have_init = 1; break;
             case DT_INIT_ARRAY:  init_arr_va = dk.d_val; break;
             case DT_INIT_ARRAYSZ:init_arr_sz = dk.d_val; break;
             default: break;
@@ -684,7 +1282,26 @@ SYSV int32_t afw_arm64_load(const char *path) {
     lib_min_vaddr = tmp.min_vaddr;
     afw_libs_wrunlock();
 
-    /* Run C++ global constructors in DT_INIT_ARRAY (best-effort, lock released for JIT) */
+    /* The strict graph transaction owns this mapping even if a constructor
+     * fails. The outer transaction will remove all newly mapped nodes. */
+    if (graph) {
+        graph->loaded |= UINT32_C(1) << (unsigned)slot;
+        if (have_init && init_va) {
+            uint64_t fn = tmp.bias + init_va;
+            int valid = 0;
+            for (size_t j = 0; j < tmp.exec_count; ++j)
+                if (in_range_u64(tmp.exec_ranges[j].va, tmp.exec_ranges[j].size, init_va, 4))
+                    valid = 1;
+            if (!valid || (fn & 3u) ||
+                afw_arm64_exec(fn, NULL, NULL, NULL, NULL, NULL, NULL) != 0) {
+                fprintf(stderr, "[arm64] DT_INIT failed: %s\n", path);
+                return -15;
+            }
+        }
+    }
+    /* DT_INIT precedes DT_INIT_ARRAY. Legacy explicit loads retain the
+     * historical best-effort array behavior; scoped automatic loads fail
+     * closed on invalid targets and execution errors. */
     if (init_arr_sz >= 8 && in_range_u64(lib_min_vaddr, lib_memsz, init_arr_va, init_arr_sz)) {
         const uint8_t *ctors = lib_mem + (init_arr_va - lib_min_vaddr);
         size_t nctors = (size_t)(init_arr_sz / 8u);
@@ -693,8 +1310,19 @@ SYSV int32_t afw_arm64_load(const char *path) {
         for (size_t k = 0; k < nctors; k++) {
             uint64_t fn = 0;
             memcpy(&fn, ctors + k * 8u, 8);
-            if (fn != 0 && fn != ~0ULL && (fn & 3ULL) == 0 &&
-                lib_memsz >= 4 && fn >= mem_lo && fn <= mem_hi) {
+            if (!fn || fn == ~0ULL) continue;
+            if (graph) {
+                int valid = 0;
+                uint64_t va = fn - tmp.bias;
+                for (size_t j = 0; j < tmp.exec_count; ++j)
+                    if (in_range_u64(tmp.exec_ranges[j].va, tmp.exec_ranges[j].size, va, 4))
+                        valid = 1;
+                if (!valid || (fn & 3u) ||
+                    afw_arm64_exec(fn, NULL, NULL, NULL, NULL, NULL, NULL) != 0) {
+                    fprintf(stderr, "[arm64] DT_INIT_ARRAY[%zu] failed: %s\n", k, path);
+                    return -15;
+                }
+            } else if ((fn & 3ULL) == 0 && lib_memsz >= 4 && fn >= mem_lo && fn <= mem_hi) {
                 (void)afw_arm64_exec(fn, NULL, NULL, NULL, NULL, NULL, NULL);
             }
         }
@@ -711,33 +1339,151 @@ invalid_dynamic:
     return -10;
 }
 
-SYSV int32_t afw_arm64_unload(int32_t handle) {
-    uint8_t *mem_to_free = NULL;
-    if (handle <= 0 || handle > MAX_ARM64_LIBS) return -1;
-    afw_libs_wrlock();
-    if (!g_libs[handle - 1].used) {
-        afw_libs_wrunlock();
-        return -1;
-    }
-    if (afw_os_atomic_load_i32(&g_exec_active) > 0) {
-        afw_libs_wrunlock();
-        return -2; /* EBUSY: guest execution active */
-    }
-    /* Other loaded libraries may contain relocated pointers into this one. */
+/* Remove an entire graph atomically with respect to the library registry.
+ * A separately loaded consumer or registered JNI target can keep it live.
+ * Caller holds the recursive load/unload serialization lock. */
+static int arm64_can_unload_locked(uint32_t mask) {
+    if (!mask || afw_os_atomic_load_i32(&g_exec_active) > 0 ||
+        arm64_zlib_blocks_unload(mask)) return 0;
     for (int i = 0; i < MAX_ARM64_LIBS; ++i) {
-        if (g_libs[i].used &&
-            (g_libs[i].dependencies & (UINT32_C(1) << (unsigned)(handle - 1)))) {
-            afw_libs_wrunlock();
-            return -2; /* EBUSY: live dependent library */
+        uint32_t bit = UINT32_C(1) << (unsigned)i;
+        if (mask & bit) {
+            if (!g_libs[i].used || g_libs[i].native_pins) return 0;
+        } else if (g_libs[i].used && (g_libs[i].dependencies & mask)) return 0;
+    }
+    return 1;
+}
+
+static uint32_t arm64_root_mask_locked(int32_t handle) {
+    const arm64_lib *lib = &g_libs[handle - 1];
+    return !lib->used ? 0 : lib->graph_member ? lib->graph_members :
+           (UINT32_C(1) << (unsigned)(handle - 1));
+}
+
+static int32_t arm64_unload_mask(uint32_t mask) {
+    uint8_t *mem[MAX_ARM64_LIBS] = {0};
+    if (!mask) return -1;
+    afw_libs_wrlock();
+    if (!arm64_can_unload_locked(mask)) goto busy;
+    for (int i = 0; i < MAX_ARM64_LIBS; ++i) {
+        if (!(mask & (UINT32_C(1) << (unsigned)i))) continue;
+        mem[i] = g_libs[i].mem;
+        memset(&g_libs[i], 0, sizeof g_libs[i]);
+    }
+    afw_libs_wrunlock();
+    arm64_zlib_cleanup(mask);
+    afw_arm64_jit_flush_all();
+    for (int i = 0; i < MAX_ARM64_LIBS; ++i)
+        if (mem[i]) afw_os_aligned_free(mem[i]);
+    return 0;
+busy:
+    afw_libs_wrunlock();
+    return -2;
+}
+
+SYSV int32_t afw_arm64_load(const char *path) {
+    afw_dlopen_lock();
+    int32_t h = g_unload_hook_active ? -2 : arm64_load_impl(path, NULL, 0);
+    afw_dlopen_unlock();
+    return h;
+}
+
+SYSV int32_t afw_arm64_load_with_needed(const char *path) {
+    if (!path || !*path) return -1;
+    arm64_load_graph *graph = (arm64_load_graph *)calloc(1, sizeof *graph);
+    if (!graph) return -9;
+    afw_dlopen_lock();
+    uint32_t closure = 0;
+    int32_t h = g_unload_hook_active ? -2 : arm64_graph_visit(graph, path, &closure);
+    if (h > 0) {
+        afw_libs_wrlock();
+        g_libs[h - 1].graph_members = graph->loaded;
+        afw_libs_wrunlock();
+    } else if (graph->loaded && arm64_unload_mask(graph->loaded) != 0) {
+        fprintf(stderr, "[arm64] failed DT_NEEDED graph retained (busy)\n");
+    }
+    afw_dlopen_unlock();
+    free(graph);
+    return h;
+}
+
+SYSV int32_t afw_arm64_unload(int32_t handle) {
+    if (handle <= 0 || handle > MAX_ARM64_LIBS) return -1;
+    afw_dlopen_lock();
+    afw_libs_rdlock();
+    uint32_t mask = arm64_root_mask_locked(handle);
+    afw_libs_rdunlock();
+    int32_t rc = g_unload_hook_active ? -2 : mask ? arm64_unload_mask(mask) : -1;
+    afw_dlopen_unlock();
+    return rc;
+}
+
+/* Preflight and reserve the entire engine before running a host cleanup
+ * callback. No loader lock is held across the callback. Only its thread
+ * may execute guest code, and no new native target may be pinned. The
+ * callback must return synchronously; failed cleanup keeps the graph.
+ * Existing raw address lookup/execute races outside this transaction
+ * are not a safe handle-based invocation API. */
+SYSV int32_t afw_arm64_unload_with_hook(int32_t handle,
+                                       afw_arm64_unload_cb callback, void *ud) {
+    if (handle <= 0 || handle > MAX_ARM64_LIBS || !callback) return -1;
+    afw_dlopen_lock();
+    afw_libs_wrlock();
+    uint32_t mask = arm64_root_mask_locked(handle);
+    if (g_unload_hook_active || !arm64_can_unload_locked(mask)) {
+        afw_libs_wrunlock();
+        afw_dlopen_unlock();
+        return mask ? -2 : -1;
+    }
+    g_unload_hook_active = 1;
+    g_unload_hook_thread = 1;
+    afw_libs_wrunlock();
+    afw_dlopen_unlock();
+
+    int32_t rc = callback(handle, ud);
+    afw_dlopen_lock();
+    if (rc == 0) rc = arm64_unload_mask(mask);
+    afw_libs_wrlock();
+    g_unload_hook_thread = 0;
+    g_unload_hook_active = 0;
+    afw_libs_wrunlock();
+    afw_dlopen_unlock();
+    return rc;
+}
+
+/* Validate and pin an instruction address before publishing a native
+ * thunk to ART. Pinning and unload share the same library write lock. */
+SYSV int32_t afw_arm64_pin_native(int32_t handle, uint64_t addr) {
+    int32_t rc = -1;
+    if (handle <= 0 || handle > MAX_ARM64_LIBS || !addr || (addr & 3u))
+        return -1;
+    afw_libs_wrlock();
+    arm64_lib *lib = &g_libs[handle - 1];
+    if (!g_unload_hook_active && lib->used == 1 && lib->native_pins != UINT32_MAX) {
+        uint64_t va = addr - lib->bias;
+        for (size_t i = 0; i < lib->exec_count; ++i) {
+            if (in_range_u64(lib->exec_ranges[i].va, lib->exec_ranges[i].size, va, 4)) {
+                ++lib->native_pins;
+                rc = 0;
+                break;
+            }
         }
     }
-    mem_to_free = g_libs[handle - 1].mem;
-    memset(&g_libs[handle - 1], 0, sizeof g_libs[handle - 1]);
     afw_libs_wrunlock();
+    return rc;
+}
 
-    afw_arm64_jit_flush_all();
-    afw_os_aligned_free(mem_to_free);
-    return 0;
+SYSV int32_t afw_arm64_unpin_native(int32_t handle) {
+    int32_t rc = -1;
+    if (handle <= 0 || handle > MAX_ARM64_LIBS) return -1;
+    afw_libs_wrlock();
+    arm64_lib *lib = &g_libs[handle - 1];
+    if (lib->used == 1 && lib->native_pins) {
+        --lib->native_pins;
+        rc = 0;
+    }
+    afw_libs_wrunlock();
+    return rc;
 }
 
 SYSV void afw_arm64_set_jit(int32_t enabled) {
@@ -975,7 +1721,9 @@ static uint64_t fcvtzu_sat(double dv, int sf) {
     }
 }
 
-static int handle_import_call(arm64_cpu *c, uint64_t idx) {
+static int handle_import_call(arm64_cpu *c, uint64_t idx,
+                              afw_arm64_jni_raw_cb raw_cb, void *ud,
+                              uint64_t guest_env, uint64_t entry_pc) {
     char nm[96];
     nm[0] = '\0';
     afw_libs_rdlock();
@@ -985,6 +1733,26 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx) {
     }
     afw_libs_rdunlock();
     if (!nm[0]) return -1;
+    if (arm64_zlib_name(nm)) {
+        uint32_t image = arm64_zlib_image(c->x[30]);
+        if (!image) image = arm64_zlib_image(entry_pc);
+        int zrc = arm64_zlib_import(nm, c->x, image);
+        if (zrc) return zrc > 0 ? 0 : -1;
+    }
+    int32_t bitmap_slot = -1;
+    if (!strcmp(nm, "AndroidBitmap_getInfo")) bitmap_slot = AFW_ARM64_BITMAP_GET_INFO;
+    else if (!strcmp(nm, "AndroidBitmap_lockPixels")) bitmap_slot = AFW_ARM64_BITMAP_LOCK;
+    else if (!strcmp(nm, "AndroidBitmap_unlockPixels")) bitmap_slot = AFW_ARM64_BITMAP_UNLOCK;
+    if (bitmap_slot >= 0) {
+        if (!raw_cb || !guest_env || c->x[0] != guest_env) return -1;
+        afw_arm64_call_args frame = {0};
+        afw_arm64_call_result result = {0};
+        memcpy(frame.x, c->x, sizeof frame.x);
+        if (raw_cb(bitmap_slot, &frame, &result, ud)) return -1;
+        c->x[0] = result.x[0];
+        return 0;
+    }
+
 
     /* Bionic FORTIFY supplies object sizes, not guest-memory permissions.
      * Check its contract before invoking a host routine. SIZE_MAX means
@@ -1016,6 +1784,157 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx) {
             while (i < cap - used && str[i]) ++i;
             if (i == cap - used) goto fortify_failure;
         }
+    }
+
+    if (strcmp(nm, "__errno") == 0) {
+        c->x[0] = (uint64_t)(uintptr_t)&g_arm64_guest_errno;
+        return 0;
+    }
+
+    /* Use the guest Bionic ABI, not the host's sysconf enumeration or
+     * Linux x86-64 syscall numbers. The current virtual CPU topology
+     * is the four CPUs advertised by fd.c's /sys/devices/system/cpu. */
+    if (!strcmp(nm, "sysconf") || !strcmp(nm, "getpagesize")) {
+        uint32_t key = (uint32_t)c->x[0];
+        if (!strcmp(nm, "getpagesize") || key == 0x27 || key == 0x28)
+            c->x[0] = AFW_PAGE_SIZE;
+        else if (key == 0x60 || key == 0x61) c->x[0] = 4;
+        else {
+            fprintf(stderr, "[arm64] unsupported sysconf selector: %u\n", (unsigned)key);
+            g_arm64_guest_errno = 22;
+            c->x[0] = UINT64_MAX;
+        }
+        return 0;
+    }
+    if (!strcmp(nm, "getauxval")) {
+        /* Do not expose host x86 feature flags or promise any optional
+         * guest ARM cryptographic/vector instructions. Zero masks
+         * deliberately select portable code paths. */
+        switch (c->x[0]) {
+        case 6: c->x[0] = AFW_PAGE_SIZE; break; /* AT_PAGESZ */
+        case 16: case 26: c->x[0] = 0; break; /* AT_HWCAP, AT_HWCAP2 */
+        default: g_arm64_guest_errno = 2; c->x[0] = 0; break; /* ENOENT */
+        }
+        return 0;
+    }
+    if (!strcmp(nm, "perror")) {
+        /* UCRT strerror numbers are not Bionic errno numbers. Report
+         * the guest number without inventing a host error description. */
+        const char *prefix = (const char *)(uintptr_t)c->x[0];
+        if (c->x[0] && c->x[0] < 4096) return -1;
+        fprintf(stderr, "[arm64] %s%sBionic errno %d\n",
+                prefix ? prefix : "", prefix && *prefix ? ": " : "",
+                (int)g_arm64_guest_errno);
+        return 0;
+    }
+    int entropy_syscall = !strcmp(nm, "syscall") && c->x[0] == 278;
+    if (!strcmp(nm, "gettid") || (!strcmp(nm, "syscall") && c->x[0] == 178)) {
+        c->x[0] = afw_os_current_tid();
+        return 0;
+    }
+    if (!strcmp(nm, "syscall") && !entropy_syscall) {
+        fprintf(stderr, "[arm64] unsupported AArch64 syscall: %llu\n",
+                (unsigned long long)c->x[0]);
+        g_arm64_guest_errno = 38; /* ENOSYS */
+        c->x[0] = UINT64_MAX;
+        return 0;
+    }
+
+    /* Cryptographic entropy comes from the host OS, never rand(), a
+     * fabricated success, or an emulated deterministic PRNG. The guest
+     * memory contract is still trusted in-process pointers. */
+    if (!strcmp(nm, "arc4random_buf") || !strcmp(nm, "getentropy") ||
+        !strcmp(nm, "getrandom") || entropy_syscall) {
+        int arc = !strcmp(nm, "arc4random_buf");
+        int entropy = !strcmp(nm, "getentropy");
+        unsigned arg = entropy_syscall ? 1 : 0;
+        uint64_t ptr = c->x[arg], len = c->x[arg + 1];
+        int32_t err = 0;
+        /* getentropy's API limits requests to 256 bytes. getrandom's
+         * supported flags are 0 and GRND_NONBLOCK on an initialized OS
+         * source; do not silently treat GRND_RANDOM as the same source. */
+        if (entropy && len > 256) err = 5; /* EIO */
+        else if (!arc && !entropy &&
+                 (((uint32_t)c->x[arg + 2] & ~UINT32_C(1)) || len > INT64_MAX))
+            err = 22; /* EINVAL */
+        else if (len && (ptr < 4096 || ptr > UINT64_MAX - len))
+            err = 14; /* EFAULT */
+        else if (len && afw_random_bytes((void *)(uintptr_t)ptr, (size_t)len))
+            err = 5; /* EIO */
+        if (err) {
+            g_arm64_guest_errno = err;
+            if (arc) {
+                /* void API: a failure cannot be returned to the guest
+                 * as success. Abort this translated invocation. */
+                fprintf(stderr, "[arm64] arc4random_buf failed: %d\n", (int)err);
+                return -1;
+            }
+            c->x[0] = UINT64_MAX;
+        } else if (!arc) {
+            c->x[0] = entropy ? 0 : len;
+        }
+        return 0;
+    }
+
+    if (!strcmp(nm, "pthread_rwlock_init") || !strcmp(nm, "pthread_rwlock_rdlock") ||
+        !strcmp(nm, "pthread_rwlock_wrlock") || !strcmp(nm, "pthread_rwlock_tryrdlock") ||
+        !strcmp(nm, "pthread_rwlock_trywrlock") || !strcmp(nm, "pthread_rwlock_unlock") ||
+        !strcmp(nm, "pthread_rwlock_destroy")) {
+        c->x[0] = (uint64_t)arm64_pthread_rwlock(nm, c->x[0], c->x[1]);
+        return 0;
+    }
+
+    if (!strcmp(nm, "pthread_mutex_init") || !strcmp(nm, "pthread_mutex_lock") ||
+        !strcmp(nm, "pthread_mutex_trylock") || !strcmp(nm, "pthread_mutex_unlock") ||
+        !strcmp(nm, "pthread_mutex_destroy")) {
+        c->x[0] = (uint64_t)arm64_pthread_mutex(nm, c->x[0], c->x[1]);
+        return 0;
+    }
+
+    if (!strcmp(nm, "pthread_once")) {
+        if (arm64_pthread_once(c->x[0], c->x[1])) {
+            fprintf(stderr, "[arm64] pthread_once failed or timed out\n");
+            return -1;
+        }
+        c->x[0] = 0;
+        return 0;
+    }
+
+    /* Reuse the runtime FD table; never reinterpret a guest int as a
+     * host HANDLE or FILE*. Translate Linux negative errno to libc -1.
+     * Restrict open flags to those shared by AArch64 and x86-64. */
+    if (!strcmp(nm, "open") || !strcmp(nm, "open64") || !strcmp(nm, "openat") ||
+        !strcmp(nm, "close") || !strcmp(nm, "read") || !strcmp(nm, "__read_chk") ||
+        !strcmp(nm, "write") || !strcmp(nm, "__write_chk") ||
+        !strcmp(nm, "lseek") || !strcmp(nm, "lseek64")) {
+        int64_t result;
+        if (!strcmp(nm, "open") || !strcmp(nm, "open64") || !strcmp(nm, "openat")) {
+            int at = !strcmp(nm, "openat");
+            uint64_t path = c->x[at ? 1 : 0];
+            uint32_t flags = (uint32_t)c->x[at ? 2 : 1];
+            const uint32_t common_flags = 3u | 0x40u | 0x80u | 0x100u |
+                                          0x200u | 0x400u | 0x80000u;
+            if (path < 4096) result = -14;
+            else if (flags & ~common_flags) result = -22;
+            else result = afw_fd_openat(at ? (int32_t)c->x[0] : -100,
+                (const char *)(uintptr_t)path, flags, (uint32_t)c->x[at ? 3 : 2]);
+        } else if (!strcmp(nm, "close")) {
+            result = afw_fd_close((int32_t)c->x[0]);
+        } else if (!strcmp(nm, "lseek") || !strcmp(nm, "lseek64")) {
+            result = afw_fd_lseek((int32_t)c->x[0], (int64_t)c->x[1], (int32_t)c->x[2]);
+        } else {
+            uint64_t ptr = c->x[1], len = c->x[2];
+            if (nm[0] == '_' && len > c->x[3]) goto fortify_failure;
+            if (len && (ptr < 4096 || ptr > UINT64_MAX - len)) result = -14;
+            else if (!strcmp(nm, "read") || !strcmp(nm, "__read_chk"))
+                result = afw_fd_read((int32_t)c->x[0], (void *)(uintptr_t)ptr, len);
+            else result = afw_fd_write((int32_t)c->x[0], (const void *)(uintptr_t)ptr, len);
+        }
+        if (result < 0) {
+            g_arm64_guest_errno = (int32_t)-result;
+            c->x[0] = UINT64_MAX;
+        } else c->x[0] = (uint64_t)result;
+        return 0;
     }
 
     /* String & memory functions (including Bionic FORTIFY variants, NULL/zero-len safe) */
@@ -1122,7 +2041,11 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx) {
             c->x[0] = (uint64_t)(uintptr_t)realloc(oldp, newsz);
         }
     } else if (strcmp(nm, "free") == 0 || strcmp(nm, "_ZdlPv") == 0 || strcmp(nm, "_ZdaPv") == 0 ||
-               strcmp(nm, "_ZdlPvm") == 0 || strcmp(nm, "_ZdaPvm") == 0) {
+               strcmp(nm, "_ZdlPvm") == 0 || strcmp(nm, "_ZdaPvm") == 0 ||
+               strcmp(nm, "sdallocx") == 0 || strcmp(nm, "dallocx") == 0) {
+        /* Bionic/jemalloc sized deallocation: allocation ownership is
+         * determined by our host allocator, not by the guest size hint.
+         * Arena/tcache flags do not select a different host heap. */
         void *p = (void *)(uintptr_t)c->x[0];
         if (p) {
             if (aligned_track_take(p, NULL, NULL))
@@ -1158,6 +2081,8 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx) {
     else if (strcmp(nm, "pow") == 0)     set_v_d(c, 0, pow(c->v[0].d[0], c->v[1].d[0]));
     else if (strcmp(nm, "exp") == 0)     set_v_d(c, 0, exp(c->v[0].d[0]));
     else if (strcmp(nm, "log") == 0)     set_v_d(c, 0, log(c->v[0].d[0]));
+    else if (strcmp(nm, "log2") == 0)    set_v_d(c, 0, log2(c->v[0].d[0]));
+    else if (strcmp(nm, "ldexp") == 0)   set_v_d(c, 0, ldexp(c->v[0].d[0], (int32_t)c->x[0]));
     else if (strcmp(nm, "log10") == 0)   set_v_d(c, 0, log10(c->v[0].d[0]));
     else if (strcmp(nm, "floor") == 0)   set_v_d(c, 0, floor(c->v[0].d[0]));
     else if (strcmp(nm, "ceil") == 0)    set_v_d(c, 0, ceil(c->v[0].d[0]));
@@ -1168,6 +2093,9 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx) {
     else if (strcmp(nm, "sinf") == 0)    set_v_s(c, 0, sinf(c->v[0].s[0]));
     else if (strcmp(nm, "cosf") == 0)    set_v_s(c, 0, cosf(c->v[0].s[0]));
     else if (strcmp(nm, "tanf") == 0)    set_v_s(c, 0, tanf(c->v[0].s[0]));
+    else if (strcmp(nm, "acosf") == 0)   set_v_s(c, 0, acosf(c->v[0].s[0]));
+    else if (strcmp(nm, "ldexpf") == 0)  set_v_s(c, 0, ldexpf(c->v[0].s[0], (int32_t)c->x[0]));
+    else if (strcmp(nm, "hypotf") == 0)  set_v_s(c, 0, hypotf(c->v[0].s[0], c->v[1].s[0]));
     else if (strcmp(nm, "atan2f") == 0)  set_v_s(c, 0, atan2f(c->v[0].s[0], c->v[1].s[0]));
     else if (strcmp(nm, "sqrtf") == 0)   set_v_s(c, 0, sqrtf(c->v[0].s[0]));
     else if (strcmp(nm, "powf") == 0)    set_v_s(c, 0, powf(c->v[0].s[0], c->v[1].s[0]));
@@ -1178,6 +2106,23 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx) {
     else if (strcmp(nm, "roundf") == 0)  set_v_s(c, 0, roundf(c->v[0].s[0]));
     else if (strcmp(nm, "fmodf") == 0)   set_v_s(c, 0, fmodf(c->v[0].s[0], c->v[1].s[0]));
     else if (strcmp(nm, "fabsf") == 0)   set_v_s(c, 0, fabsf(c->v[0].s[0]));
+    /* AAPCS64 allocates integer and FP argument registers independently:
+     * angle in V0, output pointers in X0 and X1. Windows has no sincos API. */
+    else if (strcmp(nm, "sincos") == 0 || strcmp(nm, "sincosf") == 0) {
+        size_t width = nm[6] == 'f' ? sizeof(float) : sizeof(double);
+        if (c->x[0] < 4096 || c->x[1] < 4096 ||
+            c->x[0] > UINT64_MAX - width || c->x[1] > UINT64_MAX - width)
+            return -1;
+        if (width == sizeof(float)) {
+            float angle = c->v[0].s[0], sv = sinf(angle), cv = cosf(angle);
+            memcpy((void *)(uintptr_t)c->x[0], &sv, sizeof sv);
+            memcpy((void *)(uintptr_t)c->x[1], &cv, sizeof cv);
+        } else {
+            double angle = c->v[0].d[0], sv = sin(angle), cv = cos(angle);
+            memcpy((void *)(uintptr_t)c->x[0], &sv, sizeof sv);
+            memcpy((void *)(uintptr_t)c->x[1], &cv, sizeof cv);
+        }
+    }
     /* Android logging, C++ runtime & time/mutex shims */
     else if (strcmp(nm, "__android_log_write") == 0 || strcmp(nm, "__android_log_print") == 0) {
         const char *tag = (const char *)(uintptr_t)c->x[1];
@@ -1197,15 +2142,18 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx) {
             }
         }
         c->x[0] = 0;
-    } else if (strcmp(nm, "pthread_mutex_init") == 0 || strcmp(nm, "pthread_mutex_lock") == 0 ||
-               strcmp(nm, "pthread_mutex_trylock") == 0 || strcmp(nm, "pthread_mutex_unlock") == 0 ||
-               strcmp(nm, "pthread_mutex_destroy") == 0 || strcmp(nm, "__cxa_atexit") == 0 ||
+    } else if (strcmp(nm, "__cxa_atexit") == 0 ||
                strcmp(nm, "__cxa_finalize") == 0) {
         c->x[0] = 0;
     } else if (strcmp(nm, "__stack_chk_fail") == 0 || strcmp(nm, "abort") == 0) {
         fprintf(stderr, "[arm64] guest called %s\n", nm);
         return -1;
     } else {
+        /* A missing implementation must be visible in diagnostics.
+         * Strict mode is opt-in while legacy compatibility is audited. */
+        const char *strict = getenv("AFW_ARM64_STRICT_IMPORTS");
+        fprintf(stderr, "[arm64] unsupported host import: %s\n", nm);
+        if (strict && strcmp(strict, "1") == 0) return -1;
         c->x[0] = 0;
     }
     return 0;
@@ -1235,13 +2183,22 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
     size_t exclusive_bytes = 0;
     int32_t  ret_code = -11;
 
+    const char *interp_env = getenv("AFW_ARM64_INTERPRETER_ONLY");
+    const int interpreter_only = interp_env && strcmp(interp_env, "1") == 0;
     size_t spill = raw_args ? raw_args->stack_bytes : 0;
     if (!fn_addr || spill > 65536u || (spill & 7u) ||
         (spill && !raw_args->stack)) return -1;
     stack = (uint8_t *)calloc(1, ARM64_STACK_SIZE);
     if (!stack) return -2;
 
+    afw_libs_rdlock();
+    if (g_unload_hook_active && !g_unload_hook_thread) {
+        afw_libs_rdunlock();
+        free(stack);
+        return -2;
+    }
     afw_os_atomic_add_i32(&g_exec_active, 1);
+    afw_libs_rdunlock();
 
     memset(&cpu, 0, sizeof cpu);
     memset(fake_tls, 0, sizeof fake_tls);
@@ -1263,7 +2220,9 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
         for (int i = 0; i < 256; i++)
             jni_vtable[i] = ARM64_JNI_BASE + (uint64_t)i * 4ULL;
         jni_env_ptr = (uint64_t)(uintptr_t)jni_vtable;
-        cpu.x[0] = (uint64_t)(uintptr_t)&jni_env_ptr;
+        cpu.x[0] = raw_cb && raw_args && raw_args->x[0] == AFW_ARM64_RAW_VM_ENTRY
+            ? (uint64_t)(uintptr_t)&g_arm64_vm_interface
+            : (uint64_t)(uintptr_t)&jni_env_ptr;
     }
 
     while (steps < ARM64_MAX_STEPS) {
@@ -1282,9 +2241,38 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
         }
         if (cpu.pc >= ARM64_IMPORT_BASE && cpu.pc < ARM64_IMPORT_END) {
             if ((cpu.pc & 3u) != 0 ||
-                handle_import_call(&cpu, (cpu.pc - ARM64_IMPORT_BASE) / 4ULL) != 0) {
+                handle_import_call(&cpu, (cpu.pc - ARM64_IMPORT_BASE) / 4ULL,
+                                   raw_cb, jni_ud, (uint64_t)(uintptr_t)&jni_env_ptr, fn_addr) != 0) {
                 ret_code = -12; /* guest import failed; not a normal RET */
                 goto done;
+            }
+            cpu.pc = cpu.x[30];
+            steps++;
+            continue;
+        }
+        if (cpu.pc >= ARM64_VM_BASE && cpu.pc < ARM64_VM_END) {
+            uint64_t slot = (cpu.pc - ARM64_VM_BASE) / 4ULL;
+            if (!raw_cb || (cpu.pc & 3u) || slot < 3 ||
+                cpu.x[0] != (uint64_t)(uintptr_t)&g_arm64_vm_interface) {
+                ret_code = -12;
+                goto done;
+            }
+            /* Only GetEnv is implemented. The callback originates in an
+             * attached Java thread; never detach or destroy that thread/VM.
+             * Output pointers have the same trusted-guest contract as JNI. */
+            if (slot == 6 && cpu.x[1]) {
+                uint32_t version = (uint32_t)cpu.x[2];
+                uint64_t env_out = 0;
+                int32_t status = -3; /* JNI_EVERSION */
+                if (version == 0x00010001u || version == 0x00010002u ||
+                    version == 0x00010004u || version == 0x00010006u) {
+                    env_out = (uint64_t)(uintptr_t)&jni_env_ptr;
+                    status = 0;
+                }
+                memcpy((void *)(uintptr_t)cpu.x[1], &env_out, sizeof env_out);
+                cpu.x[0] = (uint32_t)status;
+            } else {
+                cpu.x[0] = (uint32_t)-1; /* JNI_ERR, unsupported/null output */
             }
             cpu.pc = cpu.x[30];
             steps++;
@@ -1309,9 +2297,19 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
                 memcpy(frame.v, cpu.v, sizeof frame.v);
                 frame.stack = (const void *)(uintptr_t)cpu.sp;
                 frame.stack_bytes = (size_t)(hi - cpu.sp);
-                if (raw_cb((int32_t)slot, &frame, &result, jni_ud) != 0) {
+                if (slot == ARM64_JNI_GET_VM &&
+                    (cpu.x[0] != (uint64_t)(uintptr_t)&jni_env_ptr || !cpu.x[1])) {
                     ret_code = -12;
                     goto done;
+                }
+                if (raw_cb((int32_t)slot, &frame, &result, jni_ud) != 0) {
+                    fprintf(stderr, "[arm64] JNI callback failed: slot=%llu\n", (unsigned long long)slot);
+                    ret_code = -12;
+                    goto done;
+                }
+                if (slot == ARM64_JNI_GET_VM && result.x[0] == 0) {
+                    uint64_t vm_out = (uint64_t)(uintptr_t)&g_arm64_vm_interface;
+                    memcpy((void *)(uintptr_t)cpu.x[1], &vm_out, sizeof vm_out);
                 }
                 memcpy(cpu.x, result.x, sizeof result.x);
                 memcpy(cpu.v, result.v, sizeof result.v);
@@ -1327,7 +2325,7 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
 
         /* Fast path: execute native x86_64 JIT-translated basic block / tight loop */
         {
-            uint32_t ran = afw_arm64_jit_exec_block(&cpu);
+            uint32_t ran = interpreter_only ? 0 : afw_arm64_jit_exec_block(&cpu);
             if (ran > 0) {
                 steps += ran;
                 jit_steps += ran;
@@ -1461,6 +2459,41 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
             uint64_t r = (imms == 0) ? lo : ((lo >> imms) | (hi << (w - imms)));
             set_reg_zr(&cpu, rd, r, sf);
         }
+        /* Advanced SIMD multiple-structure LD1/ST1 through LD4/ST4.
+         * LD1/ST1 register lists are contiguous; LD2-4/ST2-4 interleave lanes. */
+        else if ((insn & 0xBF200000u) == 0x0C000000u) {
+            int Q = (int)((insn >> 30) & 1u), post = (int)((insn >> 23) & 1u);
+            int load = (int)((insn >> 22) & 1u), rm = (int)((insn >> 16) & 31u);
+            int opc = (int)((insn >> 12) & 15u), esz = 1 << ((insn >> 10) & 3u);
+            int rn = (int)((insn >> 5) & 31u), rt = (int)(insn & 31u);
+            int count, interleave = 0, nbytes = Q ? 16 : 8;
+            switch (opc) {
+                case 0: count = 4; interleave = 1; break;
+                case 2: count = 4; break;
+                case 4: count = 3; interleave = 1; break;
+                case 6: count = 3; break;
+                case 7: count = 1; break;
+                case 8: count = 2; interleave = 1; break;
+                case 10: count = 2; break;
+                default: goto unsupported_insn;
+            }
+            if ((!post && rm != 0) || (interleave && !Q && esz == 8))
+                goto unsupported_insn;
+            uint64_t base = get_reg_sp(&cpu, rn, 1);
+            uint64_t increment = post && rm != 31 ? get_reg_zr(&cpu, rm, 1) : (uint64_t)(count * nbytes);
+            if (load)
+                for (int r = 0; r < count; r++) memset(&cpu.v[(rt + r) & 31], 0, 16);
+            for (int r = 0; r < count; r++) {
+                for (int l = 0; l < nbytes / esz; l++) {
+                    size_t off = (size_t)(interleave ? (l * count + r) * esz : r * nbytes + l * esz);
+                    uint8_t *lane = cpu.v[(rt + r) & 31].b + l * esz;
+                    void *mem = (void *)(uintptr_t)(base + off);
+                    if (load) memcpy(lane, mem, (size_t)esz);
+                    else memcpy(mem, lane, (size_t)esz);
+                }
+            }
+            if (post) set_reg_sp(&cpu, rn, base + increment, 1);
+        }
         /* 12. LDP / STP (integer & FP/SIMD) */
         else if ((insn & 0x3A000000u) == 0x28000000u) {
             int opc = (int)((insn >> 30) & 3u), is_fp = (int)((insn >> 26) & 1u);
@@ -1550,6 +2583,12 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
                 else if (idxm == 3) { addr = (uint64_t)((int64_t)base + imm9); wb = 1; wboff = imm9; }
             }
 
+            if (addr < 4096u) {
+                fprintf(stderr, "[arm64] low-address memory fault: insn=0x%08x address=0x%llx\n",
+                        insn, (unsigned long long)addr);
+                ret_code = -12;
+                goto done;
+            }
             if (is_fp) {
                 int load = (opc & 1);
                 if (load) {
@@ -2072,6 +3111,71 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
                 }
             }
         }
+        /* Advanced SIMD NOT/MVN: byte-wise complement. Q=0 clears
+         * the upper half; reading and writing the same register is valid. */
+        else if ((insn & 0xBFFFFC00u) == 0x2E205800u) {
+            int nbytes = (insn & (1u << 30)) ? 16 : 8;
+            int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+            uint8_t out[16] = {0};
+            for (int i = 0; i < nbytes; ++i)
+                out[i] = (uint8_t)~cpu.v[rn].b[i];
+            memcpy(cpu.v[rd].b, out, sizeof out);
+        }
+        /* Advanced SIMD TBL/TBX: one to four consecutive 16-byte
+         * tables (register numbers wrap modulo 32), unsigned byte indices.
+         * Q selects output/index width, not table width. TBL zeroes misses;
+         * TBX preserves the original destination lane. Snapshot by building
+         * the full result before modifying any aliased source. */
+        else if ((insn & 0xBFE08C00u) == 0x0E000000u) {
+            int nbytes = (insn & (1u << 30)) ? 16 : 8;
+            unsigned rm = (insn >> 16) & 31u, rn = (insn >> 5) & 31u;
+            unsigned rd = insn & 31u, count = ((insn >> 13) & 3u) + 1u;
+            int extend = (insn & (1u << 12)) != 0;
+            uint8_t out[16] = {0};
+            for (int i = 0; i < nbytes; ++i) {
+                unsigned index = cpu.v[rm].b[i];
+                if (index < 16u * count)
+                    out[i] = cpu.v[(rn + index / 16u) & 31u].b[index % 16u];
+                else if (extend)
+                    out[i] = cpu.v[rd].b[i];
+            }
+            memcpy(cpu.v[rd].b, out, sizeof out);
+        }
+        /* Advanced SIMD UMAXV: unsigned maximum across vector lanes.
+         * Only five arrangements are allocated. Read all lanes before
+         * writing the scalar destination (which clears the remaining bits). */
+        else if ((insn & 0xBF3FFC00u) == 0x2E30A800u) {
+            int Q = (int)((insn >> 30) & 1u);
+            int size = (int)((insn >> 22) & 3u);
+            int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+            if (size == 3 || (size == 2 && !Q)) goto unsupported_insn;
+            int esz = 1 << size, nbytes = Q ? 16 : 8;
+            uint64_t maximum = 0;
+            for (int off = 0; off < nbytes; off += esz) {
+                uint64_t lane = 0;
+                memcpy(&lane, cpu.v[rn].b + off, (size_t)esz);
+                if (lane > maximum) maximum = lane;
+            }
+            memset(cpu.v[rd].b, 0, 16);
+            memcpy(cpu.v[rd].b, &maximum, (size_t)esz);
+        }
+        /* Advanced SIMD ADDV: sum lanes modulo the scalar element width.
+         * The scalar write clears the rest of Vd; read all lanes first for aliases. */
+        else if ((insn & 0xBF3FFC00u) == 0x0E31B800u) {
+            int Q = (int)((insn >> 30) & 1u);
+            int size = (int)((insn >> 22) & 3u);
+            int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+            if (size == 3 || (size == 2 && !Q)) goto unsupported_insn;
+            int esz = 1 << size, nbytes = Q ? 16 : 8;
+            uint64_t sum = 0;
+            for (int off = 0; off < nbytes; off += esz) {
+                uint64_t lane = 0;
+                memcpy(&lane, cpu.v[rn].b + off, (size_t)esz);
+                sum += lane;
+            }
+            memset(cpu.v[rd].b, 0, 16);
+            memcpy(cpu.v[rd].b, &sum, (size_t)esz);
+        }
         /* 24a. 128-bit NEON SIMD 3-same (Int ADD/SUB/MUL/bitwise + FP FADD/FSUB/FMUL/FDIV/FMLA/FMLS) */
         else if ((insn & 0x9F200400u) == 0x0E200400u) {
             int Q = (int)((insn >> 30) & 1u), U = (int)((insn >> 29) & 1u);
@@ -2097,6 +3201,24 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
                     memcpy(&a, cpu.v[rn].b + l * esz, (size_t)esz);
                     memcpy(&c, cpu.v[rm].b + l * esz, (size_t)esz);
                     r = U ? (a - c) : (a + c);
+                    memcpy(out + l * esz, &r, (size_t)esz);
+                }
+            } else if (opc == 17 && U && (Q || size < 3)) { /* CMEQ vector */
+                int esz = 1 << size;
+                handled = 1;
+                for (int l = 0; l < nbytes; l += esz) {
+                    if (memcmp(cpu.v[rn].b + l, cpu.v[rm].b + l, (size_t)esz) == 0)
+                        memset(out + l, 0xff, (size_t)esz);
+                }
+            } else if (opc == 18 && size <= 2) { /* Int MLA (U=0) / MLS (U=1) */
+                int esz = 1 << size, lanes = nbytes / esz;
+                handled = 1;
+                for (int l = 0; l < lanes; l++) {
+                    uint64_t a = 0, b = 0, acc = 0, r;
+                    memcpy(&a, cpu.v[rn].b + l * esz, (size_t)esz);
+                    memcpy(&b, cpu.v[rm].b + l * esz, (size_t)esz);
+                    memcpy(&acc, cpu.v[rd].b + l * esz, (size_t)esz);
+                    r = U ? acc - a * b : acc + a * b;
                     memcpy(out + l * esz, &r, (size_t)esz);
                 }
             } else if (opc == 19 && !U && size <= 2) { /* Int MUL .8B/.16B/.4H/.8H/.2S/.4S */
@@ -2141,56 +3263,212 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
             if (!handled) goto unsupported_insn;
             memcpy(cpu.v[rd].b, out, 16);
         }
-        /* 24b. NEON Copy: DUP (general), UMOV, SMOV */
+        /* Widening integer multiply: SMULL/UMULL, SMLAL/UMLAL,
+         * SMLSL/UMLSL, including the upper-half (2) forms. */
+        else if ((insn & 0x9F20FC00u) == 0x0E20C000u ||
+                 (insn & 0x9F20FC00u) == 0x0E208000u ||
+                 (insn & 0x9F20FC00u) == 0x0E20A000u) {
+            int Q = (int)((insn >> 30) & 1u), U = (int)((insn >> 29) & 1u);
+            int esz = 1 << ((insn >> 22) & 3u);
+            int opc = (int)((insn >> 12) & 15u);
+            int rm = (int)((insn >> 16) & 31u);
+            int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+            uint8_t out[16] = {0};
+            if (esz > 4) goto unsupported_insn;
+            for (int i = 0; i < 8 / esz; i++) {
+                uint64_t a = 0, b = 0, acc = 0, v;
+                int off = (Q ? 8 : 0) + i * esz;
+                memcpy(&a, cpu.v[rn].b + off, (size_t)esz);
+                memcpy(&b, cpu.v[rm].b + off, (size_t)esz);
+                v = U ? a * b : (uint64_t)(sext(a, esz * 8) * sext(b, esz * 8));
+                if (opc != 12) {
+                    memcpy(&acc, cpu.v[rd].b + i * 2 * esz, (size_t)(2 * esz));
+                    v = opc == 8 ? acc + v : acc - v;
+                }
+                memcpy(out + i * 2 * esz, &v, (size_t)(2 * esz));
+            }
+            memcpy(cpu.v[rd].b, out, 16);
+        }
+        /* Advanced SIMD EXT: extract a byte window from Vn:Vm.
+         * Q=0 permits offsets 0..7 only and clears the upper half.
+         * Build the result before writing Vd, including source aliases. */
+        else if ((insn & 0xBFE08400u) == 0x2E000000u) {
+            unsigned nbytes = (insn & (1u << 30)) ? 16u : 8u;
+            unsigned offset = (insn >> 11) & 15u;
+            unsigned rm = (insn >> 16) & 31u, rn = (insn >> 5) & 31u;
+            unsigned rd = insn & 31u;
+            uint8_t out[16] = {0};
+            if (offset >= nbytes) goto unsupported_insn;
+            for (unsigned i = 0; i < nbytes; ++i) {
+                unsigned j = offset + i;
+                out[i] = j < nbytes ? cpu.v[rn].b[j] : cpu.v[rm].b[j - nbytes];
+            }
+            memcpy(cpu.v[rd].b, out, sizeof out);
+        }
+        /* Advanced SIMD permute: UZP1/2, TRN1/2, ZIP1/2. */
+        else if ((insn & 0xBF208C00u) == 0x0E000800u) {
+            int Q = (int)((insn >> 30) & 1u);
+            int esz = 1 << ((insn >> 22) & 3u);
+            int opc = (int)((insn >> 12) & 7u);
+            int rm = (int)((insn >> 16) & 31u);
+            int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+            int lanes = (Q ? 16 : 8) / esz, half = lanes / 2;
+            int part = opc >> 2, kind = opc & 3;
+            uint8_t out[16] = {0};
+            if (lanes < 2 || kind == 0) goto unsupported_insn;
+            for (int i = 0; i < lanes; i++) {
+                int src, idx;
+                if (kind == 1) { /* UZP */
+                    src = i < half ? rn : rm;
+                    idx = 2 * (i % half) + part;
+                } else if (kind == 2) { /* TRN */
+                    src = (i & 1) ? rm : rn;
+                    idx = 2 * (i / 2) + part;
+                } else { /* ZIP */
+                    src = (i & 1) ? rm : rn;
+                    idx = i / 2 + part * half;
+                }
+                memcpy(out + i * esz, cpu.v[src].b + idx * esz, (size_t)esz);
+            }
+            memcpy(cpu.v[rd].b, out, 16);
+        }
+        /* Scalar SIMD DUP (MOV Bd/Hd/Sd/Dd, Vn.<T>[index]).
+         * Capture the lane before clearing Rd, since Rd may alias Rn. */
+        else if ((insn & 0xFFE0FC00u) == 0x5E000400u) {
+            int imm5 = (int)((insn >> 16) & 31u);
+            int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+            int esz = (imm5 & 1) ? 1 : (imm5 & 2) ? 2 : (imm5 & 4) ? 4 : (imm5 & 8) ? 8 : 0;
+            uint64_t v = 0;
+            if (!esz) goto unsupported_insn;
+            int idx = imm5 / (2 * esz);
+            memcpy(&v, cpu.v[rn].b + idx * esz, (size_t)esz);
+            memset(&cpu.v[rd], 0, 16);
+            memcpy(cpu.v[rd].b, &v, (size_t)esz);
+        }
+        /* 24b. NEON Copy: DUP, INS, UMOV, SMOV */
         else if ((insn & 0x9FE08400u) == 0x0E000400u) {
             int Q = (int)((insn >> 30) & 1u), op = (int)((insn >> 29) & 1u);
             int imm5 = (int)((insn >> 16) & 0x1Fu), imm4 = (int)((insn >> 11) & 0xFu);
             int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
             int esz = (imm5 & 1) ? 1 : (imm5 & 2) ? 2 : (imm5 & 4) ? 4 : (imm5 & 8) ? 8 : 0;
             int handled = 0;
-            if (!op && esz > 0) {
-                if (imm4 == 1 && (Q || esz < 8)) { /* DUP Vd.<T>, Rn */
+            if (op && Q && esz > 0 && (imm4 & (esz - 1)) == 0) { /* INS Vd.<T>[i], Vn.<T>[j] */
+                int idx = imm5 / (2 * esz), src = imm4 / esz;
+                uint64_t v = 0;
+                memcpy(&v, cpu.v[rn].b + src * esz, (size_t)esz);
+                memcpy(cpu.v[rd].b + idx * esz, &v, (size_t)esz);
+                handled = 1;
+            } else if (!op && esz > 0) {
+                if (imm4 == 0 && (Q || esz < 8)) { /* DUP Vd.<T>, Vn.<T>[index] */
+                    int idx = imm5 / (2 * esz), nbytes = Q ? 16 : 8;
+                    uint64_t v = 0;
+                    memcpy(&v, cpu.v[rn].b + idx * esz, (size_t)esz);
+                    memset(&cpu.v[rd], 0, 16);
+                    for (int l = 0; l < nbytes; l += esz) memcpy(cpu.v[rd].b + l, &v, (size_t)esz);
+                    handled = 1;
+                } else if (imm4 == 1 && imm5 == esz && (Q || esz < 8)) { /* DUP Vd.<T>, Rn */
                     int nbytes = Q ? 16 : 8, lanes = nbytes / esz;
                     uint64_t v = get_reg_zr(&cpu, rn, esz == 8);
                     memset(&cpu.v[rd], 0, 16);
                     for (int l = 0; l < lanes; l++) memcpy(cpu.v[rd].b + l * esz, &v, (size_t)esz);
                     handled = 1;
-                } else if (imm4 == 7 || imm4 == 5) { /* UMOV (7) / SMOV (5) */
+                } else if (Q && imm4 == 3) { /* INS Vd.<T>[index], Rn */
                     int idx = imm5 >> (esz == 1 ? 1 : esz == 2 ? 2 : esz == 4 ? 3 : 4);
+                    uint64_t v = get_reg_zr(&cpu, rn, esz == 8);
                     if ((idx + 1) * esz <= 16) {
+                        memcpy(cpu.v[rd].b + idx * esz, &v, (size_t)esz);
+                        handled = 1;
+                    }
+                } else if (imm4 == 7 || imm4 == 5) { /* UMOV (7) / SMOV (5) */
+                    int idx = imm5 / (2 * esz);
+                    /* UMOV Wd accepts B/H/S; Xd accepts D only.
+                     * SMOV Wd accepts B/H; Xd accepts B/H/S. */
+                    int valid = imm4 == 7 ? (Q ? esz == 8 : esz < 8)
+                                          : (Q ? esz < 8 : esz < 4);
+                    if (valid && (idx + 1) * esz <= 16) {
                         uint64_t v = 0;
                         memcpy(&v, cpu.v[rn].b + idx * esz, (size_t)esz);
                         if (imm4 == 5) v = (uint64_t)sext(v, esz * 8);
-                        set_reg_zr(&cpu, rd, v, Q || esz == 8);
+                        set_reg_zr(&cpu, rd, v, Q);
                         handled = 1;
                     }
                 }
             }
             if (!handled) goto unsupported_insn;
         }
-        else if ((insn & 0x9FF80C00u) == 0x0F000400u) { /* SIMD Modified Immediate (MOVI / MVNI) */
+        /* SIMD immediate right shifts: SSHR/USHR, SSRA/USRA,
+         * SRSHR/URSHR and SRSRA/URSRA. immh=0 belongs to modified immediates. */
+        else if ((insn & 0x9F80CC00u) == 0x0F000400u && (insn & 0x00780000u)) {
+            int Q = (int)((insn >> 30) & 1u), U = (int)((insn >> 29) & 1u);
+            unsigned imm = (insn >> 16) & 127u, immh = imm >> 3;
+            int esz = immh >= 8 ? 8 : immh >= 4 ? 4 : immh >= 2 ? 2 : 1;
+            int bits = esz * 8, shift = 2 * bits - (int)imm;
+            int opc = (int)((insn >> 12) & 3u);
+            int rn = (int)((insn >> 5) & 31u), rd = (int)(insn & 31u);
+            uint8_t out[16] = {0};
+            if ((!Q && esz == 8) || shift < 1 || shift > bits) goto unsupported_insn;
+            for (int i = 0; i < (Q ? 16 : 8); i += esz) {
+                uint64_t v = 0, r, acc = 0;
+                memcpy(&v, cpu.v[rn].b + i, (size_t)esz);
+                int neg = !U && ((v >> (bits - 1)) & 1u);
+                /* Avoid undefined shifts by 64 and signed overflow. */
+                if (shift == bits) r = neg ? UINT64_MAX : 0;
+                else {
+                    r = v >> shift;
+                    if (neg) r |= UINT64_MAX << (bits - shift);
+                }
+                if (opc & 2) r += (v >> (shift - 1)) & 1u;
+                if (opc & 1) {
+                    memcpy(&acc, cpu.v[rd].b + i, (size_t)esz);
+                    r += acc;
+                }
+                memcpy(out + i, &r, (size_t)esz);
+            }
+            memcpy(cpu.v[rd].b, out, 16);
+        }
+        else if ((insn & 0x9FF80C00u) == 0x0F000400u) { /* SIMD Modified Immediate */
             int Q = (int)((insn >> 30) & 1u), op = (int)((insn >> 29) & 1u);
             int cmode = (int)((insn >> 12) & 0xFu), rd = (int)(insn & 31u);
             uint8_t imm8 = (uint8_t)((((insn >> 16) & 7u) << 5) | ((insn >> 5) & 0x1Fu));
             uint8_t out[16] = {0};
-            int handled = 0;
-            if (cmode == 0xE && op == 0) { /* MOVI .8B/.16B */
-                memset(out, imm8, Q ? 16 : 8);
-                handled = 1;
-            } else if (cmode == 0xE && op == 1) { /* MOVI .2D (bitmask per byte) */
+            int nbytes = Q ? 16 : 8;
+            if (cmode < 12) { /* LSL MOVI/MVNI or ORR/BIC immediate */
+                int esz = cmode < 8 ? 4 : 2;
+                int shift = ((cmode >> 1) & (esz - 1)) * 8;
+                uint32_t v = (uint32_t)imm8 << shift;
+                if (op) v = ~v;
+                for (int l = 0; l < nbytes; l += esz) {
+                    for (int b = 0; b < esz; b++) {
+                        uint8_t byte = (uint8_t)(v >> (8 * b));
+                        if (!(cmode & 1)) out[l + b] = byte;
+                        else if (op) out[l + b] = cpu.v[rd].b[l + b] & byte;
+                        else out[l + b] = cpu.v[rd].b[l + b] | byte;
+                    }
+                }
+            } else if (cmode < 14) { /* MOVI/MVNI .S with MSL */
+                int shift = cmode == 12 ? 8 : 16;
+                uint32_t v = ((uint32_t)imm8 << shift) | ((1u << shift) - 1u);
+                if (op) v = ~v;
+                for (int l = 0; l < nbytes; l += 4) memcpy(out + l, &v, 4);
+            } else if (cmode == 14 && !op) { /* MOVI .8B/.16B */
+                memset(out, imm8, (size_t)nbytes);
+            } else if (cmode == 14) { /* MOVI Dd / .2D (bitmask per byte) */
                 uint64_t pat = 0;
                 for (int b = 0; b < 8; b++) if ((imm8 >> b) & 1u) pat |= 0xFFULL << (b * 8);
                 memcpy(out, &pat, 8);
                 if (Q) memcpy(out + 8, &pat, 8);
-                handled = 1;
-            } else if ((cmode & 9) == 0) { /* MOVI (op=0) / MVNI (op=1) .2S/.4S with LSL */
-                uint32_t v = (uint32_t)imm8 << (((cmode >> 1) & 3) * 8);
-                int lanes = Q ? 4 : 2;
-                if (op) v = ~v;
-                for (int l = 0; l < lanes; l++) memcpy(out + l * 4, &v, 4);
-                handled = 1;
-            }
-            if (!handled) goto unsupported_insn;
+            } else if (!op) { /* FMOV .2S/.4S (VFPExpandImm) */
+                uint32_t e = (imm8 >> 4) & 7u;
+                uint32_t exp = (((e >> 2) ^ 1u) << 7) | ((e & 4u ? 0x1Fu : 0u) << 2) | (e & 3u);
+                uint32_t bits = ((uint32_t)(imm8 >> 7) << 31) | (exp << 23) | ((uint32_t)(imm8 & 15u) << 19);
+                for (int l = 0; l < nbytes; l += 4) memcpy(out + l, &bits, 4);
+            } else if (Q) { /* FMOV .2D (VFPExpandImm) */
+                uint64_t e = (imm8 >> 4) & 7u;
+                uint64_t exp = (((e >> 2) ^ 1u) << 10) | ((e & 4u ? 0xFFULL : 0ULL) << 2) | (e & 3u);
+                uint64_t bits = ((uint64_t)(imm8 >> 7) << 63) | (exp << 52) | ((uint64_t)(imm8 & 15u) << 48);
+                memcpy(out, &bits, 8);
+                memcpy(out + 8, &bits, 8);
+            } else goto unsupported_insn; /* reserved Q=0, op=1, cmode=15 */
             memcpy(cpu.v[rd].b, out, 16);
         }
         /* CLREX #imm: clear local reservation, including non-default immediates. */

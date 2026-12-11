@@ -15,6 +15,8 @@ import subprocess
 import sys
 import urllib.request
 import zlib
+import zipfile
+import hashlib
 
 APPS = [
     ("vanilla_music",      "https://f-droid.org/repo/ch.blinkenlights.android.vanilla_13200.apk"),
@@ -165,12 +167,189 @@ def analyze_errors(stdout: str, stderr: str) -> dict:
     }
 
 
-def run_probe_cmd(label: str, cmd: list, bmp: str, png_dest: str, timeout: int = 60) -> dict:
+def write_document_fixture(path: str) -> None:
+    """Deterministic single-page PDF with a real content stream and xref."""
+    stream = b"BT /F1 24 Tf 48 300 Td (AFW document probe) Tj ET\n"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 420] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"endstream",
+    ]
+    data = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for i, obj in enumerate(objects, 1):
+        offsets.append(len(data))
+        data.extend(b"%d 0 obj\n" % i + obj + b"\nendobj\n")
+    xref = len(data)
+    data.extend(b"xref\n0 %d\n0000000000 65535 f \n" % len(offsets))
+    for offset in offsets[1:]:
+        data.extend(b"%010d 00000 n \n" % offset)
+    data.extend(b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(offsets), xref))
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def native_inventory(apk: str) -> dict:
+    """Read ABI inventory without changing or repacking the original APK."""
+    result = {}
+    with zipfile.ZipFile(apk) as archive:
+        for info in archive.infolist():
+            parts = info.filename.split("/")
+            if len(parts) == 3 and parts[0] == "lib" and parts[2].endswith(".so"):
+                result.setdefault(parts[1], []).append(parts[2])
+    return {abi: sorted(set(names)) for abi, names in sorted(result.items())}
+
+
+def arm64_dynamic_imports(apk: str) -> dict:
+    """Informational section-based ELF64 audit, never execute the binaries."""
+    result = {}
+    with zipfile.ZipFile(apk) as archive:
+        for info in archive.infolist():
+            if not info.filename.startswith("lib/arm64-v8a/") or not info.filename.endswith(".so"):
+                continue
+            if info.file_size > 128 * 1024 * 1024:
+                continue
+            data = archive.read(info)
+            if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01":
+                continue
+            shoff = struct.unpack_from("<Q", data, 40)[0]
+            entsize, count = struct.unpack_from("<HH", data, 58)
+            if entsize < 64 or not count or shoff + count * entsize > len(data):
+                continue
+            sections = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * entsize)
+                        for i in range(count)]
+            names = set()
+            for sec in sections:
+                if sec[1] != 11 or sec[6] >= count or sec[9] != 24:
+                    continue
+                strings = sections[sec[6]]
+                off, size = sec[4], sec[5]
+                so, ss = strings[4], strings[5]
+                if off + size > len(data) or so + ss > len(data):
+                    continue
+                st = data[so:so + ss]
+                for pos in range(off, off + size - 23, 24):
+                    name, _, _, index, _, _ = struct.unpack_from("<IBBHQQ", data, pos)
+                    if index or not name or name >= len(st):
+                        continue
+                    end = st.find(b"\0", name)
+                    if end >= 0:
+                        names.add(st[name:end].decode("utf-8", "replace"))
+            result[info.filename] = sorted(names)
+    return result
+
+
+def arm64_version_requirements(apk: str) -> dict:
+    """Read DT_NEEDED and GNU version requirements from file-backed sections.
+
+    Version-provider evidence is distinct from unversioned symbol names.
+    Missing/stripped metadata is explicitly reported, not treated as an
+    empty dependency closure. This audit never enables a loader dependency.
+    """
+    result = {}
+    with zipfile.ZipFile(apk) as archive:
+        for info in archive.infolist():
+            if not info.filename.startswith("lib/arm64-v8a/") or not info.filename.endswith(".so"):
+                continue
+            if info.file_size > 128 * 1024 * 1024:
+                continue
+            data = archive.read(info)
+            item = {"needed": [], "version_providers": {}, "version_metadata_present": False}
+            result[info.filename] = item
+            if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01":
+                item["error"] = "not ELF64 little-endian"
+                continue
+            shoff = struct.unpack_from("<Q", data, 40)[0]
+            entsize, count = struct.unpack_from("<HH", data, 58)
+            if entsize < 64 or not count or shoff + count * entsize > len(data):
+                item["error"] = "section table unavailable"
+                continue
+            sections = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * entsize)
+                        for i in range(count)]
+            def payload(sec):
+                off, size = sec[4], sec[5]
+                if off > len(data) or size > len(data) - off:
+                    raise ValueError("section outside file")
+                return data[off:off + size]
+            def string(st, off):
+                end = st.find(b"\0", off)
+                if off >= len(st) or end < 0:
+                    raise ValueError("invalid dynamic string")
+                return st[off:end].decode("utf-8", "replace")
+            try:
+                for sec in sections:
+                    if sec[1] not in (6, 0x6ffffffe):  # DYNAMIC, GNU_verneed
+                        continue
+                    if sec[6] >= count or sections[sec[6]][1] != 3:
+                        raise ValueError("invalid linked string table")
+                    st = payload(sections[sec[6]])
+                    body = payload(sec)
+                    if sec[1] == 6:
+                        if len(body) % 16 or sec[9] != 16:
+                            raise ValueError("invalid dynamic entry size")
+                        for pos in range(0, len(body), 16):
+                            tag, val = struct.unpack_from("<qQ", body, pos)
+                            if tag == 0:
+                                break
+                            if tag == 1:
+                                item["needed"].append(string(st, val))
+                    else:
+                        item["version_metadata_present"] = True
+                        pos = 0
+                        for index in range(sec[7]):
+                            if pos + 16 > len(body):
+                                raise ValueError("truncated verneed")
+                            version, cnt, fileoff, aux, nxt = struct.unpack_from("<HHIII", body, pos)
+                            if version != 1 or (cnt and aux < 16):
+                                raise ValueError("invalid verneed header")
+                            provider = string(st, fileoff)
+                            names = item["version_providers"].setdefault(provider, [])
+                            cursor = pos + aux
+                            for j in range(cnt):
+                                if cursor + 16 > len(body):
+                                    raise ValueError("truncated vernaux")
+                                _, flags, other, name, step = struct.unpack_from("<IHHII", body, cursor)
+                                names.append({"version": string(st, name),
+                                              "index": other & 0x7fff, "flags": flags})
+                                if j + 1 < cnt:
+                                    if step < 16:
+                                        raise ValueError("invalid vernaux link")
+                                    cursor += step
+                            if index + 1 < sec[7]:
+                                if nxt < 16:
+                                    raise ValueError("invalid verneed link")
+                                pos += nxt
+                item["needed"] = sorted(set(item["needed"]))
+            except (ValueError, struct.error) as exc:
+                item["error"] = str(exc)
+    return result
+
+
+def native_evidence(stdout: str, stderr: str) -> dict:
+    lines = (stdout + "\n" + stderr).splitlines()
+    return {
+        "arm64_routes": [l.strip() for l in lines if "[afw] ARM64 auto load:" in l],
+        "arm64_bindings": [l.strip() for l in lines if "[afw] ARM64 named exports:" in l],
+        "arm64_calls": [l.strip() for l in lines if "[afw] ARM64 native first return:" in l],
+        "arm64_call_trace_tail": [l.strip() for l in lines if any(k in l for k in
+            ("[afw] ARM64 native enter:", "[afw] ARM64 native leave:"))][-40:],
+        "arm64_faults": [l.strip() for l in lines if "[arm64]" in l and any(
+            k in l.lower() for k in ("unsupported", "unresolved", "failed", "malformed", "fault"))][:40],
+        "activity_lifecycle": [l.strip() for l in lines if any(k in l for k in ("[afw] activity create", "[afw] activity finish:", "[afw] implicit activity request:"))][:30],
+        "abi_preference": [l.strip() for l in lines if "[afw] native ABI preference:" in l],
+        "native_errors": [l.strip() for l in lines if
+                          "UnsatisfiedLinkError" in l or "refusing to run" in l][:20],
+    }
+
+
+def run_probe_cmd(label: str, cmd: list, bmp: str, png_dest: str, timeout: int = 60, env=None) -> dict:
     try:
         os.remove(bmp)
     except OSError:
         pass
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
     print(f"[probe] {label} exit={r.returncode}", flush=True)
     if r.stdout:
         print("--- stdout ---\n" + r.stdout[-3500:], flush=True)
@@ -302,6 +481,17 @@ def main():
                 real_url = resolve_url(url)
                 download_with_timeout(real_url, apk, timeout=60)
                 print(f"[probe] downloaded {os.path.getsize(apk)} bytes from {real_url}", flush=True)
+                inventory = native_inventory(apk)
+                with open(apk, "rb") as stream:
+                    digest = hashlib.sha256(stream.read()).hexdigest()
+                print(f"[probe] original APK sha256={digest}, native ABI inventory={inventory}", flush=True)
+                if name == "mupdf_viewer":
+                    try:
+                        imports = arm64_dynamic_imports(apk)
+                        print(f"[probe] MuPDF ARM64 dynamic imports: {json.dumps(imports)}", flush=True)
+                        print(f"[probe] MuPDF ARM64 version requirements: {json.dumps(arm64_version_requirements(apk))}", flush=True)
+                    except (OSError, ValueError, struct.error, zipfile.BadZipFile) as exc:
+                        print(f"[probe] MuPDF import audit unavailable: {exc}", flush=True)
             except Exception as e:
                 print(f"[probe] download failed: {e}", flush=True)
                 report_apps.append({"app": name, "launch_ok": False, "functional_ok": False, "reasons": [f"download failed: {e}"]})
@@ -365,6 +555,10 @@ def main():
                 last = steps[-1]
                 entry = {
                     "app": name,
+                    "apk_sha256": digest,
+                    "apk_url": real_url,
+                    "native_inventory": inventory,
+                    "native_evidence": [native_evidence(s["stdout"], s["stderr"]) for s in steps],
                     "launch_ok": launch_ok,
                     "functional_ok": func_ok,
                     "rc": last["rc"],
@@ -380,6 +574,92 @@ def main():
                     "reasons": reasons,
                 }
                 report_apps.append(entry)
+                if name in ("mupdf_viewer", "antennapod"):
+                    print(f"[probe] native evidence {name}: " + json.dumps(entry["native_evidence"]), flush=True)
+                if name == "mupdf_viewer" and inventory.get("arm64-v8a"):
+                    # A headless picker otherwise cancels the viewer's launch.
+                    # Keep the original no-input baseline separate.
+                    shutil.rmtree(os.path.join(work, ".afw_data"), ignore_errors=True)
+                    fixture = os.path.join(work, "afw-probe.pdf")
+                    write_document_fixture(fixture)
+                    env = dict(os.environ, AFW_TEST_PICK_FILE="/__afw_apk__/afw-probe.pdf")
+                    try:
+                        diag = run_probe_cmd("mupdf_document", base_cmd + ["--auto-exit=6000"],
+                                             bmp, os.path.join(shots, "mupdf_document.png"), env=env)
+                        ok, why = evaluate_functional(name, [diag], {})
+                        evidence = native_evidence(diag["stdout"], diag["stderr"])
+                        selected = "[afw] document picker fixture: selected" in diag["stdout"]
+                        load_ok = any("success handle=" in line for line in evidence["arm64_routes"])
+                        native_return = bool(evidence["arm64_calls"])
+                        document_top = "DocumentActivity" in diag["ui"].get("top", "")
+                        checks = [(selected, "document fixture not selected"),
+                                  (load_ok, "no confirmed ARM64 load"),
+                                  (native_return, "no confirmed ARM64 native return"),
+                                  (document_top, "document activity not visible")]
+                        entry["document_diagnostic"] = {
+                            "rc": diag["rc"], "ui_functional_ok": ok,
+                            "functional_ok": ok and all(passed for passed, _ in checks),
+                            "reasons": why + [msg for passed, msg in checks if not passed],
+                            "native_evidence": evidence,
+                        }
+                    except subprocess.TimeoutExpired:
+                        entry["document_diagnostic"] = {"functional_ok": False, "reasons": ["timeout 60s"]}
+                    finally:
+                        os.remove(fixture)
+                    print("[probe] independent MuPDF document diagnostic: " +
+                          json.dumps(entry["document_diagnostic"]), flush=True)
+                if name == "antennapod" and inventory.get("arm64-v8a"):
+                    # Independent process, original unmodified APK, separate
+                    # results: never replace or inflate the default score.
+                    shutil.rmtree(os.path.join(work, ".afw_data"), ignore_errors=True)
+                    env = dict(os.environ, AFW_PREFER_ARM64="1", AFW_TRACE_ARM64_NATIVE="1")
+                    try:
+                        diag = run_probe_cmd("antennapod_arm64_first", base_cmd + ["--auto-exit=3000"],
+                                             bmp, os.path.join(shots, "antennapod_arm64_first.png"), env=env)
+                        ok, why = evaluate_functional(name, [diag], {})
+                        evidence = native_evidence(diag["stdout"], diag["stderr"])
+                        selected = any("arm64-v8a first" in line for line in evidence["abi_preference"])
+                        native_return = bool(evidence["arm64_calls"])
+                        load_ok = any("success handle=" in line for line in evidence["arm64_routes"])
+                        evidence_reasons = ([] if selected else ["ARM64 preference not confirmed"])
+                        if not load_ok:
+                            evidence_reasons.append("no confirmed automatic ARM64 load")
+                        if not native_return:
+                            evidence_reasons.append("no confirmed ARM64 native return")
+                        entry["arm64_diagnostic"] = {
+                            "rc": diag["rc"], "ui_functional_ok": ok,
+                            "functional_ok": ok and selected and load_ok and native_return,
+                            "preference_confirmed": selected,
+                            "native_load_confirmed": load_ok,
+                            "native_return_confirmed": native_return,
+                            "reasons": why + evidence_reasons,
+                            "native_evidence": evidence,
+                        }
+                    except subprocess.TimeoutExpired:
+                        entry["arm64_diagnostic"] = {"functional_ok": False, "reasons": ["timeout 60s"]}
+                    print("[probe] independent AntennaPod ARM64 diagnostic: " +
+                          json.dumps(entry["arm64_diagnostic"]), flush=True)
+                    # Compare an independent interpreter-only run against
+                    # the unchanged default/JIT result. Do not change scores.
+                    shutil.rmtree(os.path.join(work, ".afw_data"), ignore_errors=True)
+                    interpreter_env = dict(env, AFW_ARM64_INTERPRETER_ONLY="1")
+                    try:
+                        interp = run_probe_cmd("antennapod_arm64_interpreter",
+                            base_cmd + ["--auto-exit=3000"], bmp,
+                            os.path.join(shots, "antennapod_arm64_interpreter.png"),
+                            env=interpreter_env)
+                        ok, why = evaluate_functional(name, [interp], {})
+                        entry["arm64_interpreter_diagnostic"] = {
+                            "rc": interp["rc"], "ui_functional_ok": ok,
+                            "reasons": why,
+                            "native_evidence": native_evidence(interp["stdout"], interp["stderr"]),
+                        }
+                    except subprocess.TimeoutExpired:
+                        entry["arm64_interpreter_diagnostic"] = {"ui_functional_ok": False,
+                            "reasons": ["timeout 60s"]}
+                    print("[probe] independent AntennaPod interpreter diagnostic: " +
+                          json.dumps(entry["arm64_interpreter_diagnostic"]), flush=True)
+
             except subprocess.TimeoutExpired as te:
                 print(f"[probe] {name} TIMEOUT (60s)", flush=True)
                 if te.stdout:

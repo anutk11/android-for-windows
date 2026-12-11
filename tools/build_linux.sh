@@ -10,7 +10,7 @@ if [ ! -f "$ZA/Zydis.c" ]; then
 fi
 OUTBIN="${OUTBIN:-$ROOT/out/afw-loader}"
 if [ -f /usr/include/sqlite3.h ]; then
-  cc -O2 -Wall -Wno-unused-function -pthread ${EXTRA_CFLAGS:-} -I"$ZA" -o "$OUTBIN" "$ROOT"/src/*.c "$ZA/Zydis.c" -lsqlite3 -lm
+  cc -O2 -Wall -Wno-unused-function -pthread ${EXTRA_CFLAGS:-} -I"$ZA" -o "$OUTBIN" "$ROOT"/src/*.c "$ZA/Zydis.c" -lsqlite3 -lz -lm
 else
   SA="$ROOT/out/sqlite-amalg"
   if [ ! -f "$SA/sqlite3.c" ]; then
@@ -19,6 +19,6 @@ else
   if [ ! -f "$ROOT/out/sqlite3_linux.o" ]; then
     cc -O2 -w -DSQLITE_THREADSAFE=1 -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_DQS=0 -c "$SA/sqlite3.c" -o "$ROOT/out/sqlite3_linux.o"
   fi
-  cc -O2 -Wall -Wno-unused-function -pthread ${EXTRA_CFLAGS:-} -I"$ZA" -I"$SA" -o "$OUTBIN" "$ROOT"/src/*.c "$ZA/Zydis.c" "$ROOT/out/sqlite3_linux.o" -lm -ldl
+  cc -O2 -Wall -Wno-unused-function -pthread ${EXTRA_CFLAGS:-} -I"$ZA" -I"$SA" -o "$OUTBIN" "$ROOT"/src/*.c "$ZA/Zydis.c" "$ROOT/out/sqlite3_linux.o" -lz -lm -ldl
 fi
 echo "built $OUTBIN"
