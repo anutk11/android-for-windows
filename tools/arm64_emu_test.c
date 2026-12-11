@@ -2660,6 +2660,52 @@ int main(void) {
         afw_arm64_set_jit(1);
     }
 
+    /* EXT: exact Conscrypt opcode and every legal offset, both widths,
+     * independent sources and destination aliases. */
+    {
+        uint8_t a[16], b[16], joined[32], out[16], expected[16];
+        for (unsigned i = 0; i < 16; ++i) {
+            a[i] = (uint8_t)(0x10u + i);
+            b[i] = (uint8_t)(0x80u + i);
+        }
+        uint64_t args[8] = {(uint64_t)(uintptr_t)a, (uint64_t)(uintptr_t)b,
+                            (uint64_t)(uintptr_t)out};
+        const unsigned dest[] = {1, 8, 4};
+        for (unsigned q = 0; q <= 1; ++q) {
+            unsigned width = q ? 16u : 8u;
+            memcpy(joined, a, width);
+            memcpy(joined + width, b, width);
+            for (unsigned off = 0; off < width; ++off) {
+                memset(expected, 0, sizeof expected);
+                memcpy(expected, joined + off, width);
+                for (unsigned d = 0; d < sizeof dest / sizeof dest[0]; ++d) {
+                    unsigned rd = dest[d];
+                    uint32_t code[] = {0x3DC00008u, 0x3DC00024u,
+                        0x2E000000u | (q << 30) | (4u << 16) |
+                        (off << 11) | (8u << 5) | rd,
+                        0x3D800040u | rd, 0xD65F03C0u};
+                    for (int jit = 0; jit <= 1; ++jit) {
+                        uint64_t r = 0;
+                        afw_arm64_set_jit(jit);
+                        memset(out, 0x55, sizeof out);
+                        check("ARM64 EXT byte window, alias and upper-half clearing",
+                            afw_arm64_exec((uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL) == 0 &&
+                            !memcmp(out, expected, sizeof out));
+                    }
+                }
+            }
+        }
+        /* Reserved Q=0 offsets must fail, not silently wrap. */
+        for (int jit = 0; jit <= 1; ++jit) {
+            uint32_t code[] = {0x2E044101u, 0xD65F03C0u};
+            uint64_t r = 0;
+            afw_arm64_set_jit(jit);
+            check("ARM64 EXT rejects reserved offset", afw_arm64_exec(
+                (uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL) != 0);
+        }
+        afw_arm64_set_jit(1);
+    }
+
     /* UMAXV: real NDK zlib opcode, all allocated arrangements, unsigned
      * ordering, source/destination aliasing and scalar zero extension. */
     {

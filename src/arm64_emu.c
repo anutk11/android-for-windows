@@ -3289,6 +3289,22 @@ static int32_t arm64_exec_impl(uint64_t fn_addr,
             }
             memcpy(cpu.v[rd].b, out, 16);
         }
+        /* Advanced SIMD EXT: extract a byte window from Vn:Vm.
+         * Q=0 permits offsets 0..7 only and clears the upper half.
+         * Build the result before writing Vd, including source aliases. */
+        else if ((insn & 0xBFE08400u) == 0x2E000000u) {
+            unsigned nbytes = (insn & (1u << 30)) ? 16u : 8u;
+            unsigned offset = (insn >> 11) & 15u;
+            unsigned rm = (insn >> 16) & 31u, rn = (insn >> 5) & 31u;
+            unsigned rd = insn & 31u;
+            uint8_t out[16] = {0};
+            if (offset >= nbytes) goto unsupported_insn;
+            for (unsigned i = 0; i < nbytes; ++i) {
+                unsigned j = offset + i;
+                out[i] = j < nbytes ? cpu.v[rn].b[j] : cpu.v[rm].b[j - nbytes];
+            }
+            memcpy(cpu.v[rd].b, out, sizeof out);
+        }
         /* Advanced SIMD permute: UZP1/2, TRN1/2, ZIP1/2. */
         else if ((insn & 0xBF208C00u) == 0x0E000800u) {
             int Q = (int)((insn >> 30) & 1u);
