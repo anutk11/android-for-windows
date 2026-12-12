@@ -306,3 +306,23 @@ destination are tested in both execution modes (98 checks total).
 No change to HWCAP advertisement or required CI gates. Remaining real
 app blockers include mmap/madvise/munmap and pthread-specific data;
 MuPDF still lacks libstdc++.so. Functional success is not yet established.
+
+## Scoped ARM64 anonymous memory mapping imports (pending CI)
+
+Run 48762919765 passed 1113 checks and the real NDK gate after EXT.
+AntennaPod RAND_bytes now returns repeatedly in both modes, but unsupported
+mmap/madvise/munmap and pthread-specific data remain, and DashPathEffect
+nativeCreate is absent. This is not evidence of correct cryptography or
+full application functionality. MuPDF remains blocked by libstdc++.so.
+
+Add mmap/mmap64, munmap, mprotect and madvise for private anonymous
+whole mappings using host platform memory primitives and an ARM64-only
+registry. Limit 128 mappings and 256 MiB total. No arbitrary host or x86
+ART VMA releases, executable mappings, MAP_FIXED, file backing, partial
+unmap/protect or write-only protection. Only MADV_NORMAL is accepted;
+security-sensitive advice (including WIPEONFORK) is not falsely reported
+as successful. Guest addresses remain trusted in-process, and allocation
+lifetime is process-wide until explicit release. This is deliberately a
+subset of Linux mmap, not full VMA semantics. Regression tests cover zero
+initialization, page rounding, permission transitions, preservation,
+invalid requests, resource bounds and whole-range ownership in both modes.

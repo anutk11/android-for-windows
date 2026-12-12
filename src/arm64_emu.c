@@ -327,6 +327,85 @@ static int arm64_pthread_rwlock(const char *name, uint64_t address, uint64_t att
     }
 }
 
+/* ARM64 anonymous mappings are separately tracked: do not let an
+ * imported munmap/mprotect operate on the x86 ART VMA registry, heap,
+ * loaded ELF images or arbitrary host addresses. Process-lifetime
+ * registry, shared by ARM64 threads; callers must unmap when finished. */
+#define ARM64_MAP_SLOTS 128
+#define ARM64_MAP_LIMIT (UINT64_C(256) * 1024 * 1024)
+static struct { void *base; size_t bytes; } g_arm64_maps[ARM64_MAP_SLOTS];
+static uint64_t g_arm64_map_bytes;
+
+static int64_t arm64_guest_mapping(const char *name, const uint64_t *x) {
+    int create = !strcmp(name, "mmap") || !strcmp(name, "mmap64");
+    int unmap = !strcmp(name, "munmap");
+    int protect = !strcmp(name, "mprotect");
+    uint64_t address = x[0], len = x[1];
+    uint32_t arg = (uint32_t)x[2];
+    if (!len || len > UINT64_MAX - (AFW_PAGE_SIZE - 1)) return -22;
+    uint64_t rounded = (len + AFW_PAGE_SIZE - 1) & ~(uint64_t)(AFW_PAGE_SIZE - 1);
+    if (rounded > ARM64_MAP_LIMIT) return -12;
+    int host_prot = 0;
+    if (create || protect) {
+        /* Linux PROT flags differ from AFW_PROT flags. No executable
+         * or write-only mapping (host may silently make it readable). */
+        if (arg != 0 && arg != 1 && arg != 3) return -22;
+        host_prot = (arg & 1 ? AFW_PROT_R : 0) | (arg & 2 ? AFW_PROT_W : 0);
+    }
+    if (create) {
+        /* No hints, MAP_FIXED, shared, file, or architecture-specific
+         * flags. Linux MAP_PRIVATE|MAP_ANONYMOUS is 0x22. */
+        if (address || (uint32_t)x[3] != 0x22 || (int32_t)x[4] != -1 || x[5])
+            return -22;
+        afw_fd_lock();
+        int slot = -1;
+        for (int i = 0; i < ARM64_MAP_SLOTS; ++i)
+            if (!g_arm64_maps[i].base) { slot = i; break; }
+        if (slot < 0 || rounded > ARM64_MAP_LIMIT - g_arm64_map_bytes) {
+            afw_fd_unlock(); return -12;
+        }
+        void *p = afw_mem_alloc((size_t)rounded);
+        if (!p) { afw_fd_unlock(); return -12; }
+        if (host_prot != (AFW_PROT_R | AFW_PROT_W) &&
+            afw_mem_protect(p, (size_t)rounded, host_prot)) {
+            afw_mem_free(p, (size_t)rounded);
+            afw_fd_unlock(); return -12;
+        }
+        g_arm64_maps[slot].base = p;
+        g_arm64_maps[slot].bytes = (size_t)rounded;
+        g_arm64_map_bytes += rounded;
+        afw_fd_unlock();
+        return (int64_t)(uintptr_t)p;
+    }
+    if (!address || (address & (AFW_PAGE_SIZE - 1)) ||
+        address > UINT64_MAX - rounded) return -22;
+    /* Whole mappings only. Never pass guest-selected arbitrary regions
+     * to host memory protection or release APIs. */
+    afw_fd_lock();
+    for (int i = 0; i < ARM64_MAP_SLOTS; ++i) {
+        if ((uint64_t)(uintptr_t)g_arm64_maps[i].base != address ||
+            g_arm64_maps[i].bytes != rounded) continue;
+        void *p = g_arm64_maps[i].base;
+        int64_t rc = 0;
+        if (unmap) {
+            afw_mem_free(p, (size_t)rounded);
+            g_arm64_maps[i].base = NULL;
+            g_arm64_maps[i].bytes = 0;
+            g_arm64_map_bytes -= rounded;
+        } else if (protect) {
+            if (afw_mem_protect(p, (size_t)rounded, host_prot)) rc = -13;
+        } else {
+            /* MADV_NORMAL is the default. In particular, never pretend
+             * MADV_WIPEONFORK/DONTDUMP are implemented. */
+            if (arg != 0) rc = -22;
+        }
+        afw_fd_unlock();
+        return rc;
+    }
+    afw_fd_unlock();
+    return -22;
+}
+
 static _Thread_local unsigned g_zlib_callback_depth;
 static int arm64_zlib_guest_call(void *context, uint64_t target,
                                 const uint64_t args[3], uint64_t *result) {
@@ -1873,6 +1952,16 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx,
         } else if (!arc) {
             c->x[0] = entropy ? 0 : len;
         }
+        return 0;
+    }
+
+    if (!strcmp(nm, "mmap") || !strcmp(nm, "mmap64") ||
+        !strcmp(nm, "munmap") || !strcmp(nm, "mprotect") || !strcmp(nm, "madvise")) {
+        int64_t result = arm64_guest_mapping(nm, c->x);
+        if (result < 0) {
+            g_arm64_guest_errno = (int32_t)-result;
+            c->x[0] = UINT64_MAX;
+        } else c->x[0] = (uint64_t)result;
         return 0;
     }
 

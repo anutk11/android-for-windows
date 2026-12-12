@@ -1032,6 +1032,97 @@ static void test_guest_system_queries(void) {
     afw_arm64_set_jit(1);
 }
 
+static void test_guest_mappings(void) {
+    const char *names[] = {"mmap", "mmap64", "munmap", "mprotect", "madvise", "__errno"};
+    uint64_t pc[6] = {0};
+    int h[6], ok = 1;
+    for (int i = 0; i < 6; ++i) {
+        h[i] = load_checked_import(names[i], &pc[i]);
+        if (h[i] <= 0 || !pc[i]) ok = 0;
+    }
+    check("guest mapping imports relocate", ok);
+    if (ok) {
+        uint64_t e = 0, r = 0;
+        int rc = afw_arm64_exec(pc[5], NULL, NULL, NULL, NULL, &e, NULL);
+        check("guest mapping errno available", rc == 0 && e >= 4096);
+        if (!rc && e >= 4096) {
+            int32_t *err = (int32_t *)(uintptr_t)e, saved = *err;
+            for (int jit = 0; jit <= 1; ++jit) {
+                afw_arm64_set_jit(jit);
+                uint64_t x[8] = {0, 4097, 3, 0x22, UINT64_MAX, 0};
+                rc = afw_arm64_exec(pc[jit], x, NULL, NULL, NULL, &r, NULL);
+                int mapped = rc == 0 && r != UINT64_MAX && r >= 4096 && !(r & 4095);
+                check("anonymous mmap rounds up and returns aligned address", mapped);
+                if (mapped) {
+                    uint64_t address = r;
+                    uint8_t *p = (uint8_t *)(uintptr_t)address;
+                    int zero = 1;
+                    for (size_t k = 0; k < 8192; ++k) if (p[k]) zero = 0;
+                    check("anonymous mmap is zero initialized", zero);
+                    p[0] = 0x35; p[8191] = 0xa7;
+                    x[0] = address; x[1] = 8192; x[2] = 1;
+                    rc = afw_arm64_exec(pc[3], x, NULL, NULL, NULL, &r, NULL);
+                    check("mprotect supports whole mapping read-only", rc == 0 && r == 0);
+                    x[2] = 3;
+                    rc = afw_arm64_exec(pc[3], x, NULL, NULL, NULL, &r, NULL);
+                    check("mprotect restores write permission", rc == 0 && r == 0);
+                    check("mprotect preserves original contents", p[0] == 0x35 && p[8191] == 0xa7);
+                    x[2] = 7;
+                    check("mprotect rejects executable protection",
+                        afw_arm64_exec(pc[3], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                        r == UINT64_MAX && *err == 22);
+                    x[2] = 18; /* MADV_WIPEONFORK */
+                    check("madvise does not fake security-sensitive advice",
+                        afw_arm64_exec(pc[4], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                        r == UINT64_MAX && *err == 22);
+                    x[2] = 0;
+                    check("madvise normal supported on whole mapping",
+                        afw_arm64_exec(pc[4], x, NULL, NULL, NULL, &r, NULL) == 0 && r == 0);
+                    x[1] = 4096;
+                    check("partial unmap rejected without freeing region",
+                        afw_arm64_exec(pc[2], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                        r == UINT64_MAX && *err == 22 && p[8191] == 0xa7);
+                    x[0] = address + 4096;
+                    check("interior unmap rejected",
+                        afw_arm64_exec(pc[2], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                        r == UINT64_MAX && *err == 22);
+                    x[0] = address; x[1] = 4097;
+                    check("whole rounded mapping releases",
+                        afw_arm64_exec(pc[2], x, NULL, NULL, NULL, &r, NULL) == 0 && r == 0);
+                    check("duplicate unmap rejected",
+                        afw_arm64_exec(pc[2], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                        r == UINT64_MAX && *err == 22);
+                }
+                x[0] = 0; x[1] = 4096; x[2] = 7; x[3] = 0x22; x[4] = UINT64_MAX;
+                check("mmap rejects executable permissions",
+                    afw_arm64_exec(pc[0], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                    r == UINT64_MAX && *err == 22);
+                x[2] = 3; x[3] = 0x32;
+                check("mmap rejects MAP_FIXED",
+                    afw_arm64_exec(pc[0], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                    r == UINT64_MAX && *err == 22);
+                x[3] = 0x22; x[1] = UINT64_MAX;
+                check("mmap rejects length overflow",
+                    afw_arm64_exec(pc[0], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                    r == UINT64_MAX && *err == 22);
+                x[1] = UINT64_C(257)*1024*1024;
+                check("mmap rejects request above resource budget",
+                    afw_arm64_exec(pc[0], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                    r == UINT64_MAX && *err == 12);
+                x[0] = (uint64_t)(uintptr_t)&x & ~UINT64_C(4095);
+                x[1] = 4096;
+                check("munmap rejects unrelated host memory",
+                    afw_arm64_exec(pc[2], x, NULL, NULL, NULL, &r, NULL) == 0 &&
+                    r == UINT64_MAX && *err == 22);
+            }
+            *err = saved;
+        }
+    }
+    for (int i = 0; i < 6; ++i) if (h[i] > 0)
+        check("guest mapping fixture unload", afw_arm64_unload(h[i]) == 0);
+    afw_arm64_set_jit(1);
+}
+
 static void test_sized_deallocation(void) {
     uint64_t alloc_pc = 0, aligned_pc = 0, free_pc[2] = {0};
     int ah = load_checked_import("malloc", &alloc_pc);
@@ -2210,6 +2301,7 @@ int main(void) {
     test_guest_mutex();
     test_guest_rwlock();
     test_guest_system_queries();
+    test_guest_mappings();
     test_guest_fd_imports();
     test_guest_entropy();
     test_guest_errno();
