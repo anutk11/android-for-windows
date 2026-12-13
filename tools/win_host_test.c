@@ -153,6 +153,33 @@ int main(void) {
         check("get_metrics cur_rss_kb > 0", m[4] > 0);
     }
 
+
+    /* A1: a static UI can render only once. Scripted input, including a
+     * swipe, and auto-exit must progress without more presents. */
+    {
+        int down = 0, move = 0, up = 0, quit = 0, i;
+        afw_host_set_screenshot(NULL);
+        afw_host_add_inject_swipe(10, 20, 50, 60);
+        afw_host_set_auto_exit_ms(10);
+        check("A1 static window create", afw_host_window_create("Static", 128, 96) == 0);
+        check("A1 static single present", afw_host_present(pixels, 128, 96) == 0);
+        for (i = 0; i < 150 && !quit; i++) {
+            while (afw_host_poll_event(&ev)) {
+                if (ev.type == AFW_EV_TOUCH_DOWN) down++;
+                else if (ev.type == AFW_EV_TOUCH_MOVE) move++;
+                else if (ev.type == AFW_EV_TOUCH_UP) up++;
+                else if (ev.type == AFW_EV_QUIT) quit++;
+            }
+            if (!quit) afw_host_sleep_ms(20);
+        }
+        check("A1 static scripted click and swipe DOWN", down == 2);
+        check("A1 static scripted swipe MOVE", move == 5);
+        check("A1 static scripted click and swipe UP", up == 2);
+        check("A1 static auto-exit QUIT", quit == 1);
+        afw_host_get_stats(&frames, &audio_bytes);
+        check("A1 static input does not require more presents", frames == 1);
+    }
+
     printf("win_host_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
