@@ -76,6 +76,8 @@ static afw_host_event g_evq[EV_QUEUE_CAP];
 static int   g_ev_head = 0, g_ev_tail = 0;
 
 static uint32_t *g_fb = NULL;
+static uint64_t g_software_copies = 0;
+uint64_t afw_host_software_copy_count(void) { return g_software_copies; }
 static int32_t   g_fb_w = 0, g_fb_h = 0;
 static int32_t   g_frames = 0;
 static int64_t   g_audio_bytes = 0;
@@ -449,6 +451,7 @@ SYSV int32_t afw_host_window_create(const char *title, int32_t width, int32_t he
     g_start_ms = now_ms();
     g_first_frame_ms = 0;
     g_frames = 0;
+    g_software_copies = 0;
     g_auto_exit_sent = 0;
     g_inject_idx = 0;
     g_inject_stage = 0;
@@ -509,6 +512,7 @@ SYSV int32_t afw_host_present(const uint32_t *argb_pixels, int32_t width, int32_
         g_fb_h = height;
     }
     memcpy(g_fb, argb_pixels, n * 4u);
+    if (g_software_copies != UINT64_MAX) g_software_copies++;
     g_frames++;
     if (g_frames == 1 && g_first_frame_ms == 0)
         g_first_frame_ms = now_ms();

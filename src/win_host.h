@@ -48,6 +48,8 @@ int         afw_host_is_headless(void);
 const char *afw_host_get_screenshot_path(void);
 void        afw_host_set_gpu_paint_cb(void (*cb)(void));
 void        afw_host_notify_gpu_frame(int32_t width, int32_t height, const uint32_t *optional_argb);
+/* Host-only diagnostic: successful software framebuffer copies since window creation. */
+uint64_t    afw_host_software_copy_count(void);
 
 /* SYSV-ABI host bridge functions exposed to Android native code via bionic_shim.c. */
 SYSV int32_t afw_host_window_create(const char *title, int32_t width, int32_t height);

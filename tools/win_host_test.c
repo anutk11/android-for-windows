@@ -227,6 +227,28 @@ int main(void) {
         check("A3 no additional presents during static idle", frames == 1);
     }
 
+    /* A4: identical software frames need no new copy; changed pixels and
+     * dimensions must still be copied. A GPU frame invalidates SW cache. */
+    {
+        uint64_t before;
+        afw_host_set_auto_exit_ms(0);
+        check("A4 window create", afw_host_window_create("Copies", 128, 96) == 0);
+        check("A4 initial present", afw_host_present(pixels, 128, 96) == 0);
+        before = afw_host_software_copy_count();
+        check("A4 initial frame copied", before == 1);
+        check("A4 identical present succeeds", afw_host_present(pixels, 128, 96) == 0);
+        check("A4 unchanged pixels do not copy", afw_host_software_copy_count() == before);
+        pixels[0] ^= 1u;
+        check("A4 changed present succeeds", afw_host_present(pixels, 128, 96) == 0);
+        check("A4 changed pixels copy", afw_host_software_copy_count() == before + 1);
+        before = afw_host_software_copy_count();
+        check("A4 resized present succeeds", afw_host_present(pixels, 64, 96) == 0);
+        check("A4 resized frame copies", afw_host_software_copy_count() == before + 1);
+        before = afw_host_software_copy_count();
+        afw_host_notify_gpu_frame(128, 96, NULL);
+        check("A4 software after GPU size change succeeds", afw_host_present(pixels, 128, 96) == 0);
+        check("A4 software after GPU frame copies", afw_host_software_copy_count() == before + 1);
+    }
     printf("win_host_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
