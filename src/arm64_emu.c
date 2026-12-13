@@ -406,6 +406,129 @@ static int64_t arm64_guest_mapping(const char *name, const uint64_t *x) {
     return -22;
 }
 
+/* Bionic pthread_key_t is a 32-bit key. Generation tags prevent values
+ * from deleted keys becoming visible if the same slot is allocated again.
+ * No native OS key or pointer is exposed as a guest key. */
+#define ARM64_TSD_KEYS 128
+typedef struct { uint32_t key; uint64_t value; } arm64_tsd_value;
+typedef struct { arm64_tsd_value values[ARM64_TSD_KEYS]; } arm64_tsd_thread;
+static struct {
+    uint32_t generation, image;
+    uint64_t destructor;
+    unsigned live, busy;
+} g_arm64_keys[ARM64_TSD_KEYS];
+static _Thread_local arm64_tsd_thread *g_arm64_tsd;
+
+static int arm64_key_valid_locked(uint32_t key) {
+    unsigned slot = key & (ARM64_TSD_KEYS - 1);
+    return g_arm64_keys[slot].live &&
+           g_arm64_keys[slot].generation == (key >> 7);
+}
+
+static void arm64_tsd_release(void *ptr) {
+    arm64_tsd_thread *t = (arm64_tsd_thread *)ptr;
+    g_arm64_tsd = t;
+    /* POSIX destructor iteration: clear before calling, permit the
+     * destructor to set another value, stop after four passes. */
+    for (unsigned pass = 0; pass < 4; ++pass) {
+        int called = 0;
+        for (unsigned i = 0; i < ARM64_TSD_KEYS; ++i) {
+            uint64_t target = 0, value = 0;
+            afw_fd_lock();
+            arm64_tsd_value *v = &t->values[i];
+            if (v->value && arm64_key_valid_locked(v->key) &&
+                (v->key & 127u) == i && g_arm64_keys[i].destructor) {
+                target = g_arm64_keys[i].destructor;
+                value = v->value;
+                v->value = 0;
+                ++g_arm64_keys[i].busy;
+            }
+            afw_fd_unlock();
+            if (!target) continue;
+            uint64_t args[8] = {value};
+            if (afw_arm64_exec(target, args, NULL, NULL, NULL, NULL, NULL))
+                fprintf(stderr, "[arm64] pthread TSD destructor failed\n");
+            afw_fd_lock();
+            --g_arm64_keys[i].busy;
+            afw_fd_unlock();
+            called = 1;
+        }
+        if (!called) break;
+    }
+    g_arm64_tsd = NULL;
+    free(t);
+}
+
+static uint64_t arm64_pthread_tsd(const char *name, const uint64_t *x) {
+    if (!strcmp(name, "pthread_key_create")) {
+        if (x[0] < 4096 || (x[0] & 3u) || x[0] > UINT64_MAX - 4) return 22;
+        uint32_t image = x[1] ? arm64_zlib_callback_image(x[1]) : 0;
+        if (x[1] && !image) return 22;
+        afw_fd_lock();
+        for (unsigned i = 0; i < ARM64_TSD_KEYS; ++i) {
+            if (g_arm64_keys[i].live || g_arm64_keys[i].generation == 0xffffffu) continue;
+            uint32_t key = (++g_arm64_keys[i].generation << 7) | i;
+            g_arm64_keys[i].live = 1;
+            g_arm64_keys[i].image = image;
+            g_arm64_keys[i].destructor = x[1];
+            memcpy((void *)(uintptr_t)x[0], &key, 4);
+            afw_fd_unlock();
+            return 0;
+        }
+        afw_fd_unlock();
+        return 11; /* EAGAIN */
+    }
+    uint32_t key = (uint32_t)x[0], slot = key & 127u;
+    afw_fd_lock();
+    if (!arm64_key_valid_locked(key)) {
+        afw_fd_unlock();
+        return !strcmp(name, "pthread_getspecific") ? 0 : 22;
+    }
+    if (!strcmp(name, "pthread_key_delete")) {
+        if (g_arm64_keys[slot].busy) { afw_fd_unlock(); return 16; }
+        g_arm64_keys[slot].live = 0;
+        g_arm64_keys[slot].image = 0;
+        g_arm64_keys[slot].destructor = 0;
+        afw_fd_unlock();
+        return 0;
+    }
+    if (!strcmp(name, "pthread_getspecific")) {
+        uint64_t value = g_arm64_tsd && g_arm64_tsd->values[slot].key == key
+                         ? g_arm64_tsd->values[slot].value : 0;
+        afw_fd_unlock();
+        return value;
+    }
+    /* Allocate/register outside the FD lock; then revalidate generation. */
+    afw_fd_unlock();
+    if (!g_arm64_tsd && x[1]) {
+        arm64_tsd_thread *t = (arm64_tsd_thread *)calloc(1, sizeof *t);
+        if (!t) return 12;
+        if (afw_os_arm64_tsd_set(arm64_tsd_release, t)) { free(t); return 12; }
+        g_arm64_tsd = t;
+    }
+    afw_fd_lock();
+    if (!arm64_key_valid_locked(key)) { afw_fd_unlock(); return 22; }
+    if (g_arm64_tsd) {
+        g_arm64_tsd->values[slot].key = key;
+        g_arm64_tsd->values[slot].value = x[1];
+    }
+    afw_fd_unlock();
+    return 0;
+}
+
+/* Called with the loader write lock: a live destructor key pins its
+ * executable image, including during a concurrent destructor callback. */
+static int arm64_tsd_blocks_unload(uint32_t mask) {
+    int blocked = 0;
+    afw_fd_lock();
+    for (unsigned i = 0; i < ARM64_TSD_KEYS; ++i)
+        if (g_arm64_keys[i].live && (g_arm64_keys[i].image & mask)) {
+            blocked = 1; break;
+        }
+    afw_fd_unlock();
+    return blocked;
+}
+
 static _Thread_local unsigned g_zlib_callback_depth;
 static int arm64_zlib_guest_call(void *context, uint64_t target,
                                 const uint64_t args[3], uint64_t *result) {
@@ -1423,7 +1546,7 @@ invalid_dynamic:
  * Caller holds the recursive load/unload serialization lock. */
 static int arm64_can_unload_locked(uint32_t mask) {
     if (!mask || afw_os_atomic_load_i32(&g_exec_active) > 0 ||
-        arm64_zlib_blocks_unload(mask)) return 0;
+        arm64_zlib_blocks_unload(mask) || arm64_tsd_blocks_unload(mask)) return 0;
     for (int i = 0; i < MAX_ARM64_LIBS; ++i) {
         uint32_t bit = UINT32_C(1) << (unsigned)i;
         if (mask & bit) {
@@ -1962,6 +2085,12 @@ static int handle_import_call(arm64_cpu *c, uint64_t idx,
             g_arm64_guest_errno = (int32_t)-result;
             c->x[0] = UINT64_MAX;
         } else c->x[0] = (uint64_t)result;
+        return 0;
+    }
+
+    if (!strcmp(nm, "pthread_key_create") || !strcmp(nm, "pthread_key_delete") ||
+        !strcmp(nm, "pthread_getspecific") || !strcmp(nm, "pthread_setspecific")) {
+        c->x[0] = arm64_pthread_tsd(nm, c->x);
         return 0;
     }
 

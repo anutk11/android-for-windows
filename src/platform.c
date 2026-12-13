@@ -1077,6 +1077,29 @@ void afw_os_event_destroy(afw_os_event ev) {
     if (ev) CloseHandle((HANDLE)ev);
 }
 
+typedef struct { void (*release)(void *); void *ctx; } arm64_tsd_slot;
+static INIT_ONCE g_arm64_tsd_once = INIT_ONCE_STATIC_INIT;
+static DWORD g_arm64_tsd_fls = FLS_OUT_OF_INDEXES;
+static VOID WINAPI win_arm64_tsd_dtor(PVOID p) {
+    arm64_tsd_slot *s = (arm64_tsd_slot *)p;
+    if (s) { s->release(s->ctx); free(s); }
+}
+static BOOL CALLBACK win_arm64_tsd_init(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
+    g_arm64_tsd_fls = FlsAlloc(win_arm64_tsd_dtor);
+    return g_arm64_tsd_fls != FLS_OUT_OF_INDEXES;
+}
+int afw_os_arm64_tsd_set(void (*release_cb)(void *), void *ctx) {
+    if (!release_cb || !ctx ||
+        !InitOnceExecuteOnce(&g_arm64_tsd_once, win_arm64_tsd_init, NULL, NULL) ||
+        FlsGetValue(g_arm64_tsd_fls)) return -1;
+    arm64_tsd_slot *s = (arm64_tsd_slot *)malloc(sizeof *s);
+    if (!s) return -1;
+    s->release = release_cb; s->ctx = ctx;
+    if (!FlsSetValue(g_arm64_tsd_fls, s)) { free(s); return -1; }
+    return 0;
+}
+
 static INIT_ONCE g_ctx_fls_once = INIT_ONCE_STATIC_INIT;
 static DWORD g_ctx_fls = FLS_OUT_OF_INDEXES;
 static void (*g_ctx_fls_cb)(void *);
@@ -2045,6 +2068,28 @@ void afw_os_event_destroy(afw_os_event ev) {
     pthread_cond_destroy(&e->cv);
     pthread_mutex_destroy(&e->mu);
     free(e);
+}
+
+typedef struct { void (*release)(void *); void *ctx; } arm64_tsd_slot;
+static pthread_once_t g_arm64_tsd_once = PTHREAD_ONCE_INIT;
+static pthread_key_t g_arm64_tsd_key;
+static int g_arm64_tsd_ok;
+static void posix_arm64_tsd_dtor(void *p) {
+    arm64_tsd_slot *s = (arm64_tsd_slot *)p;
+    if (s) { s->release(s->ctx); free(s); }
+}
+static void posix_arm64_tsd_init(void) {
+    g_arm64_tsd_ok = pthread_key_create(&g_arm64_tsd_key, posix_arm64_tsd_dtor) == 0;
+}
+int afw_os_arm64_tsd_set(void (*release_cb)(void *), void *ctx) {
+    if (!release_cb || !ctx) return -1;
+    pthread_once(&g_arm64_tsd_once, posix_arm64_tsd_init);
+    if (!g_arm64_tsd_ok || pthread_getspecific(g_arm64_tsd_key)) return -1;
+    arm64_tsd_slot *s = (arm64_tsd_slot *)malloc(sizeof *s);
+    if (!s) return -1;
+    s->release = release_cb; s->ctx = ctx;
+    if (pthread_setspecific(g_arm64_tsd_key, s)) { free(s); return -1; }
+    return 0;
 }
 
 static pthread_once_t g_ctx_key_once = PTHREAD_ONCE_INIT;

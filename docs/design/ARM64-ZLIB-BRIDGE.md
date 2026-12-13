@@ -326,3 +326,20 @@ lifetime is process-wide until explicit release. This is deliberately a
 subset of Linux mmap, not full VMA semantics. Regression tests cover zero
 initialization, page rounding, permission transitions, preservation,
 invalid requests, resource bounds and whole-range ownership in both modes.
+
+## ARM64 pthread thread-specific data (pending CI)
+
+Run 49031557972 passed 1155 checks and required NDK gate; real AntennaPod
+no longer reports missing mmap/madvise/munmap imports, but still reports
+missing TSD and dlopen, and DashPathEffect.nativeCreate. MuPDF still fails
+on libstdc++.so. Add Bionic 32-bit pthread_key_create/delete/get/set with
+128 generation-tagged process-wide keys and independent per-host-thread
+values. A dedicated host FLS/pthread key invokes mapped guest destructors
+on normal thread exit, clearing values first and repeating up to four
+passes. Live destructor keys pin their executable image; deletion during
+a running destructor returns EBUSY. No arbitrary host callback execution.
+No guarantee for abnormal shutdown, fiber switching, cross-ABI key sharing,
+or destructors requiring JNI context. Keys must be deleted explicitly;
+guest memory is not sandboxed. Tests cover key width, invalid targets,
+thread isolation, actual translated cleanup, generation reuse and unload
+protection in both modes. CI and real APK verification remain required.

@@ -1917,6 +1917,83 @@ static void once_test_worker(void *ud) {
     t->ok = afw_arm64_exec(t->pc, x, NULL, NULL, NULL, &r, NULL) == 0 && r == 0;
 }
 
+typedef struct {
+    uint64_t set, get;
+    uint32_t key;
+    uint32_t counter;
+    int ok;
+} tsd_test_worker;
+
+static int tsd_call(uint64_t pc, uint64_t a, uint64_t b, uint64_t *r) {
+    uint64_t x[8] = {a,b};
+    return afw_arm64_exec(pc,x,NULL,NULL,NULL,r,NULL);
+}
+static void tsd_test_thread(void *ud) {
+    tsd_test_worker *w = (tsd_test_worker *)ud;
+    uint64_t r = 1, p = (uint64_t)(uintptr_t)&w->counter;
+    w->ok = tsd_call(w->get,w->key,0,&r) == 0 && r == 0 &&
+            tsd_call(w->set,w->key,p,&r) == 0 && r == 0 &&
+            tsd_call(w->get,w->key,0,&r) == 0 && r == p;
+}
+
+static void test_guest_tsd(void) {
+    uint8_t b[1024];
+    graph_fixture(b,0,NULL);
+    elf_put(b+68,5,4);
+    elf_put(b+0x1a0,0x280,8);
+    elf_put(b+0x280,0xb9400001,4); /* ldr w1,[x0] */
+    elf_put(b+0x284,0x11000421,4); /* add w1,w1,#1 */
+    elf_put(b+0x288,0xb9000001,4); /* str w1,[x0] */
+    elf_put(b+0x28c,0xd65f03c0,4);
+    const char *path = "afw-arm64-tsd.tmp";
+    int provider = write_graph_fixture(path,b) ? afw_arm64_load(path) : -1;
+    remove(path);
+    uint64_t dtor = provider > 0 ? afw_arm64_sym(provider,"real") : 0;
+    const char *names[] = {"pthread_key_create","pthread_key_delete","pthread_getspecific","pthread_setspecific"};
+    uint64_t pc[4] = {0};
+    int h[4], ok = dtor != 0;
+    for (int i=0;i<4;++i) {
+        h[i] = load_checked_import(names[i],&pc[i]);
+        if (h[i]<=0 || !pc[i]) ok=0;
+    }
+    check("guest TSD imports and destructor relocated",ok);
+    if (ok) for (int jit=0;jit<=1;++jit) {
+        afw_arm64_set_jit(jit);
+        uint32_t keys[3] = {0xfeedface,0,0xdeadbeef}, second=0;
+        uint64_t r=1;
+        check("TSD invalid destructor rejected",
+            tsd_call(pc[0],(uint64_t)(uintptr_t)&keys[1],dtor+1,&r)==0 && r==22);
+        int created = tsd_call(pc[0],(uint64_t)(uintptr_t)&keys[1],dtor,&r)==0 && r==0;
+        check("TSD key uses four-byte guest output",created && keys[0]==0xfeedface && keys[2]==0xdeadbeef);
+        if (!created) continue;
+        uint32_t key=keys[1], main_count=0;
+        check("TSD live destructor prevents image unload",afw_arm64_unload(provider)==-2);
+        check("TSD new key initially null",tsd_call(pc[2],key,0,&r)==0 && r==0);
+        uint64_t p=(uint64_t)(uintptr_t)&main_count;
+        check("TSD main thread stores value",tsd_call(pc[3],key,p,&r)==0 && r==0);
+        tsd_test_worker a={pc[3],pc[2],key,0,0}, c=a;
+        afw_os_thread t1,t2;
+        int s1=afw_os_thread_start(tsd_test_thread,&a,&t1)==0;
+        int s2=afw_os_thread_start(tsd_test_thread,&c,&t2)==0;
+        int j1=s1 && afw_os_thread_join(t1)==0, j2=s2 && afw_os_thread_join(t2)==0;
+        check("TSD isolates host threads",j1 && j2 && a.ok && c.ok &&
+            tsd_call(pc[2],key,0,&r)==0 && r==p);
+        check("TSD translated destructors execute at thread exit",j1 && j2 &&
+              a.counter==1 && c.counter==1 && main_count==0);
+        check("TSD delete never calls destructor",tsd_call(pc[1],key,0,&r)==0 && r==0 && main_count==0);
+        check("TSD deleted key rejects set",tsd_call(pc[3],key,p,&r)==0 && r==22);
+        int recreated=tsd_call(pc[0],(uint64_t)(uintptr_t)&second,0,&r)==0 && r==0;
+        check("TSD reallocated key changes generation",recreated && second!=key);
+        if (recreated) {
+            check("TSD reallocated key cannot see stale data",tsd_call(pc[2],second,0,&r)==0 && r==0);
+            check("TSD new key deletes",tsd_call(pc[1],second,0,&r)==0 && r==0);
+        }
+    }
+    afw_arm64_set_jit(1);
+    for (int i=0;i<4;++i) if(h[i]>0) check("TSD import fixture unload",afw_arm64_unload(h[i])==0);
+    if(provider>0) check("TSD destructor image unload after key deletion",afw_arm64_unload(provider)==0);
+}
+
 static void test_guest_once(void) {
     uint8_t b[1024];
     graph_fixture(b, 0, NULL);
@@ -2309,6 +2386,7 @@ int main(void) {
     test_sized_deallocation();
     test_zlib_import_dispatch();
     test_zlib_bound_import();
+    test_guest_tsd();
     test_guest_once();
     test_zlib_guest_callbacks();
     test_zlib_needed();

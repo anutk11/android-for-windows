@@ -169,6 +169,8 @@ void      afw_os_event_signal(afw_os_event ev);
 void      afw_os_event_wait(afw_os_event ev);
 void      afw_os_event_destroy(afw_os_event ev);
 int       afw_os_thread_ctx_fls_set(void (*release_cb)(void *), void *ctx);
+/* Independent ARM64 TSD cleanup slot; one registration per host thread. */
+int       afw_os_arm64_tsd_set(void (*release_cb)(void *), void *ctx);
 void      afw_os_atomic_store_i32(void *addr, int32_t val);
 int32_t   afw_os_atomic_xchg_i32(int32_t *addr, int32_t val);
 int32_t   afw_os_atomic_add_i32(int32_t *addr, int32_t delta);
