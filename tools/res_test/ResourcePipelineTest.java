@@ -551,6 +551,7 @@ public final class ResourcePipelineTest {
         testGradientAndVectorAndPath();
         testFrameworkApis();
         LooperIdleRegression.run();
+        ViewDirtyRegression.run();
         System.out.println("ResourcePipelineTest: " + sPassed + " passed, " + sFailed + " failed");
         if (sFailed != 0) System.exit(1);
     }
@@ -625,5 +626,58 @@ final class LooperIdleRegression {
             require(!worker.isAlive(), "quit did not wake worker");
         }
         System.out.println("A5_LOOPER_IDLE_WAKE_DEADLINE_CANCEL_QUIT_PASS");
+    }
+}
+
+/** A1: dirty propagation, including invalidations raised during traversal. */
+final class ViewDirtyRegression {
+    private static void require(boolean condition, String message) {
+        if (!condition) throw new AssertionError("A1: " + message);
+    }
+
+    static void run() {
+        android.widget.FrameLayout root = new android.widget.FrameLayout(null);
+        android.widget.FrameLayout middle = new android.widget.FrameLayout(null);
+        final boolean[] redraw = {false};
+        android.view.View leaf = new android.view.View(null) {
+            @Override protected void onDraw(Canvas canvas) {
+                if (redraw[0]) {
+                    redraw[0] = false;
+                    invalidate();
+                }
+            }
+        };
+        root.addView(middle);
+        middle.addView(leaf);
+        int spec = android.view.View.MeasureSpec.makeMeasureSpec(32, android.view.View.MeasureSpec.EXACTLY);
+        root.measure(spec, spec);
+        root.layout(0, 0, 32, 32);
+        Canvas canvas = new Canvas(Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888));
+        root.draw(canvas);
+        require(!root.isDirty() && !middle.isDirty() && !leaf.isDirty(), "initial draw clears dirty");
+        leaf.invalidate();
+        require(root.isDirty() && middle.isDirty() && leaf.isDirty(), "child invalidate must reach root");
+        root.draw(canvas);
+        require(!root.isDirty() && !middle.isDirty() && !leaf.isDirty(), "draw clears dirty");
+        leaf.invalidate(0, 0, 1, 1);
+        require(root.isDirty(), "rect overload reaches root");
+        root.draw(canvas);
+        leaf.invalidate(new Rect(0, 0, 1, 1));
+        require(root.isDirty(), "Rect overload reaches root");
+        root.draw(canvas);
+        redraw[0] = true;
+        root.draw(canvas);
+        require(root.isDirty() && leaf.isDirty(), "invalidation during draw must survive");
+        root.draw(canvas);
+        require(!root.isDirty(), "next draw consumes pending invalidation");
+        leaf.requestLayout();
+        require(root.isDirty() && root.isLayoutRequested(), "requestLayout schedules traversal");
+        root.measure(spec, spec);
+        root.layout(0, 0, 32, 32);
+        root.draw(canvas);
+        require(!root.isDirty() && !root.isLayoutRequested(), "completed traversal clears requests");
+        middle.removeView(leaf);
+        require(root.isDirty() && root.isLayoutRequested(), "removing child schedules traversal");
+        System.out.println("A1_VIEW_DIRTY_PROPAGATION_PASS");
     }
 }
