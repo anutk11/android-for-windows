@@ -643,7 +643,7 @@ public final class AfwLauncher {
                 if (AfwHost.wakeEvents() < 0) throw new IllegalStateException("host wake failed");
             });
 
-            while (sRunning && !sActivityStack.isEmpty()) {
+            while (sRunning && !sActivityStack.isEmpty() && !mainLooper.isQuitRequested()) {
                 Activity cur = sActivityStack.peek();
 
                 // 1. Pump all pending Win32 input / resize / quit events
@@ -736,7 +736,7 @@ public final class AfwLauncher {
 
                 // 2. Drain Android main Looper / Handler messages & posted Runnables
                 boolean messagesHandled = mainLooper.drainDueMessagesAndReportWork();
-                if (!sRunning || sActivityStack.isEmpty()) break;
+                if (!sRunning || sActivityStack.isEmpty() || mainLooper.isQuitRequested()) break;
                 cur = sActivityStack.peek();
 
                 // 3. Measure, layout, and draw the Activity's root View hierarchy

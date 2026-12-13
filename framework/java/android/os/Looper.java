@@ -196,5 +196,6 @@ public final class Looper {
     public void quit() {
         synchronized (mMessages) { mQuit = true; notifyWorkChangedLocked(); }
     }
+    public boolean isQuitRequested() { return mQuit; }
     public void quitSafely() { quit(); }
 }

@@ -880,7 +880,7 @@ final class IdleDeadlineRegression {
                 require(l.drainDueMessagesAndReportWork() && idle[0] == 1, "new idle handler ran");
                 require(l.millisUntilNextWork() == -1, "idle callback not repeatedly scheduled");
                 l.quit();
-                require(l.millisUntilNextWork() == 0, "quit must not block");
+                require(l.millisUntilNextWork() == 0 && l.isQuitRequested(), "quit must not block");
                 require(wakes.get() >= 5, "enqueue, cancel, idle registration and quit wake host");
                 l.setHostWakeCallback(null);
             } catch (Throwable t) { failure.set(t); }

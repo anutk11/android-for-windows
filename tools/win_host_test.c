@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "../src/win_host.h"
 
@@ -200,6 +201,30 @@ int main(void) {
         check("A3 event-driven auto-exit", quit == 1);
         afw_host_get_stats(&frames, &audio_bytes);
         check("A3 event-driven fixture only one present", frames == 1);
+    }
+
+    /* Native static fixture: no input remains, no redraw, no background audio.
+     * This is not a measurement of ART or a real APK's background workers. */
+    {
+        struct timespec start, end;
+        int64_t cpu0, cpu1, wall = 0;
+        int time0 = timespec_get(&start, TIME_UTC) == TIME_UTC;
+        cpu0 = afw_os_process_cpu_ns();
+        int rc = afw_host_wait_events(3000);
+        cpu1 = afw_os_process_cpu_ns();
+        int time1 = timespec_get(&end, TIME_UTC) == TIME_UTC;
+        if (time0 && time1)
+            wall = ((int64_t)end.tv_sec - (int64_t)start.tv_sec) * INT64_C(1000000000)
+                 + (int64_t)end.tv_nsec - (int64_t)start.tv_nsec;
+        int valid = time0 && time1 && wall >= INT64_C(2990000000) && cpu0 >= 0 && cpu1 >= cpu0;
+        double pct = valid ? 100.0 * (double)(cpu1 - cpu0) / (double)wall : -1.0;
+        check("A3 static idle wait timed out normally", rc == 0);
+        check("A3 static idle CPU measurement valid", valid);
+        check("A3 native static idle CPU <2 percent of one core", valid && pct < 2.0);
+        printf("A3_NATIVE_STATIC_IDLE wall_ns=%lld cpu_pct=%.3f rc=%d\n",
+               (long long)wall, pct, rc);
+        afw_host_get_stats(&frames, &audio_bytes);
+        check("A3 no additional presents during static idle", frames == 1);
     }
 
     printf("win_host_test: %d passed, %d failed\n", g_pass, g_fail);
