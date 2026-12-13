@@ -678,6 +678,40 @@ final class ViewDirtyRegression {
         require(!root.isDirty() && !root.isLayoutRequested(), "completed traversal clears requests");
         middle.removeView(leaf);
         require(root.isDirty() && root.isLayoutRequested(), "removing child schedules traversal");
+        // Existing framework setters were relying on unconditional redraws.
+        android.widget.FrameLayout visualRoot = new android.widget.FrameLayout(null);
+        android.widget.TextView text = new android.widget.TextView(null);
+        android.widget.ImageView image = new android.widget.ImageView(null);
+        visualRoot.addView(text);
+        visualRoot.addView(image);
+        visualRoot.measure(spec, spec);
+        visualRoot.layout(0, 0, 32, 32);
+        visualRoot.draw(canvas);
+        text.setTextColor(0xff123456);
+        require(visualRoot.isDirty(), "setTextColor schedules redraw");
+        visualRoot.draw(canvas);
+        text.setTextSize(22f);
+        require(visualRoot.isDirty() && visualRoot.isLayoutRequested(), "setTextSize schedules layout");
+        visualRoot.measure(spec, spec);
+        visualRoot.layout(0, 0, 32, 32);
+        visualRoot.draw(canvas);
+        image.setImageBitmap(Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888));
+        require(visualRoot.isDirty() && visualRoot.isLayoutRequested(), "setImageBitmap schedules layout");
+        visualRoot.measure(spec, spec);
+        visualRoot.layout(0, 0, 32, 32);
+        visualRoot.draw(canvas);
+        text.setAlpha(0.5f);
+        require(visualRoot.isDirty(), "setAlpha schedules redraw");
+        visualRoot.draw(canvas);
+        text.setBackgroundColor(0xff112233);
+        require(visualRoot.isDirty(), "setBackgroundColor schedules redraw");
+        visualRoot.draw(canvas);
+        text.getBackground().invalidateSelf();
+        require(visualRoot.isDirty(), "background drawable invalidation reaches root");
+        visualRoot.draw(canvas);
+        text.scrollTo(1, 1);
+        require(visualRoot.isDirty(), "scroll schedules redraw");
+        System.out.println("A1_VISUAL_MUTATIONS_PASS");
         System.out.println("A1_VIEW_DIRTY_PROPAGATION_PASS");
     }
 }
