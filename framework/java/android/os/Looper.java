@@ -102,7 +102,10 @@ public final class Looper {
         }
     }
 
-    public void drainDueMessages() {
+    public void drainDueMessages() { drainDueMessagesAndReportWork(); }
+
+    /** Host render loop: true only if a message or an idle callback actually ran. */
+    public boolean drainDueMessagesAndReportWork() {
         long cutoff = SystemClock.uptimeMillis();
         int dispatched = 0;
         final int maxPerTick = 512;
@@ -126,9 +129,8 @@ public final class Looper {
                 runIdle = true;
             }
         }
-        if (runIdle) {
-            mQueue.runIdleHandlers();
-        }
+        boolean idleHandled = runIdle && mQueue.runIdleHandlersAndReportWork();
+        return dispatched != 0 || idleHandled;
     }
 
     public static void loop() {
