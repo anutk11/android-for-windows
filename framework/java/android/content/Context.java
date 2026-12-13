@@ -80,8 +80,16 @@ public abstract class Context {
     public abstract Looper getMainLooper();
     public abstract ClassLoader getClassLoader();
 
+    public static final int DEVICE_ID_DEFAULT = 0;
+    public static final int DEVICE_ID_INVALID = -1;
+
     public String getOpPackageName() { return getPackageName(); }
     public String getAttributionTag() { return null; }
+    public int getDeviceId() { return DEVICE_ID_DEFAULT; }
+    public Context createDeviceContext(int deviceId) { return this; }
+    public Context createAttributionContext(String attributionTag) { return this; }
+    public void registerDeviceIdChangeListener(Executor executor, java.util.function.IntConsumer listener) {}
+    public void unregisterDeviceIdChangeListener(java.util.function.IntConsumer listener) {}
     public int getDisplayId() { return 0; }
     public int getAssociatedDisplayId() { return 0; }
     public android.view.Display getDisplay() { return new android.view.Display(); }

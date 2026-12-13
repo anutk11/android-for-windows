@@ -970,6 +970,19 @@ public final class ResourcePipelineTest {
             && android.os.Parcelable.class.isAssignableFrom(android.net.wifi.WifiInfo.class)
             && android.net.TransportInfo.class.isAssignableFrom(android.net.wifi.WifiInfo.class)
             && android.os.Parcelable.class.isAssignableFrom(android.view.InputDevice.class));
+
+        // 6. API 34 Context.getDeviceId() & Android 14 system string resolution (DateUtils mm:ss)
+        android.content.ContextWrapper cw = new android.content.ContextWrapper(null);
+        check("Context/ContextWrapper expose API 34 getDeviceId() == DEVICE_ID_DEFAULT",
+            cw.getDeviceId() == android.content.Context.DEVICE_ID_DEFAULT
+            && cw.createDeviceContext(0) == cw
+            && cw.createAttributionContext("media") == cw);
+        Resources sysRes = Resources.getSystem();
+        check("Resources resolves Android 14 system strings (OK, Cancel, elapsed_time_short_format_mm_ss)",
+            "OK".equals(sysRes.getString(0x0104000a))
+            && "Cancel".equals(sysRes.getString(0x01040000))
+            && "00:00".equals(sysRes.getString(0x01040338, 0, 0))
+            && "1:02:03".equals(sysRes.getString(0x01040337, 1, 2, 3)));
     }
 
     public static final class TestBindService extends android.app.Service {
