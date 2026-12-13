@@ -68,6 +68,7 @@ static int   g_inject_is_swipe[MAX_INJECT_CLICKS];
 static int   g_ninject = 0;
 static int   g_inject_idx = 0;
 static int   g_inject_stage = 0; /* 0=idle, 1..N=down/moves, last=up */
+static uint64_t g_inject_last_ms = 0;
 static int   g_auto_exit_ms = 0;
 static int   g_auto_exit_sent = 0;
 
@@ -451,6 +452,7 @@ SYSV int32_t afw_host_window_create(const char *title, int32_t width, int32_t he
     g_auto_exit_sent = 0;
     g_inject_idx = 0;
     g_inject_stage = 0;
+    g_inject_last_ms = 0;
 #if defined(_WIN32)
     if (g_headless) return 0;
     {
@@ -554,13 +556,20 @@ SYSV int32_t afw_host_poll_event(afw_host_event *ev_out) {
 #if defined(_WIN32)
     pump_win32_messages();
 #endif
-    /* Scripted click & swipe injection (item 0 after frame 2, subsequent items spaced 25 frames apart) */
+    /* Scripted input must not depend on continuous repainting. Start
+     * after the first successful present; space gestures by 400ms
+     * (roughly 25 frames at 60Hz) and swipe samples by 16ms. */
     {
-        static int s_inject_last_frame = -1;
-        if (g_frames <= 1) s_inject_last_frame = -1;
-        if (g_inject_idx < g_ninject && g_ev_head == g_ev_tail &&
-            (!g_inject_is_swipe[g_inject_idx] || g_frames != s_inject_last_frame) &&
-            (g_inject_stage > 0 || g_frames >= (2 + g_inject_idx * 25))) {
+        uint64_t now = now_ms();
+        int ready = 0;
+        if (g_inject_idx < g_ninject && g_frames > 0) {
+            if (g_inject_stage > 0)
+                ready = !g_inject_is_swipe[g_inject_idx] || now - g_inject_last_ms >= 16u;
+            else
+                ready = g_inject_idx == 0 || now - g_inject_last_ms >= 400u;
+        }
+        if (ready && g_ev_head == g_ev_tail) {
+            g_inject_last_ms = now;
             int x1 = g_inject_x[g_inject_idx], y1 = g_inject_y[g_inject_idx];
             int x2 = g_inject_x2[g_inject_idx], y2 = g_inject_y2[g_inject_idx];
             if (!g_inject_is_swipe[g_inject_idx]) {
@@ -574,7 +583,6 @@ SYSV int32_t afw_host_poll_event(afw_host_event *ev_out) {
                 }
             } else {
                 const int steps = 5;
-                s_inject_last_frame = g_frames;
                 if (g_inject_stage == 0) {
                     ev_push(AFW_EV_TOUCH_DOWN, x1, y1, 0);
                     g_inject_stage = 1;
@@ -593,7 +601,7 @@ SYSV int32_t afw_host_poll_event(afw_host_event *ev_out) {
     }
     /* Optional auto-exit timer for CI / automated tests (elapsed since first rendered frame) */
     if (g_auto_exit_ms > 0 && !g_auto_exit_sent && g_start_ms > 0 &&
-        g_inject_idx >= g_ninject && g_frames >= 2) {
+        g_inject_idx >= g_ninject && g_frames > 0) {
         uint64_t base_ms = g_first_frame_ms ? g_first_frame_ms : g_start_ms;
         if ((now_ms() - base_ms) >= (uint64_t)g_auto_exit_ms) {
             ev_push(AFW_EV_QUIT, 0, 0, 0);
