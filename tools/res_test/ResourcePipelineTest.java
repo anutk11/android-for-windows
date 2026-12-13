@@ -823,6 +823,22 @@ final class SetterDispatchRegression {
         layout.requestLayout();
         if (invalidateCalls[0] != 0 || !layout.isDirty() || !layout.isLayoutRequested())
             failures.append(" request-layout-invalidate-cycle");
+        // Real APK reproducer: an override invalidates its own drawable after
+        // super.invalidate(). The drawable callback must not call the override.
+        final int[] drawableCalls = {0};
+        android.view.View drawableOwner = new android.view.View(null) {
+            @Override public void invalidate() {
+                super.invalidate();
+                if (++drawableCalls[0] == 1 && getBackground() != null)
+                    getBackground().invalidateSelf();
+            }
+        };
+        drawableOwner.setBackgroundColor(0xffabcdef);
+        drawableOwner.draw(new Canvas(Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)));
+        drawableCalls[0] = 0;
+        drawableOwner.invalidate();
+        if (drawableCalls[0] != 1 || !drawableOwner.isDirty())
+            failures.append(" drawable-invalidate-cycle");
         if (failures.length() != 0)
             throw new AssertionError("A1 setter dispatch regression:" + failures);
         System.out.println("A1_SETTER_DISPATCH_PASS");
