@@ -52,10 +52,13 @@ public final class MessageQueue {
         }
     }
 
-    void runIdleHandlers() {
+    void runIdleHandlers() { runIdleHandlersAndReportWork(); }
+
+    boolean runIdleHandlersAndReportWork() {
         IdleHandler[] snapshot;
+        boolean handled = false;
         synchronized (this) {
-            if (mRunningIdle || mIdleHandlers.isEmpty()) return;
+            if (mRunningIdle || mIdleHandlers.isEmpty()) return false;
             mRunningIdle = true;
             snapshot = mIdleHandlers.toArray(new IdleHandler[0]);
         }
@@ -66,6 +69,7 @@ public final class MessageQueue {
                     active = mIdleHandlers.contains(h);
                 }
                 if (!active) continue;
+                handled = true;
                 boolean keep = false;
                 try {
                     keep = h.queueIdle();
@@ -83,6 +87,7 @@ public final class MessageQueue {
                 mRunningIdle = false;
             }
         }
+        return handled;
     }
 
     public void addOnFileDescriptorEventListener(FileDescriptor fd, int events,
