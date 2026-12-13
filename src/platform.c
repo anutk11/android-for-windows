@@ -98,6 +98,34 @@ static const char *afw_os_resolve_mount(const char *path, char *sbuf, size_t sca
 #include <wchar.h>
 #pragma comment(lib, "synchronization.lib")
 
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+SYSV int32_t afw_os_wait_ns(int64_t ns) {
+    HANDLE timer;
+    LARGE_INTEGER due;
+    int32_t rc = 0;
+    if (ns < 0 || ns > INT64_C(1000000000)) return -1;
+    if (ns == 0) return 0;
+    timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                  TIMER_MODIFY_STATE | SYNCHRONIZE);
+    if (!timer) {
+        DWORD err = GetLastError();
+        if (err != ERROR_INVALID_PARAMETER && err != ERROR_NOT_SUPPORTED) return -1;
+        timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_MODIFY_STATE | SYNCHRONIZE);
+        if (!timer) return -1;
+        rc = 1;
+    }
+    /* Negative due time is relative, in 100ns units. Round up, never down.
+     * Bounds above ensure this conversion and negation cannot overflow. */
+    due.QuadPart = -(ns / 100 + (ns % 100 != 0));
+    if (!SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE) ||
+        WaitForSingleObject(timer, INFINITE) != WAIT_OBJECT_0) rc = -1;
+    if (!CloseHandle(timer)) rc = -1;
+    return rc;
+}
+
 int afw_check_security(void) {
     PROCESS_MITIGATION_DYNAMIC_CODE_POLICY dyn = {0};
     PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY cfg = {0};
@@ -1612,6 +1640,20 @@ int afw_os_rename_replace(const char *src_utf8, const char *dst_utf8) {
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <time.h>
+
+SYSV int32_t afw_os_wait_ns(int64_t ns) {
+    struct timespec req, rem;
+    if (ns < 0 || ns > INT64_C(1000000000)) return -1;
+    if (ns == 0) return 0;
+    req.tv_sec = (time_t)(ns / INT64_C(1000000000));
+    req.tv_nsec = (long)(ns % INT64_C(1000000000));
+    while (nanosleep(&req, &rem) != 0) {
+        if (errno != EINTR) return -1;
+        req = rem;
+    }
+    return 0;
+}
 
 int afw_check_security(void) { return 0; }
 

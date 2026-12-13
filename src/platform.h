@@ -104,6 +104,11 @@ int     afw_os_stdio_set_append(int std_fd, int append);
 int     afw_os_stdio_swap(int std_fd, afw_os_file new_f, afw_os_file *saved);
 int     afw_os_stdio_restore(int std_fd, afw_os_file saved);
 
+/* Bounded relative frame wait, 0..1 second. 0: high-resolution/monotonic
+ * wait succeeded; 1: Windows standard waitable timer fallback; -1: failure.
+ * All Win32 calls stay inside platform.c. SYSV: exposed directly to guest. */
+SYSV int32_t afw_os_wait_ns(int64_t ns);
+
 /* Portable thread spawn/join (Win32 CreateThread / POSIX pthread). */
 typedef intptr_t afw_os_thread;
 int afw_os_thread_start(void (*fn)(void *), void *arg, afw_os_thread *out);

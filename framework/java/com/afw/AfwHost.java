@@ -30,6 +30,8 @@ public final class AfwHost {
     public static native int audioRecRead(int handle, byte[] pcmOut, int offset, int length);
     public static native int audioRecClose(int handle);
     public static native void sleepMs(int ms);
+    /** 0: high-resolution wait, 1: standard waitable timer fallback, negative: error. */
+    public static native int waitNanos(long ns);
     public static native int getFrames();
     public static native long getAudioBytes();
     public static native int getMetrics(long[] out6);

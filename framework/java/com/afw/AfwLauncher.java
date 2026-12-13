@@ -634,6 +634,7 @@ public final class AfwLauncher {
             long frameDrawNsSum = 0L;
             int frameDrawCount = 0;
             AfwFrameClock frameClock = new AfwFrameClock();
+            boolean timerFallbackReported = false;
 
             while (sRunning && !sActivityStack.isEmpty()) {
                 Activity cur = sActivityStack.peek();
@@ -736,7 +737,12 @@ public final class AfwLauncher {
                 if (!needsFrame(root, lastPresentedRoot, cur != lastPresentedActivity,
                         resized, inputHandled, messagesHandled, width, height)) {
                     frameClock.reset();
-                    AfwHost.sleepMs(16);
+                    int waitResult = AfwHost.waitNanos(16_000_000L);
+                    if (waitResult < 0) throw new IllegalStateException("host idle wait failed");
+                    if (waitResult > 0 && !timerFallbackReported) {
+                        System.err.println("[afw] high-resolution timer unavailable; standard waitable timer");
+                        timerFallbackReported = true;
+                    }
                     continue;
                 }
                 long frameT0 = System.nanoTime();
@@ -809,7 +815,14 @@ public final class AfwLauncher {
                 frameDrawNsSum += (System.nanoTime() - frameT0);
                 frameDrawCount++;
                 long remainingNs = frameClock.delayAfterFrame(frameT0, System.nanoTime());
-                if (remainingNs > 0) AfwHost.sleepMs((int)((remainingNs + 999_999L) / 1_000_000L));
+                if (remainingNs > 0) {
+                    int waitResult = AfwHost.waitNanos(remainingNs);
+                    if (waitResult < 0) throw new IllegalStateException("host frame wait failed");
+                    if (waitResult > 0 && !timerFallbackReported) {
+                        System.err.println("[afw] high-resolution timer unavailable; standard waitable timer");
+                        timerFallbackReported = true;
+                    }
+                }
             }
 
             Activity topEnd = sActivityStack.isEmpty() ? null : sActivityStack.peek();
