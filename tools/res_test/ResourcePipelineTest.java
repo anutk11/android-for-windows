@@ -712,6 +712,35 @@ final class ViewDirtyRegression {
         text.scrollTo(1, 1);
         require(visualRoot.isDirty(), "scroll schedules redraw");
         System.out.println("A1_VISUAL_MUTATIONS_PASS");
+        visualRoot.measure(spec, spec);
+        visualRoot.layout(0, 0, 32, 32);
+        visualRoot.draw(canvas);
+        require(!com.afw.AfwLauncher.needsFrame(visualRoot, visualRoot, false, false, false, false, 32, 32),
+                "clean unchanged root must not render");
+        require(com.afw.AfwLauncher.needsFrame(visualRoot, visualRoot, true, false, false, false, 32, 32),
+                "activity change must render");
+        require(com.afw.AfwLauncher.needsFrame(visualRoot, visualRoot, false, true, false, false, 32, 32),
+                "resize must render");
+        require(com.afw.AfwLauncher.needsFrame(visualRoot, visualRoot, false, false, true, false, 32, 32),
+                "input must render");
+        require(com.afw.AfwLauncher.needsFrame(visualRoot, visualRoot, false, false, false, true, 32, 32),
+                "dispatched message must render");
+        require(com.afw.AfwLauncher.needsFrame(visualRoot, null, false, false, false, false, 32, 32),
+                "root replacement must render");
+        require(com.afw.AfwLauncher.needsFrame(visualRoot, visualRoot, false, false, false, false, 33, 32),
+                "geometry mismatch must render");
+        require(!com.afw.AfwLauncher.needsFrame(null, null, false, false, false, false, 32, 32),
+                "unchanged empty decor must not render");
+        text.invalidate();
+        require(com.afw.AfwLauncher.needsFrame(visualRoot, visualRoot, false, false, false, false, 32, 32),
+                "dirty child must render");
+        visualRoot.draw(canvas);
+        text.requestLayout();
+        visualRoot.draw(canvas);
+        require(com.afw.AfwLauncher.needsFrame(visualRoot, visualRoot, false, false, false, false, 32, 32),
+                "layout request must render even if dirty cleared");
+        System.out.println("A1_FRAME_POLICY_PASS");
+
         System.out.println("A1_VIEW_DIRTY_PROPAGATION_PASS");
     }
 }
