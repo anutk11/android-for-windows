@@ -76,6 +76,8 @@ static afw_host_event g_evq[EV_QUEUE_CAP];
 static int   g_ev_head = 0, g_ev_tail = 0;
 
 static uint32_t *g_fb = NULL;
+static size_t g_fb_capacity = 0; /* pixels, independent of GPU geometry */
+static int g_fb_valid = 0;
 static uint64_t g_software_copies = 0;
 uint64_t afw_host_software_copy_count(void) { return g_software_copies; }
 static int32_t   g_fb_w = 0, g_fb_h = 0;
@@ -253,8 +255,8 @@ static int32_t current_key_mods(void) {
 static void blit_to_hdc(HDC hdc, HWND hwnd) {
     RECT rc;
     BITMAPINFO bi;
-    if (!g_fb || g_fb_w <= 0 || g_fb_h <= 0) return;
-    GetClientRect(hwnd, &rc);
+    if (!g_fb_valid || !g_fb || g_fb_w <= 0 || g_fb_h <= 0) return;
+    if (!GetClientRect(hwnd, &rc) || rc.right <= rc.left || rc.bottom <= rc.top) return;
     memset(&bi, 0, sizeof bi);
     bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
     bi.bmiHeader.biWidth       = g_fb_w;
@@ -262,7 +264,8 @@ static void blit_to_hdc(HDC hdc, HWND hwnd) {
     bi.bmiHeader.biPlanes      = 1;
     bi.bmiHeader.biBitCount    = 32;
     bi.bmiHeader.biCompression = BI_RGB;
-    SetStretchBltMode(hdc, HALFTONE);
+    SetStretchBltMode(hdc, (rc.right - rc.left == g_fb_w && rc.bottom - rc.top == g_fb_h)
+                              ? COLORONCOLOR : HALFTONE);
     StretchDIBits(hdc, 0, 0, rc.right - rc.left, rc.bottom - rc.top,
                   0, 0, g_fb_w, g_fb_h, g_fb, &bi, DIB_RGB_COLORS, SRCCOPY);
 }
@@ -452,6 +455,7 @@ SYSV int32_t afw_host_window_create(const char *title, int32_t width, int32_t he
     g_first_frame_ms = 0;
     g_frames = 0;
     g_software_copies = 0;
+    g_fb_valid = 0;
     g_auto_exit_sent = 0;
     g_inject_idx = 0;
     g_inject_stage = 0;
@@ -504,15 +508,23 @@ SYSV int32_t afw_host_present(const uint32_t *argb_pixels, int32_t width, int32_
     if (!argb_pixels || width <= 0 || height <= 0 || (uint64_t)width * (uint64_t)height > 16777216ULL)
         return -1;
     n = (size_t)width * (size_t)height;
-    if (width != g_fb_w || height != g_fb_h || !g_fb) {
-        uint32_t *nb = (uint32_t *)realloc(g_fb, n * 4u);
+    /* Dimensions may have been updated by a GPU present without allocating
+     * software storage. Keep allocation capacity independent of geometry. */
+    if (n > g_fb_capacity) {
+        uint32_t *nb = (uint32_t *)realloc(g_fb, n * sizeof *g_fb);
         if (!nb) return -1;
         g_fb = nb;
+        g_fb_capacity = n;
+        g_fb_valid = 0;
+    }
+    if (!g_fb_valid || width != g_fb_w || height != g_fb_h ||
+        memcmp(g_fb, argb_pixels, n * sizeof *g_fb) != 0) {
+        memcpy(g_fb, argb_pixels, n * sizeof *g_fb);
         g_fb_w = width;
         g_fb_h = height;
+        g_fb_valid = 1;
+        if (g_software_copies != UINT64_MAX) g_software_copies++;
     }
-    memcpy(g_fb, argb_pixels, n * 4u);
-    if (g_software_copies != UINT64_MAX) g_software_copies++;
     g_frames++;
     if (g_frames == 1 && g_first_frame_ms == 0)
         g_first_frame_ms = now_ms();
@@ -540,6 +552,7 @@ void *afw_host_get_hwnd(void) {
 }
 
 void afw_host_notify_gpu_frame(int32_t width, int32_t height, const uint32_t *optional_argb) {
+    g_fb_valid = 0;
     if (width > 0 && height > 0) {
         g_fb_w = width;
         g_fb_h = height;
