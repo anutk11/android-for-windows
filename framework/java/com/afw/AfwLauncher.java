@@ -57,10 +57,12 @@ public final class AfwLauncher {
 
     private AfwLauncher() {}
 
-    /** Internal frame policy, extracted without changing the original unconditional rendering. */
+    /** Internal host frame policy. A clean, unchanged tree needs no traversal. */
     public static boolean needsFrame(View root, View previousRoot, boolean activityChanged,
             boolean resized, boolean inputHandled, boolean messagesHandled, int width, int height) {
-        return true;
+        return activityChanged || resized || inputHandled || messagesHandled || root != previousRoot
+            || (root != null && (root.isDirty() || root.isLayoutRequested()
+                || root.getWidth() != width || root.getHeight() != height));
     }
 
     public static ZipFile getApkZip() { return sApkZip; }
@@ -724,14 +726,14 @@ public final class AfwLauncher {
                 if (!sRunning) break;
 
                 // 2. Drain Android main Looper / Handler messages & posted Runnables
-                Looper.getMainLooper().drainDueMessages();
+                boolean messagesHandled = Looper.getMainLooper().drainDueMessagesAndReportWork();
                 if (!sRunning || sActivityStack.isEmpty()) break;
                 cur = sActivityStack.peek();
 
                 // 3. Measure, layout, and draw the Activity's root View hierarchy
                 View root = cur.getWindow().getDecorView();
                 if (!needsFrame(root, lastPresentedRoot, cur != lastPresentedActivity,
-                        resized, inputHandled, true, width, height)) {
+                        resized, inputHandled, messagesHandled, width, height)) {
                     AfwHost.sleepMs(16);
                     continue;
                 }
@@ -791,13 +793,17 @@ public final class AfwLauncher {
                 }
 
                 // 4. Present via Direct2D GPU DisplayList (zero readback) or software framebuffer
-                if (gpuActive) {
-                    dl.submit(width, height);
+                int presentResult = gpuActive
+                    ? dl.submit(width, height)
+                    : AfwHost.present(fb.getPixelsArray(), width, height);
+                if (presentResult == 0) {
+                    lastPresentedActivity = cur;
+                    lastPresentedRoot = root;
+                } else if (root != null) {
+                    root.invalidate(); // failed presentation must not consume pending redraw
                 } else {
-                    AfwHost.present(fb.getPixelsArray(), width, height);
+                    lastPresentedActivity = null;
                 }
-                lastPresentedActivity = cur;
-                lastPresentedRoot = root;
                 frameDrawNsSum += (System.nanoTime() - frameT0);
                 frameDrawCount++;
                 AfwHost.sleepMs(16);
