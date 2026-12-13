@@ -39,12 +39,18 @@ public final class MessageQueue {
         if (handler == null) {
             throw new NullPointerException("Can't add a null IdleHandler");
         }
+        boolean added = false;
         synchronized (this) {
             if (!mIdleHandlers.contains(handler)) {
                 mIdleHandlers.add(handler);
+                added = true;
             }
         }
+        // Never call Looper while holding the queue lock (opposite lock order).
+        if (added && mLooper != null) mLooper.onIdleHandlerAdded();
     }
+
+    synchronized boolean hasIdleHandlers() { return !mIdleHandlers.isEmpty(); }
 
     public void removeIdleHandler(IdleHandler handler) {
         synchronized (this) {

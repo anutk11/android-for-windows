@@ -12,6 +12,7 @@ public final class Looper {
     final MessageQueue mQueue;
     private volatile boolean mQuit = false;
     private boolean mIdleDirty = true;
+    private volatile Runnable mHostWakeCallback;
 
     private Looper(Thread t) {
         mThread = t;
@@ -60,7 +61,7 @@ public final class Looper {
             }
             mMessages.add(idx, msg);
             mIdleDirty = true;
-            mMessages.notifyAll();
+            notifyWorkChangedLocked();
         }
     }
 
@@ -73,7 +74,7 @@ public final class Looper {
                 if (m.target == h && m.what == what) it.remove();
             }
             // Recompute the deadline if a queued message was removed.
-            if (mMessages.size() != oldSize) mMessages.notifyAll();
+            if (mMessages.size() != oldSize) notifyWorkChangedLocked();
         }
     }
 
@@ -86,7 +87,7 @@ public final class Looper {
                 if (m.target == h && (r == null || m.callback == r)) it.remove();
             }
             // Recompute the deadline if a queued message was removed.
-            if (mMessages.size() != oldSize) mMessages.notifyAll();
+            if (mMessages.size() != oldSize) notifyWorkChangedLocked();
         }
     }
 
@@ -98,13 +99,43 @@ public final class Looper {
                 if (it.next().target == h) it.remove();
             }
             // Recompute the deadline if a queued message was removed.
-            if (mMessages.size() != oldSize) mMessages.notifyAll();
+            if (mMessages.size() != oldSize) notifyWorkChangedLocked();
         }
     }
 
-    /** Host integration seam: legacy polling behavior before A3. */
-    public long millisUntilNextWork() { return 16; }
-    public void setHostWakeCallback(Runnable callback) {}
+    /** -1 means no deadline, 0 means work is ready, positive means wait in ms. */
+    public long millisUntilNextWork() {
+        synchronized (mMessages) {
+            if (mQuit) return 0;
+            long now = SystemClock.uptimeMillis();
+            if (!mMessages.isEmpty() && mMessages.get(0).when <= now) return 0;
+            if (mIdleDirty && mQueue.hasIdleHandlers()) return 0;
+            return mMessages.isEmpty() ? -1 : mMessages.get(0).when - now;
+        }
+    }
+
+    /** Internal host hook: callback must be nonblocking and must not acquire a View lock. */
+    public void setHostWakeCallback(Runnable callback) { mHostWakeCallback = callback; }
+
+    private void notifyWorkChangedLocked() {
+        mMessages.notifyAll();
+        Runnable callback = mHostWakeCallback;
+        if (callback != null) callback.run();
+    }
+
+    void onIdleHandlerAdded() {
+        synchronized (mMessages) {
+            mIdleDirty = true;
+            notifyWorkChangedLocked();
+        }
+    }
+
+    /** A background invalidation must wake the host even without a Handler message. */
+    public void wakeHostForFrame() {
+        if (isCurrentThread()) return;
+        Runnable callback = mHostWakeCallback;
+        if (callback != null) callback.run();
+    }
 
     public void drainDueMessages() { drainDueMessagesAndReportWork(); }
 
@@ -144,6 +175,9 @@ public final class Looper {
             looper.drainDueMessages();
             synchronized (looper.mMessages) {
                 if (looper.mQuit) break;
+                if (looper.mIdleDirty && looper.mQueue.hasIdleHandlers()) {
+                    if (looper.mMessages.isEmpty() || looper.mMessages.get(0).when > SystemClock.uptimeMillis()) continue;
+                }
                 try {
                     if (looper.mMessages.isEmpty()) {
                         // enqueue() and quit() notify under this same monitor.
@@ -160,7 +194,7 @@ public final class Looper {
     }
 
     public void quit() {
-        synchronized (mMessages) { mQuit = true; mMessages.notifyAll(); }
+        synchronized (mMessages) { mQuit = true; notifyWorkChangedLocked(); }
     }
     public void quitSafely() { quit(); }
 }

@@ -978,6 +978,8 @@ public class View implements Drawable.Callback {
         // the complete decor. Always propagate, even if a child is already
         // dirty (e.g. an invisible child may not have been drawn).
         for (View v = this; v != null; v = v.mParent) v.mDirty = true;
+        Looper main = Looper.getMainLooper();
+        if (main != null) main.wakeHostForFrame();
     }
     public void invalidate(int l, int t, int r, int b) { invalidate(); }
     public void invalidate(Rect dirty) { invalidate(); }
