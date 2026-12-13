@@ -550,7 +550,80 @@ public final class ResourcePipelineTest {
         testColorStateListAndResources();
         testGradientAndVectorAndPath();
         testFrameworkApis();
+        LooperIdleRegression.run();
         System.out.println("ResourcePipelineTest: " + sPassed + " passed, " + sFailed + " failed");
         if (sFailed != 0) System.exit(1);
+    }
+}
+
+/** A5: exercise the actual framework Looper with a real JVM thread. */
+final class LooperIdleRegression {
+    private static void require(boolean condition, String message) {
+        if (!condition) throw new AssertionError("A5: " + message);
+    }
+
+    private static void awaitState(Thread t, Thread.State expected) throws InterruptedException {
+        long deadline = System.nanoTime() + 2_000_000_000L;
+        while (t.getState() != expected && System.nanoTime() < deadline) {
+            if (!t.isAlive()) break;
+            Thread.sleep(1);
+        }
+        require(t.getState() == expected, "expected " + expected + ", got " + t.getState());
+    }
+
+    public static void main(String[] args) throws Exception {
+        run();
+    }
+
+    static void run() throws Exception {
+        java.util.concurrent.ArrayBlockingQueue<android.os.Looper> ready =
+            new java.util.concurrent.ArrayBlockingQueue<>(1);
+        Thread worker = new Thread(() -> {
+            android.os.Looper.prepare();
+            ready.add(android.os.Looper.myLooper());
+            android.os.Looper.loop();
+        }, "afw-looper-idle-test");
+        worker.setDaemon(true);
+        worker.start();
+        android.os.Looper looper = ready.poll(2, java.util.concurrent.TimeUnit.SECONDS);
+        require(looper != null, "worker did not start");
+        try {
+            // The original 16ms polling implementation is always TIMED_WAITING
+            // (or runnable), never WAITING on an empty queue.
+            awaitState(worker, Thread.State.WAITING);
+            android.os.Handler handler = new android.os.Handler(looper);
+            java.util.concurrent.CountDownLatch immediate = new java.util.concurrent.CountDownLatch(1);
+            require(handler.post(immediate::countDown), "post failed");
+            require(immediate.await(2, java.util.concurrent.TimeUnit.SECONDS), "enqueue failed to wake idle worker");
+            awaitState(worker, Thread.State.WAITING);
+
+            java.util.concurrent.atomic.AtomicBoolean cancelledRan = new java.util.concurrent.atomic.AtomicBoolean();
+            Runnable cancelled = () -> cancelledRan.set(true);
+            require(handler.postDelayed(cancelled, 30_000), "delayed post failed");
+            awaitState(worker, Thread.State.TIMED_WAITING);
+            java.util.concurrent.CountDownLatch earlier = new java.util.concurrent.CountDownLatch(1);
+            require(handler.post(earlier::countDown), "earlier post failed");
+            require(earlier.await(2, java.util.concurrent.TimeUnit.SECONDS), "earlier message did not interrupt deadline");
+            awaitState(worker, Thread.State.TIMED_WAITING);
+            handler.removeCallbacks(cancelled);
+            awaitState(worker, Thread.State.WAITING);
+            require(!cancelledRan.get(), "cancelled message executed");
+
+            java.util.concurrent.CountDownLatch delayed = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.atomic.AtomicLong dispatchedAt = new java.util.concurrent.atomic.AtomicLong();
+            long due = android.os.SystemClock.uptimeMillis() + 50;
+            require(handler.postAtTime(() -> {
+                dispatchedAt.set(android.os.SystemClock.uptimeMillis());
+                delayed.countDown();
+            }, due), "timed post failed");
+            require(delayed.await(2, java.util.concurrent.TimeUnit.SECONDS), "deadline did not dispatch");
+            require(dispatchedAt.get() >= due, "message dispatched before deadline");
+            awaitState(worker, Thread.State.WAITING);
+        } finally {
+            looper.quit();
+            worker.join(2_000);
+            require(!worker.isAlive(), "quit did not wake worker");
+        }
+        System.out.println("A5_LOOPER_IDLE_WAKE_DEADLINE_CANCEL_QUIT_PASS");
     }
 }
