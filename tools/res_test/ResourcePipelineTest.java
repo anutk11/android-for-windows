@@ -553,6 +553,7 @@ public final class ResourcePipelineTest {
         LooperIdleRegression.run();
         ViewDirtyRegression.run();
         FrameDeadlineRegression.run();
+        SetterDispatchRegression.run();
         System.out.println("ResourcePipelineTest: " + sPassed + " passed, " + sFailed + " failed");
         if (sFailed != 0) System.exit(1);
     }
@@ -777,5 +778,53 @@ final class FrameDeadlineRegression {
         require(clock.delayAfterFrame(nearWrap, nearWrap + 2_000_000L) == PERIOD - 2_000_000L,
                 "nanoTime wraparound");
         System.out.println("A2_FRAME_DEADLINE_PASS");
+    }
+}
+
+/** A1: invalidation must not introduce virtual overload cycles in app subclasses. */
+final class SetterDispatchRegression {
+    static void run() {
+        StringBuilder failures = new StringBuilder();
+        final int[] textCalls = {0};
+        android.widget.TextView text = new android.widget.TextView(null) {
+            @Override public void setTextSize(float size) {
+                if (++textCalls[0] == 1) super.setTextSize(0, size);
+            }
+        };
+        text.setTextSize(24f);
+        if (textCalls[0] != 1 || text.getTextSize() != 24f)
+            failures.append(" text-size-overload");
+        final int[] backgroundCalls = {0};
+        android.view.View bg = new android.view.View(null) {
+            @Override public void setBackgroundDrawable(android.graphics.drawable.Drawable d) {
+                backgroundCalls[0]++;
+                super.setBackgroundDrawable(d);
+            }
+        };
+        bg.setBackgroundColor(0xff123456);
+        if (backgroundCalls[0] != 0 || bg.getBackground() == null)
+            failures.append(" background-color-dispatch");
+        final int[] imageCalls = {0};
+        android.widget.ImageView image = new android.widget.ImageView(null) {
+            @Override public void setImageDrawable(android.graphics.drawable.Drawable d) {
+                imageCalls[0]++;
+                super.setImageDrawable(d);
+            }
+        };
+        image.setImageResource(0);
+        if (imageCalls[0] != 0) failures.append(" image-resource-dispatch");
+        final int[] invalidateCalls = {0};
+        android.view.View layout = new android.view.View(null) {
+            @Override public void invalidate() {
+                super.invalidate();
+                if (++invalidateCalls[0] == 1) requestLayout();
+            }
+        };
+        layout.requestLayout();
+        if (invalidateCalls[0] != 0 || !layout.isDirty() || !layout.isLayoutRequested())
+            failures.append(" request-layout-invalidate-cycle");
+        if (failures.length() != 0)
+            throw new AssertionError("A1 setter dispatch regression:" + failures);
+        System.out.println("A1_SETTER_DISPATCH_PASS");
     }
 }
