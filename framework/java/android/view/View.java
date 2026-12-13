@@ -766,7 +766,11 @@ public class View implements Drawable.Callback {
     public void setPointerIcon(PointerIcon pointerIcon) { mPointerIcon = pointerIcon; }
     public PointerIcon getPointerIcon() { return mPointerIcon; }
     public int getBaseline() { return -1; }
-    @Override public void invalidateDrawable(Drawable drawable) { invalidate(); }
+    @Override public void invalidateDrawable(Drawable drawable) {
+        // A custom View.invalidate() may invalidate its own drawable. Do not
+        // virtually dispatch back into that override from a drawable callback.
+        markDirtyForFrame();
+    }
     @Override public void scheduleDrawable(Drawable who, Runnable what, long when) { post(what); }
     @Override public void unscheduleDrawable(Drawable who, Runnable what) { removeCallbacks(what); }
     public void unscheduleDrawable(Drawable who) {}
