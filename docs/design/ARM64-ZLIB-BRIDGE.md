@@ -361,3 +361,25 @@ This is not Skia pixel parity: joins, caps, closure seams, flattened curve
 accuracy and other effects remain limited; rect CLEAR/SRC retains its
 existing specialized route. No claim of complete AntennaPod functionality
 until the real APK gate is inspected. MuPDF libstdc++.so still unresolved.
+
+## Local Android ARM64 legacy C++ provider (pending CI)
+
+Android's system libstdc++ is the small Bionic legacy runtime, not GNU
+libstdc++ or libc++ (AOSP Android 14 libc/Android.bp). Do not treat the
+missing DT_NEEDED as a platform success stub. Only when opening the APK's
+libstdc++.so sibling fails before loading, the graph may load the local
+operator-configured AFW_ARM64_LIBSTDCXX file through the ordinary ARM64
+loader. It must be AArch64 ET_DYN with a file-backed exact DT_SONAME of
+libstdc++.so; invalid siblings, dependencies, relocation/constructor
+failures and other missing SONAMEs are not bypassed. Tests exercise actual
+relocation, architecture/SONAME rejection, precedence and graph unload.
+
+For a local Android SDK ARM64 system image, tools/extract_arm64_legacy.py
+extracts the legacy library without redistributing it. Supply the expected
+SHA-256 from a trusted source; the first invocation without a digest only
+prints the candidate hash and does not write a library. Set the environment
+variable in the host launcher process. No binary is bundled, no image is
+automatically downloaded by CI, and CI's synthetic provider is not the
+real Android binary. Real MuPDF loading/rendering still needs a verified
+provider and subsequent APK evidence. This is opt-in; default behaviour
+remains a hard dependency failure. The runtime is not a sandbox.

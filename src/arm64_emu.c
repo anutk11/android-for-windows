@@ -28,6 +28,7 @@
 #define DT_RELAENT           9
 #define DT_STRSZ             10
 #define DT_SYMENT            11
+#define DT_SONAME            14
 #define DT_INIT              12
 #define DT_PLTREL            20
 #define DT_JMPREL            23
@@ -1075,7 +1076,7 @@ finish:
  * share a mapping; separate root loads retain independent instances.
  * Restrict dependency names to a single basename, never a path. */
 typedef struct {
-    struct { char path[1024]; int32_t handle; uint32_t closure; } nodes[MAX_ARM64_LIBS];
+    struct { char path[1024]; int32_t handle; uint32_t closure; int legacy_provider; } nodes[MAX_ARM64_LIBS];
     size_t count;
     uint32_t loaded;
 } arm64_load_graph;
@@ -1083,13 +1084,14 @@ typedef struct {
 static int32_t arm64_load_impl(const char *path, arm64_load_graph *graph, size_t node);
 
 static int32_t arm64_graph_visit(arm64_load_graph *graph, const char *path,
-                                  uint32_t *closure) {
+                                  uint32_t *closure, int legacy_provider) {
     for (size_t i = 0; i < graph->count; ++i) {
         if (strcmp(graph->nodes[i].path, path) != 0) continue;
         if (graph->nodes[i].handle <= 0) {
             fprintf(stderr, "[arm64] DT_NEEDED cycle: %s\n", path);
             return -13;
         }
+        if (legacy_provider && !graph->nodes[i].legacy_provider) return -13;
         *closure = graph->nodes[i].closure;
         return graph->nodes[i].handle;
     }
@@ -1097,6 +1099,7 @@ static int32_t arm64_graph_visit(arm64_load_graph *graph, const char *path,
         strlen(path) >= sizeof graph->nodes[0].path) return -13;
     size_t node = graph->count++;
     strcpy(graph->nodes[node].path, path);
+    graph->nodes[node].legacy_provider = legacy_provider;
     int32_t h = arm64_load_impl(path, graph, node);
     if (h > 0) {
         graph->nodes[node].handle = h;
@@ -1137,10 +1140,13 @@ static int arm64_sibling_path(const char *parent, const char *name,
 static int arm64_load_needed(arm64_lib *lib, const uint8_t *filebuf,
         const elf64_ehdr *eh, uint64_t dyn_va, uint64_t dyn_sz,
         const char *path, arm64_load_graph *graph, size_t node) {
-    if (!dyn_sz) return 0;
+    int legacy_provider = graph->nodes[node].legacy_provider;
+    if (!dyn_sz) return legacy_provider ? -1 : 0;
     const uint8_t *dyn = lib->mem + (dyn_va - lib->min_vaddr);
     uint64_t str = 0, size = 0;
     int have_str = 0, have_size = 0, terminated = 0, needed = 0;
+    uint64_t soname = 0;
+    int have_soname = 0;
     for (size_t k = 0; k < dyn_sz / sizeof(elf64_dyn); ++k) {
         elf64_dyn d;
         memcpy(&d, dyn + k * sizeof d, sizeof d);
@@ -1148,9 +1154,13 @@ static int arm64_load_needed(arm64_lib *lib, const uint8_t *filebuf,
         if (d.d_tag == DT_STRTAB) { str = d.d_val; have_str = 1; }
         if (d.d_tag == DT_STRSZ) { size = d.d_val; have_size = 1; }
         if (d.d_tag == DT_NEEDED) needed = 1;
+        if (d.d_tag == DT_SONAME) {
+            if (legacy_provider && have_soname) return -1;
+            soname = d.d_val; have_soname = 1;
+        }
     }
     if (!terminated) return -1;
-    if (!needed) return 0;
+    if (!needed && !legacy_provider) return 0;
     if (!have_str || !have_size || !size ||
         !in_range_u64(lib->min_vaddr, lib->memsz, str, size)) return -1;
     int covered = 0;
@@ -1163,6 +1173,12 @@ static int arm64_load_needed(arm64_lib *lib, const uint8_t *filebuf,
     }
     if (!covered) return -1;
     const char *strings = (const char *)(lib->mem + (str - lib->min_vaddr));
+    if (legacy_provider && (!have_soname || soname >= size ||
+        !memchr(strings + soname, 0, (size_t)(size - soname)) ||
+        strcmp(strings + soname, "libstdc++.so"))) {
+        fprintf(stderr, "[arm64] configured legacy provider has invalid SONAME\n");
+        return -1;
+    }
     for (size_t k = 0; k < dyn_sz / sizeof(elf64_dyn); ++k) {
         elf64_dyn d;
         memcpy(&d, dyn + k * sizeof d, sizeof d);
@@ -1175,7 +1191,22 @@ static int arm64_load_needed(arm64_lib *lib, const uint8_t *filebuf,
         uint32_t closure = 0;
         if (arm64_sibling_path(path, name, sibling, sizeof sibling)) return -1;
         if (arm64_platform_needed(name)) continue;
-        int32_t dependency = arm64_graph_visit(graph, sibling, &closure);
+        size_t before = graph->count;
+        int32_t dependency = arm64_graph_visit(graph, sibling, &closure, 0);
+        /* Only this exact Android legacy SONAME may fall back to an
+         * explicitly configured local ARM64 ELF. Never substitute a
+         * malformed sibling or swallow a dependency/constructor failure.
+         * -3 is the initial file-open failure, before any image is loaded. */
+        if (dependency == -3 && !strcmp(name, "libstdc++.so") &&
+            graph->count == before + 1) {
+            const char *provider = getenv("AFW_ARM64_LIBSTDCXX");
+            if (provider && *provider && strlen(provider) < sizeof sibling) {
+                memset(&graph->nodes[before], 0, sizeof graph->nodes[before]);
+                graph->count = before;
+                fprintf(stderr, "[arm64] loading configured ARM64 legacy C++ provider: %s\n", provider);
+                dependency = arm64_graph_visit(graph, provider, &closure, 1);
+            }
+        }
         if (dependency <= 0) {
             fprintf(stderr, "[arm64] unresolved/cyclic DT_NEEDED: %s (parent=%s, rc=%d)\n",
                     name, path, (int)dependency);
@@ -1596,7 +1627,7 @@ SYSV int32_t afw_arm64_load_with_needed(const char *path) {
     if (!graph) return -9;
     afw_dlopen_lock();
     uint32_t closure = 0;
-    int32_t h = g_unload_hook_active ? -2 : arm64_graph_visit(graph, path, &closure);
+    int32_t h = g_unload_hook_active ? -2 : arm64_graph_visit(graph, path, &closure, 0);
     if (h > 0) {
         afw_libs_wrlock();
         g_libs[h - 1].graph_members = graph->loaded;

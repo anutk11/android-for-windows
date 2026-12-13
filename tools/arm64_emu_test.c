@@ -9,6 +9,7 @@
  */
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -2163,6 +2164,66 @@ static void test_zlib_needed(void) {
         if (handles[i] > 0) check("libz dependency fixture unload", afw_arm64_unload(handles[i]) == 0);
 }
 
+static void test_legacy_provider(void) {
+    const char *env = "AFW_ARM64_LIBSTDCXX";
+    const char *old = getenv(env);
+    char saved[1024] = {0};
+    if (old && strlen(old) >= sizeof saved) { check("legacy provider environment length",0); return; }
+    if (old) strcpy(saved,old);
+    const char *dir = "afw-arm64-provider-test";
+    const char *root = "afw-arm64-provider-test/root.so";
+    const char *provider = "afw-arm64-provider-test/provider.so";
+    const char *sibling = "afw-arm64-provider-test/libstdc++.so";
+    uint8_t b[1024];
+    if (afw_os_mkdir(dir,0700) != 0) { check("legacy provider test directory",0); return; }
+    graph_fixture(b,1,"libstdc++.so");
+    if (!write_graph_fixture(root,b)) { check("write legacy consumer",0); goto done; }
+    check("clear legacy provider config",afw_os_setenv(env,"")==0);
+    check("legacy dependency stays mandatory without provider",afw_arm64_load_with_needed(root)<0);
+    graph_fixture(b,0,NULL);
+    /* A provider with the expected SONAME and a real symbol definition. */
+    elf_put(b+152,112,8); elf_put(b+160,112,8);
+    elf_put(b+0x150,14,8); elf_put(b+0x158,11,8);
+    memset(b+0x160,0,16);
+    memcpy(b+0x20b,"libstdc++.so",sizeof "libstdc++.so");
+    if (!write_graph_fixture(provider,b)) { check("write legacy provider",0); goto done; }
+    check("configure legacy provider",afw_os_setenv(env,provider)==0);
+    int h=afw_arm64_load_with_needed(root);
+    check("configured legacy ELF resolves real relocation",h>0);
+    if(h>0) {
+        uint64_t slot=afw_arm64_sym(h,"fake"), ptr=0, value=0;
+        if(slot) memcpy(&ptr,(const void *)(uintptr_t)slot,8);
+        if(ptr && !(ptr>>48)) memcpy(&value,(const void *)(uintptr_t)ptr,8);
+        check("configured provider supplies actual symbol",value==UINT64_C(0x1122334455667788));
+        check("configured provider graph unloads",afw_arm64_unload(h)==0);
+    }
+    if (!write_graph_fixture(sibling,b)) { check("write legacy sibling",0); goto done; }
+    elf_put(b+18,62,2); /* wrong architecture */
+    if (!write_graph_fixture(provider,b)) { check("write wrong architecture provider",0); goto done; }
+    h=afw_arm64_load_with_needed(root);
+    check("valid sibling takes precedence over configured path",h>0);
+    if(h>0) check("legacy sibling graph unloads",afw_arm64_unload(h)==0);
+    remove(sibling);
+    check("configured x86-64 ELF rejected",afw_arm64_load_with_needed(root)<0);
+    elf_put(b+18,183,2);
+    memcpy(b+0x20b,"libwrong.so",sizeof "libwrong.so");
+    if (!write_graph_fixture(provider,b)) { check("write wrong SONAME provider",0); goto done; }
+    check("configured wrong SONAME rejected",afw_arm64_load_with_needed(root)<0);
+    memcpy(b+0x20b,"libstdc++.so",sizeof "libstdc++.so");
+    if (!write_graph_fixture(provider,b)) { check("restore legacy provider",0); goto done; }
+    elf_put(b+18,62,2);
+    if (!write_graph_fixture(sibling,b)) { check("write invalid sibling",0); goto done; }
+    check("invalid sibling not bypassed by configured provider",afw_arm64_load_with_needed(root)<0);
+    remove(sibling);
+    graph_fixture(b,1,"unrelated.so");
+    if (!write_graph_fixture(root,b)) { check("write unrelated consumer",0); goto done; }
+    check("legacy provider not used for unrelated dependency",afw_arm64_load_with_needed(root)<0);
+done:
+    check("restore legacy provider config",afw_os_setenv(env,saved)==0);
+    remove(root); remove(provider); remove(sibling);
+    check("remove legacy provider test directory",afw_os_unlink(dir,1)==0);
+}
+
 static void test_needed_graph(void) {
     const char *root = "afw-arm64-graph-root.tmp";
     const char *dep = "afw-arm64-graph-dep.tmp";
@@ -2366,6 +2427,7 @@ int main(void) {
     test_graph_constructors();
     test_unload_hook();
     test_needed_graph();
+    test_legacy_provider();
     test_native_pin();
     test_elf_large_alignment();
     test_elf_validation();
