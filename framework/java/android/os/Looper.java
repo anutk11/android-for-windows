@@ -66,30 +66,39 @@ public final class Looper {
 
     void removeMessages(Handler h, int what) {
         synchronized (mMessages) {
+            int oldSize = mMessages.size();
             Iterator<Message> it = mMessages.iterator();
             while (it.hasNext()) {
                 Message m = it.next();
                 if (m.target == h && m.what == what) it.remove();
             }
+            // Recompute the deadline if a queued message was removed.
+            if (mMessages.size() != oldSize) mMessages.notifyAll();
         }
     }
 
     void removeCallbacks(Handler h, Runnable r) {
         synchronized (mMessages) {
+            int oldSize = mMessages.size();
             Iterator<Message> it = mMessages.iterator();
             while (it.hasNext()) {
                 Message m = it.next();
                 if (m.target == h && (r == null || m.callback == r)) it.remove();
             }
+            // Recompute the deadline if a queued message was removed.
+            if (mMessages.size() != oldSize) mMessages.notifyAll();
         }
     }
 
     void removeAll(Handler h) {
         synchronized (mMessages) {
+            int oldSize = mMessages.size();
             Iterator<Message> it = mMessages.iterator();
             while (it.hasNext()) {
                 if (it.next().target == h) it.remove();
             }
+            // Recompute the deadline if a queued message was removed.
+            if (mMessages.size() != oldSize) mMessages.notifyAll();
         }
     }
 
@@ -130,13 +139,15 @@ public final class Looper {
             synchronized (looper.mMessages) {
                 if (looper.mQuit) break;
                 try {
-                    long wait = 16;
-                    if (!looper.mMessages.isEmpty()) {
-                        long delta = looper.mMessages.get(0).when - SystemClock.uptimeMillis();
-                        if (delta <= 0) continue;
-                        wait = Math.min(wait, delta);
+                    if (looper.mMessages.isEmpty()) {
+                        // enqueue() and quit() notify under this same monitor.
+                        looper.mMessages.wait();
+                    } else {
+                        long when = looper.mMessages.get(0).when;
+                        long now = SystemClock.uptimeMillis();
+                        if (when <= now) continue;
+                        looper.mMessages.wait(when - now);
                     }
-                    looper.mMessages.wait(wait);
                 } catch (InterruptedException ignored) {}
             }
         }
