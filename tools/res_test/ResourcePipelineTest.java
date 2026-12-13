@@ -799,6 +799,185 @@ public final class ResourcePipelineTest {
         check("WebView.evaluateJavascript returns real document.title", "\"AFW Docs\"".equals(jsResults[0]));
         check("WebView.evaluateJavascript evaluates arithmetic expression", "42".equals(jsResults[1]));
         check("WebView.evaluateJavascript returns window.location.href", "\"https://example.org/docs\"".equals(jsResults[2]));
+
+        // 7. CookieManager host-scoped parsing, subdomain match, Max-Age expiry, and async clear
+        android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
+        cm.removeAllCookie();
+        cm.setCookie("https://sub.example.com/login", "session=xyz123; Domain=.example.com; Path=/; HttpOnly");
+        cm.setCookie("https://sub.example.com/login", "theme=dark; Path=/");
+        String gotSub = cm.getCookie("https://sub.example.com/dashboard");
+        String gotOtherSub = cm.getCookie("https://api.example.com/v1");
+        String gotOtherHost = cm.getCookie("https://evil.org/");
+        check("CookieManager shares host cookies across paths & domain cookies across subdomains",
+            gotSub != null && gotSub.contains("session=xyz123") && gotSub.contains("theme=dark")
+            && "session=xyz123".equals(gotOtherSub) && gotOtherHost == null && cm.hasCookies());
+        cm.setCookie("https://sub.example.com/logout", "theme=deleted; Max-Age=0");
+        String afterExpire = cm.getCookie("https://sub.example.com/dashboard");
+        check("CookieManager Max-Age=0 expires specific cookie",
+            afterExpire != null && !afterExpire.contains("theme=") && afterExpire.contains("session=xyz123"));
+        final Boolean[] clearedCb = new Boolean[1];
+        cm.removeAllCookies(new android.webkit.ValueCallback<Boolean>() {
+            @Override public void onReceiveValue(Boolean v) { clearedCb[0] = v; }
+        });
+        check("CookieManager.removeAllCookies clears jar and invokes callback",
+            Boolean.TRUE.equals(clearedCb[0]) && !cm.hasCookies());
+
+        // 8. SQLiteOpenHelper WorkManager virtual absolute path basename normalization
+        android.database.sqlite.SQLiteOpenHelper wmHelper = new android.database.sqlite.SQLiteOpenHelper(
+            null, "/__afw_apk__/.afw_data/files/androidx.work.workdb", null, 1) {
+            @Override public void onCreate(android.database.sqlite.SQLiteDatabase db) {}
+            @Override public void onUpgrade(android.database.sqlite.SQLiteDatabase db, int o, int n) {}
+        };
+        check("SQLiteOpenHelper.getDatabaseName strips virtual prefix for WorkManager ProcessLock",
+            "androidx.work.workdb".equals(wmHelper.getDatabaseName()));
+
+        // 9. bindService / unbindService real Service lifecycle & ServiceConnection IPC
+        final boolean[] bindEvents = new boolean[3]; // connected, binderMatch, disconnected
+        android.content.ServiceConnection conn = new android.content.ServiceConnection() {
+            @Override public void onServiceConnected(android.content.ComponentName name, android.os.IBinder service) {
+                bindEvents[0] = (name != null && TestBindService.class.getName().equals(name.getClassName()));
+                bindEvents[1] = (service instanceof android.os.Binder);
+            }
+            @Override public void onServiceDisconnected(android.content.ComponentName name) {
+                bindEvents[2] = true;
+            }
+        };
+        android.content.Intent bindIntent = new android.content.Intent();
+        bindIntent.setClassName("com.afw.test", TestBindService.class.getName());
+        boolean bound = com.afw.AfwLauncher.bindService(null, bindIntent, conn, android.content.Context.BIND_AUTO_CREATE);
+        android.os.Looper.getMainLooper().drainDueMessages();
+        com.afw.AfwLauncher.unbindService(conn);
+        check("bindService creates Service, calls onBind, delivers IBinder, and unbinds cleanly",
+            bound && TestBindService.sCreated && TestBindService.sBound && TestBindService.sUnbound
+            && bindEvents[0] && bindEvents[1] && bindEvents[2]);
+
+        // 10. AssetManager AutoCloseable & Bitmap Parcelable ABI compliance
+        check("AssetManager implements AutoCloseable",
+            AutoCloseable.class.isAssignableFrom(AssetManager.class));
+        check("Bitmap implements Parcelable",
+            android.os.Parcelable.class.isAssignableFrom(Bitmap.class));
+    }
+
+    private static void testAospWidgetHierarchyAndAbiParity() {
+        // 1. AdapterView -> AbsListView -> ListView / GridView hierarchy & runtime behavior
+        android.widget.ListView lv = new android.widget.ListView(null);
+        check("ListView extends AbsListView and AdapterView",
+            (lv instanceof android.widget.AbsListView)
+            && (lv instanceof android.widget.AdapterView)
+            && (lv instanceof android.text.TextWatcher)
+            && (lv instanceof android.view.ViewTreeObserver.OnGlobalLayoutListener)
+            && (lv instanceof android.widget.Filter.FilterListener));
+
+        android.view.View hdr = new android.view.View(null);
+        android.view.View ftr = new android.view.View(null);
+        lv.addHeaderView(hdr, "HDR", true);
+        lv.addFooterView(ftr, "FTR", true);
+        android.widget.ArrayAdapter<String> adapter =
+            new android.widget.ArrayAdapter<String>(null, 0, new String[] { "Alpha", "Beta", "Gamma" });
+        lv.setAdapter(adapter);
+        check("ListView header/footer counts & total count include adapter items",
+            lv.getHeaderViewsCount() == 1 && lv.getFooterViewsCount() == 1
+            && lv.getCount() == 5
+            && "HDR".equals(lv.getItemAtPosition(0))
+            && "Alpha".equals(lv.getItemAtPosition(1))
+            && "FTR".equals(lv.getItemAtPosition(4)));
+
+        final int[] clickedPos = new int[] { -1 };
+        final long[] clickedId = new long[] { -99L };
+        lv.setOnItemClickListener(new android.widget.AdapterView.OnItemClickListener() {
+            @Override public void onItemClick(android.widget.AdapterView<?> parent, android.view.View v, int pos, long id) {
+                clickedPos[0] = pos;
+                clickedId[0] = id;
+            }
+        });
+        lv.setChoiceMode(android.widget.AbsListView.CHOICE_MODE_SINGLE);
+        boolean clickHandled = lv.performItemClick(lv.getChildAt(2), 2, 1L);
+        check("ListView performItemClick dispatches AdapterView.OnItemClickListener and updates single-choice state",
+            clickHandled && clickedPos[0] == 2 && clickedId[0] == 1L
+            && lv.getCheckedItemPosition() == 2 && lv.isItemChecked(2) && !lv.isItemChecked(1));
+
+        // 2. GridView extends AbsListView with multi-column layout
+        android.widget.GridView gv = new android.widget.GridView(null);
+        gv.setNumColumns(2);
+        gv.setAdapter(adapter);
+        gv.measure(android.view.View.MeasureSpec.makeMeasureSpec(200, android.view.View.MeasureSpec.EXACTLY),
+                   android.view.View.MeasureSpec.makeMeasureSpec(400, android.view.View.MeasureSpec.AT_MOST));
+        gv.layout(0, 0, 200, 400);
+        check("GridView extends AbsListView and lays out items across 2 columns",
+            (gv instanceof android.widget.AbsListView)
+            && gv.getChildCount() == 3
+            && gv.getChildAt(0).getLeft() == 0
+            && gv.getChildAt(1).getLeft() == 100
+            && gv.getChildAt(2).getTop() >= gv.getChildAt(0).getBottom());
+
+        // 3. AbsSpinner -> Spinner hierarchy & selection
+        android.widget.Spinner spinner = new android.widget.Spinner(null);
+        spinner.setAdapter(adapter);
+        spinner.onClick(null, 2);
+        check("Spinner extends AbsSpinner, implements DialogInterface.OnClickListener, updates selection",
+            (spinner instanceof android.widget.AbsSpinner)
+            && (spinner instanceof android.content.DialogInterface.OnClickListener)
+            && spinner.getSelectedItemPosition() == 2
+            && "Gamma".equals(spinner.getSelectedItem()));
+
+        // 4. CompoundButton -> CheckBox / RadioButton / Switch
+        android.widget.CheckBox cb = new android.widget.CheckBox(null);
+        android.widget.RadioButton rb = new android.widget.RadioButton(null);
+        android.widget.Switch sw = new android.widget.Switch(null);
+        final boolean[] checkedChange = new boolean[1];
+        cb.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                checkedChange[0] = isChecked;
+            }
+        });
+        cb.toggle();
+        rb.setChecked(true);
+        sw.toggle();
+        check("CheckBox/RadioButton/Switch extend CompoundButton & implement Checkable",
+            (cb instanceof android.widget.CompoundButton) && (cb instanceof android.widget.Checkable)
+            && (rb instanceof android.widget.CompoundButton)
+            && !android.widget.CheckBox.class.isAssignableFrom(android.widget.RadioButton.class)
+            && (sw instanceof android.widget.CompoundButton)
+            && !android.widget.CheckBox.class.isAssignableFrom(android.widget.Switch.class)
+            && cb.isChecked() && checkedChange[0] && rb.isChecked() && sw.isChecked());
+
+        // 5. AbsSeekBar -> SeekBar / RatingBar & remaining AOSP interface parity
+        android.widget.SeekBar sb = new android.widget.SeekBar(null);
+        android.widget.RatingBar rtb = new android.widget.RatingBar(null);
+        check("SeekBar & RatingBar extend AbsSeekBar -> ProgressBar",
+            (sb instanceof android.widget.AbsSeekBar)
+            && (rtb instanceof android.widget.AbsSeekBar)
+            && !android.widget.SeekBar.class.isAssignableFrom(android.widget.RatingBar.class));
+
+        check("Core View/Widget/Media/System AOSP interface & superclass ABI parity",
+            android.view.KeyEvent.Callback.class.isAssignableFrom(android.view.View.class)
+            && android.view.accessibility.AccessibilityEventSource.class.isAssignableFrom(android.view.View.class)
+            && android.view.ViewTreeObserver.OnPreDrawListener.class.isAssignableFrom(android.widget.TextView.class)
+            && android.widget.Filterable.class.isAssignableFrom(android.widget.ArrayAdapter.class)
+            && android.widget.ThemedSpinnerAdapter.class.isAssignableFrom(android.widget.ArrayAdapter.class)
+            && android.view.CollapsibleActionView.class.isAssignableFrom(android.widget.SearchView.class)
+            && android.view.ViewGroup.class.isAssignableFrom(android.widget.Toolbar.class)
+            && !android.widget.LinearLayout.class.isAssignableFrom(android.widget.Toolbar.class)
+            && android.view.SurfaceView.class.isAssignableFrom(android.opengl.GLSurfaceView.class)
+            && android.view.SurfaceHolder.Callback2.class.isAssignableFrom(android.opengl.GLSurfaceView.class)
+            && android.text.ClipboardManager.class.isAssignableFrom(android.content.ClipboardManager.class)
+            && android.media.AudioRouting.class.isAssignableFrom(android.media.AudioRecord.class)
+            && android.media.AudioRecordingMonitor.class.isAssignableFrom(android.media.AudioRecord.class)
+            && android.media.MicrophoneDirection.class.isAssignableFrom(android.media.AudioRecord.class)
+            && android.media.AudioRouting.class.isAssignableFrom(android.media.MediaRecorder.class)
+            && android.os.Parcelable.class.isAssignableFrom(android.location.Criteria.class)
+            && android.os.Parcelable.class.isAssignableFrom(android.net.NetworkInfo.class)
+            && android.os.Parcelable.class.isAssignableFrom(android.net.wifi.WifiInfo.class)
+            && android.net.TransportInfo.class.isAssignableFrom(android.net.wifi.WifiInfo.class)
+            && android.os.Parcelable.class.isAssignableFrom(android.view.InputDevice.class));
+    }
+
+    public static final class TestBindService extends android.app.Service {
+        static boolean sCreated = false, sBound = false, sUnbound = false;
+        private final android.os.Binder mBinder = new android.os.Binder();
+        @Override public void onCreate() { sCreated = true; }
+        @Override public android.os.IBinder onBind(android.content.Intent intent) { sBound = true; return mBinder; }
+        @Override public boolean onUnbind(android.content.Intent intent) { sUnbound = true; return false; }
     }
 
     public static void main(String[] args) throws Exception {
@@ -807,6 +986,7 @@ public final class ResourcePipelineTest {
         testGradientAndVectorAndPath();
         testFrameworkApis();
         testPhase5ServicesMediaAndWebView();
+        testAospWidgetHierarchyAndAbiParity();
         System.out.println("ResourcePipelineTest: " + sPassed + " passed, " + sFailed + " failed");
         if (sFailed != 0) System.exit(1);
     }

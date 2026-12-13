@@ -3,7 +3,8 @@ package android.opengl;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.view.View;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import com.afw.AfwGles;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
@@ -12,7 +13,7 @@ import javax.microedition.khronos.opengles.GL10;
  * Android GLSurfaceView backed by the native OpenGL ES 2.0 host renderer (AfwGles).
  * Renders each frame into an offscreen GLES2 surface and blits it onto the Activity Canvas.
  */
-public class GLSurfaceView extends View {
+public class GLSurfaceView extends SurfaceView implements SurfaceHolder.Callback2 {
     public static final int RENDERMODE_WHEN_DIRTY = 0;
     public static final int RENDERMODE_CONTINUOUSLY = 1;
 
@@ -48,6 +49,11 @@ public class GLSurfaceView extends View {
     public void requestRender() { invalidate(); }
     public void onPause() {}
     public void onResume() {}
+
+    @Override public void surfaceCreated(SurfaceHolder holder) {}
+    @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
+    @Override public void surfaceDestroyed(SurfaceHolder holder) {}
+    @Override public void surfaceRedrawNeeded(SurfaceHolder holder) { requestRender(); }
 
     @Override
     protected void onDraw(Canvas canvas) {

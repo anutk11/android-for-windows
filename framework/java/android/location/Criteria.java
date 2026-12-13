@@ -1,6 +1,9 @@
 package android.location;
 
-public class Criteria {
+import android.os.Parcel;
+import android.os.Parcelable;
+
+public class Criteria implements Parcelable {
     public static final int NO_REQUIREMENT = 0;
     public static final int POWER_LOW = 1;
     public static final int POWER_MEDIUM = 2;
@@ -33,4 +36,11 @@ public class Criteria {
     public boolean isSpeedRequired() { return mSpeedRequired; }
     public void setCostAllowed(boolean costAllowed) { mCostAllowed = costAllowed; }
     public boolean isCostAllowed() { return mCostAllowed; }
+
+    @Override public int describeContents() { return 0; }
+    @Override public void writeToParcel(Parcel parcel, int flags) {}
+    public static final Creator<Criteria> CREATOR = new Creator<Criteria>() {
+        @Override public Criteria createFromParcel(Parcel in) { return new Criteria(); }
+        @Override public Criteria[] newArray(int size) { return new Criteria[size]; }
+    };
 }

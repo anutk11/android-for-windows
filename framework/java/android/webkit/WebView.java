@@ -651,6 +651,13 @@ public class WebView extends AbsoluteLayout
                         conn.setReadTimeout(8000);
                         conn.setRequestProperty("User-Agent", mSettings.getUserAgentString());
                         conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,*/*;q=0.8");
+                        CookieManager cm = CookieManager.getInstance();
+                        if (cm != null && cm.acceptCookie()) {
+                            String reqCookies = cm.getCookie(url);
+                            if (reqCookies != null && !reqCookies.isEmpty()) {
+                                conn.setRequestProperty("Cookie", reqCookies);
+                            }
+                        }
                         if (headers != null) {
                             for (Map.Entry<String, String> e : headers.entrySet()) {
                                 if (e.getKey() != null && e.getValue() != null) {
@@ -659,6 +666,18 @@ public class WebView extends AbsoluteLayout
                             }
                         }
                         int code = conn.getResponseCode();
+                        if (cm != null && cm.acceptCookie()) {
+                            Map<String, List<String>> respHdrs = conn.getHeaderFields();
+                            if (respHdrs != null) {
+                                for (Map.Entry<String, List<String>> he : respHdrs.entrySet()) {
+                                    if ("Set-Cookie".equalsIgnoreCase(he.getKey()) && he.getValue() != null) {
+                                        for (String sc : he.getValue()) {
+                                            cm.setCookie(url, sc);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         InputStream is = (code >= 400) ? conn.getErrorStream() : conn.getInputStream();
                         StringBuilder sb = new StringBuilder();
                         if (is != null) {

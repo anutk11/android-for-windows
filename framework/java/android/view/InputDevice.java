@@ -1,10 +1,12 @@
 package android.view;
 
+import android.os.Parcel;
+import android.os.Parcelable;
 import java.util.Collections;
 import java.util.List;
 
 /** Clean-room android.view.InputDevice for touch, mouse, and keyboard input queries. */
-public final class InputDevice {
+public final class InputDevice implements Parcelable {
     public static final int SOURCE_UNKNOWN = 0x00000000;
     public static final int SOURCE_CLASS_MASK = 0x000000ff;
     public static final int SOURCE_CLASS_NONE = 0x00000000;
@@ -96,4 +98,11 @@ public final class InputDevice {
         return null;
     }
     public List<MotionRange> getMotionRanges() { return Collections.emptyList(); }
+
+    @Override public int describeContents() { return 0; }
+    @Override public void writeToParcel(Parcel out, int flags) {}
+    public static final Creator<InputDevice> CREATOR = new Creator<InputDevice>() {
+        @Override public InputDevice createFromParcel(Parcel in) { return sTouchDevice; }
+        @Override public InputDevice[] newArray(int size) { return new InputDevice[size]; }
+    };
 }

@@ -6,7 +6,8 @@ import com.afw.AfwHost;
  * Android ClipboardManager backed by the real Windows Win32 Clipboard (CF_UNICODETEXT)
  * via AfwHost.clipboardSet() / AfwHost.clipboardGet().
  */
-public class ClipboardManager {
+@SuppressWarnings("deprecation")
+public class ClipboardManager extends android.text.ClipboardManager {
     public void setPrimaryClip(ClipData clip) {
         if (clip != null && clip.getItemCount() > 0 && clip.getItemAt(0) != null) {
             CharSequence t = clip.getItemAt(0).getText();
@@ -25,12 +26,19 @@ public class ClipboardManager {
         return s != null && !s.isEmpty();
     }
 
+    @Override
     public CharSequence getText() {
         String s = AfwHost.clipboardGet();
         return s != null ? s : "";
     }
 
+    @Override
     public void setText(CharSequence text) {
         AfwHost.clipboardSet(text != null ? text.toString() : "");
+    }
+
+    @Override
+    public boolean hasText() {
+        return hasPrimaryClip();
     }
 }

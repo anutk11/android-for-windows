@@ -42,10 +42,10 @@ public class ListActivity extends Activity {
         if (lv instanceof ListView) {
             mList = (ListView) lv;
             if (emptyView != null) mList.setEmptyView(emptyView);
-            mList.setOnItemClickListener(new ListView.OnItemClickListener() {
+            mList.setOnItemClickListener(new android.widget.AdapterView.OnItemClickListener() {
                 @Override
-                public void onItemClick(ListView parent, View view, int position, long id) {
-                    onListItemClick(parent, view, position, id);
+                public void onItemClick(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                    onListItemClick(mList, view, position, id);
                 }
             });
             if (mFinishedStart && mAdapter != null) {

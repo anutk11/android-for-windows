@@ -49,6 +49,10 @@ public abstract class SQLiteOpenHelper implements AutoCloseable {
     }
 
     public String getDatabaseName() {
+        if (mName != null && (mName.startsWith("/__afw_apk__/") || mName.startsWith("/__afw_drv__/"))) {
+            String base = new File(mName).getName();
+            if (!base.isEmpty()) return base;
+        }
         return mName;
     }
 

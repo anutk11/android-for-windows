@@ -1,12 +1,13 @@
 package android.widget;
 
 import android.content.Context;
-import android.graphics.Canvas;
-import android.graphics.Paint;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
 
-public class SeekBar extends ProgressBar {
+/**
+ * Clean-room AOSP-conformant android.widget.SeekBar extending AbsSeekBar.
+ */
+public class SeekBar extends AbsSeekBar {
     public interface OnSeekBarChangeListener {
         void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser);
         void onStartTrackingTouch(SeekBar seekBar);
@@ -15,13 +16,12 @@ public class SeekBar extends ProgressBar {
 
     private OnSeekBarChangeListener mListener;
 
-    public SeekBar(Context ctx) {
-        super(ctx);
-        mClickable = true;
-        setMinimumHeight(36);
-        setPadding(12, 6, 12, 6);
+    public SeekBar(Context ctx) { super(ctx); }
+    public SeekBar(Context ctx, AttributeSet attrs) { super(ctx, attrs); }
+    public SeekBar(Context ctx, AttributeSet attrs, int defStyleAttr) { super(ctx, attrs, defStyleAttr); }
+    public SeekBar(Context ctx, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
+        super(ctx, attrs, defStyleAttr, defStyleRes);
     }
-    public SeekBar(Context ctx, AttributeSet attrs) { this(ctx); }
 
     public void setOnSeekBarChangeListener(OnSeekBarChangeListener l) { mListener = l; }
 
@@ -48,14 +48,7 @@ public class SeekBar extends ProgressBar {
     }
 
     @Override
-    protected void onDraw(Canvas canvas) {
-        super.onDraw(canvas);
-        int w = getWidth() - mPadLeft - mPadRight;
-        float frac = (float) mProgress / (float) mMax;
-        float tx = mPadLeft + w * frac;
-        float ty = getHeight() * 0.5f;
-        mPaint.setStyle(Paint.Style.FILL);
-        mPaint.setColor(0xFFFFFFFF);
-        canvas.drawCircle(tx, ty, 10f, mPaint);
+    public CharSequence getAccessibilityClassName() {
+        return SeekBar.class.getName();
     }
 }

@@ -4,7 +4,7 @@ import android.util.DisplayMetrics;
 import java.io.OutputStream;
 import java.util.Arrays;
 
-public final class Bitmap {
+public final class Bitmap implements android.os.Parcelable {
     public enum Config {
         ALPHA_8, RGB_565, ARGB_4444, ARGB_8888, RGBA_F16, HARDWARE, RGBA_1010102
     }
@@ -272,4 +272,35 @@ public final class Bitmap {
         }
     }
     public boolean isRecycled() { return mRecycled; }
+
+    @Override public int describeContents() { return 0; }
+
+    @Override
+    public void writeToParcel(android.os.Parcel p, int flags) {
+        if (p == null) return;
+        p.writeInt(mWidth);
+        p.writeInt(mHeight);
+        p.writeInt(mConfig != null ? mConfig.ordinal() : Config.ARGB_8888.ordinal());
+        p.writeInt(mHasAlpha ? 1 : 0);
+        p.writeIntArray(mPixels);
+    }
+
+    public static final android.os.Parcelable.Creator<Bitmap> CREATOR =
+        new android.os.Parcelable.Creator<Bitmap>() {
+            @Override
+            public Bitmap createFromParcel(android.os.Parcel p) {
+                int w = Math.max(1, p.readInt());
+                int h = Math.max(1, p.readInt());
+                int ord = p.readInt();
+                boolean hasAlpha = p.readInt() != 0;
+                int[] px = p.createIntArray();
+                Config[] vals = Config.values();
+                Config cfg = (ord >= 0 && ord < vals.length) ? vals[ord] : Config.ARGB_8888;
+                Bitmap b = createBitmap(w, h, cfg, hasAlpha);
+                if (px != null) System.arraycopy(px, 0, b.mPixels, 0, Math.min(px.length, b.mPixels.length));
+                return b;
+            }
+            @Override
+            public Bitmap[] newArray(int size) { return new Bitmap[size]; }
+        };
 }

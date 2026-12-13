@@ -11,7 +11,7 @@ import android.widget.AdapterView;
 import android.widget.Button;
 import android.widget.ListAdapter;
 
-public class AlertDialog extends Dialog {
+public class AlertDialog extends Dialog implements DialogInterface {
     public static final int THEME_TRADITIONAL = 1;
     public static final int THEME_HOLO_DARK = 2;
     public static final int THEME_HOLO_LIGHT = 3;

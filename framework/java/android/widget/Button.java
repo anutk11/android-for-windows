@@ -61,7 +61,7 @@ public class Button extends TextView {
                 hasOpaqueBg = true;
             }
         }
-        if (!hasOpaqueBg) {
+        if (!hasOpaqueBg && !(this instanceof CompoundButton)) {
             mBgPaint.setStyle(Paint.Style.FILL);
             mBgPaint.setColor(mPressed ? mPressedColor : mBtnColor);
             canvas.drawRoundRect(0, 0, getWidth(), getHeight(), 10f, 10f, mBgPaint);

@@ -9,6 +9,14 @@ public interface SurfaceHolder {
         void surfaceDestroyed(SurfaceHolder holder);
     }
 
+    interface Callback2 extends Callback {
+        void surfaceRedrawNeeded(SurfaceHolder holder);
+        default void surfaceRedrawNeededAsync(SurfaceHolder holder, Runnable drawingFinished) {
+            surfaceRedrawNeeded(holder);
+            if (drawingFinished != null) drawingFinished.run();
+        }
+    }
+
     void addCallback(Callback cb);
     void removeCallback(Callback cb);
     Canvas lockCanvas();

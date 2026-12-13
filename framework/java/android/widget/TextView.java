@@ -19,7 +19,7 @@ import android.view.View;
 import java.util.ArrayList;
 import java.util.List;
 
-public class TextView extends View {
+public class TextView extends View implements android.view.ViewTreeObserver.OnPreDrawListener {
     public static final int AUTO_SIZE_TEXT_TYPE_NONE = 0;
     public static final int AUTO_SIZE_TEXT_TYPE_UNIFORM = 1;
 
@@ -519,6 +519,11 @@ public class TextView extends View {
             canvas.drawText(line, x, startY + i * lineH, mPaint);
         }
         if (drawingHint) mPaint.setColor(savedColor);
+    }
+
+    @Override
+    public boolean onPreDraw() {
+        return true;
     }
 
     private static boolean isRtlText(String s) {

@@ -67,6 +67,11 @@ public class AudioManager {
         void onAudioFocusChange(int focusChange);
     }
 
+    public static abstract class AudioRecordingCallback {
+        public AudioRecordingCallback() {}
+        public void onRecordingConfigChanged(java.util.List<AudioRecordingConfiguration> configs) {}
+    }
+
     private static final AtomicInteger sNextSessionId = new AtomicInteger(1);
     private int mVolume = 12;
     private int mRingerMode = RINGER_MODE_NORMAL;

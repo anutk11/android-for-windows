@@ -282,7 +282,9 @@ public abstract class Context {
         return PackageManager.PERMISSION_GRANTED;
     }
 
-    public void startActivity(Intent intent) {}
+    public void startActivity(Intent intent) {
+        com.afw.AfwLauncher.startActivity(null, intent);
+    }
     public void startActivity(Intent intent, Bundle options) { startActivity(intent); }
     public void startActivities(Intent[] intents) { startActivities(intents, null); }
     public void startActivities(Intent[] intents, Bundle options) {
@@ -298,8 +300,15 @@ public abstract class Context {
     public boolean stopService(Intent service) {
         return com.afw.AfwLauncher.stopService(service);
     }
-    public boolean bindService(Intent service, ServiceConnection conn, int flags) { return false; }
-    public void unbindService(ServiceConnection conn) {}
+    public boolean bindService(Intent service, ServiceConnection conn, int flags) {
+        return com.afw.AfwLauncher.bindService(this, service, conn, flags);
+    }
+    public boolean bindService(Intent service, int flags, Executor executor, ServiceConnection conn) {
+        return bindService(service, conn, flags);
+    }
+    public void unbindService(ServiceConnection conn) {
+        com.afw.AfwLauncher.unbindService(conn);
+    }
     public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter) {
         return com.afw.AfwLauncher.registerReceiver(receiver, filter, null);
     }

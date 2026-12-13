@@ -3,7 +3,7 @@ package android.widget;
 import android.content.Context;
 import android.util.AttributeSet;
 
-public class SearchView extends LinearLayout {
+public class SearchView extends LinearLayout implements android.view.CollapsibleActionView {
     public interface OnQueryTextListener {
         boolean onQueryTextSubmit(String query);
         boolean onQueryTextChange(String newText);
@@ -28,4 +28,6 @@ public class SearchView extends LinearLayout {
     public void setIconifiedByDefault(boolean iconified) {}
     public void setIconified(boolean iconify) {}
     public void setQueryHint(CharSequence hint) {}
+    @Override public void onActionViewExpanded() {}
+    @Override public void onActionViewCollapsed() {}
 }

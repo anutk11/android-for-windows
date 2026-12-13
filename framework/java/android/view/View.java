@@ -19,7 +19,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-public class View implements Drawable.Callback {
+public class View implements Drawable.Callback, KeyEvent.Callback, android.view.accessibility.AccessibilityEventSource {
     public static final int VISIBLE   = 0x00000000;
     public static final int INVISIBLE = 0x00000004;
     public static final int GONE      = 0x00000008;
@@ -1315,8 +1315,10 @@ public class View implements Drawable.Callback {
         if (mParent != null) mParent.bringChildToFront(this);
     }
 
-    public boolean onKeyDown(int keyCode, KeyEvent ev) { return false; }
-    public boolean onKeyUp(int keyCode, KeyEvent ev) { return false; }
+    @Override public boolean onKeyDown(int keyCode, KeyEvent ev) { return false; }
+    @Override public boolean onKeyLongPress(int keyCode, KeyEvent ev) { return false; }
+    @Override public boolean onKeyUp(int keyCode, KeyEvent ev) { return false; }
+    @Override public boolean onKeyMultiple(int keyCode, int repeatCount, KeyEvent ev) { return false; }
     public boolean onCharInput(char c) { return false; }
 
     public static View inflate(Context context, int resource, ViewGroup root) {
