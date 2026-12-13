@@ -106,12 +106,12 @@ public class TextView extends View {
     public void setSpannableFactory(android.text.Spannable.Factory factory) {}
     public int length() { return mText != null ? mText.length() : 0; }
     public void append(CharSequence text) {
-        if (text != null) setText(mText.toString() + text.toString());
+        if (text != null) { mText = mText.toString() + text.toString(); requestLayout(); }
     }
 
     public void setHint(CharSequence hint) { mHint = hint; requestLayout(); }
     public void setHint(int resId) {
-        if (mContext != null && mContext.getResources() != null) setHint(mContext.getString(resId));
+        if (mContext != null && mContext.getResources() != null) { mHint = mContext.getString(resId); requestLayout(); }
     }
     public CharSequence getHint() { return mHint; }
     public void setHintTextColor(int color) { mHintTextColor = ColorStateList.valueOf(color); }
@@ -148,8 +148,9 @@ public class TextView extends View {
             ? mContext.getDrawable(textCursorDrawable) : null;
     }
 
-    public void setTextSize(float size) { if (mPaint.getTextSize() != size) { mPaint.setTextSize(size); requestLayout(); } }
-    public void setTextSize(int unit, float size) { setTextSize(size); }
+    private void applyTextSize(float size) { if (mPaint.getTextSize() != size) { mPaint.setTextSize(size); requestLayout(); } }
+    public void setTextSize(float size) { applyTextSize(size); }
+    public void setTextSize(int unit, float size) { applyTextSize(size); }
     public float getTextSize() { return mPaint.getTextSize(); }
     public float getLetterSpacing() { return mPaint.getLetterSpacing(); }
     public void setLetterSpacing(float letterSpacing) { mPaint.setLetterSpacing(letterSpacing); requestLayout(); }

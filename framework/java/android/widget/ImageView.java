@@ -47,14 +47,15 @@ public class ImageView extends View {
         if (mDrawable != null && mDrawable.getCallback() == this) mDrawable.setCallback(null);
         mBitmap = bm; mDrawable = null; requestLayout();
     }
-    public void setImageDrawable(Drawable d) {
+    public void setImageDrawable(Drawable d) { applyImageDrawable(d); }
+    private void applyImageDrawable(Drawable d) {
         if (mDrawable != null && mDrawable.getCallback() == this) mDrawable.setCallback(null);
         mDrawable = d; mBitmap = null;
         if (d != null) d.setCallback(this);
         requestLayout();
     }
     public void setImageResource(int resId) {
-        setImageDrawable(mContext != null && resId != 0 ? mContext.getDrawable(resId) : null);
+        applyImageDrawable(mContext != null && resId != 0 ? mContext.getDrawable(resId) : null);
     }
     public void setImageURI(Uri uri) {}
     public Drawable getDrawable() { return mDrawable; }

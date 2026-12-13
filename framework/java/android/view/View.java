@@ -827,12 +827,15 @@ public class View implements Drawable.Callback {
     public int getPaddingStart() { return isLayoutRtl() ? mPadRight : mPadLeft; }
     public int getPaddingEnd() { return isLayoutRtl() ? mPadLeft : mPadRight; }
 
-    public void setBackgroundColor(int color) { setBackgroundDrawable(new ColorDrawable(color)); }
+    public void setBackgroundColor(int color) { applyBackgroundDrawable(new ColorDrawable(color)); }
     public void setBackgroundResource(int resid) {
-        if (mContext != null) setBackgroundDrawable(mContext.getDrawable(resid));
+        if (mContext != null) applyBackgroundDrawable(mContext.getDrawable(resid));
     }
     public void setBackground(Drawable d) { setBackgroundDrawable(d); }
-    public void setBackgroundDrawable(Drawable d) {
+    public void setBackgroundDrawable(Drawable d) { applyBackgroundDrawable(d); }
+
+    // Do not add virtual dispatch between previously independent public setters.
+    private void applyBackgroundDrawable(Drawable d) {
         if (mBackground == d) return;
         if (mBackground != null && mBackground.getCallback() == this) mBackground.setCallback(null);
         mBackground = d;
@@ -964,7 +967,9 @@ public class View implements Drawable.Callback {
         return false;
     }
 
-    public void invalidate() {
+    public void invalidate() { markDirtyForFrame(); }
+
+    private void markDirtyForFrame() {
         // No region tracking: the software and display-list backends redraw
         // the complete decor. Always propagate, even if a child is already
         // dirty (e.g. an invisible child may not have been drawn).
@@ -980,7 +985,7 @@ public class View implements Drawable.Callback {
     public void postInvalidateOnAnimation() { postInvalidate(); }
     public void requestLayout() {
         mLayoutRequested = true;
-        invalidate();
+        markDirtyForFrame();
         if (mParent != null && !mParent.isLayoutRequested()) {
             mParent.requestLayout();
         }
