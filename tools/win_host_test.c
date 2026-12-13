@@ -180,6 +180,28 @@ int main(void) {
         check("A1 static input does not require more presents", frames == 1);
     }
 
+    /* A3: identical static fixture, now driven by event/deadline wait. */
+    {
+        int down = 0, move = 0, up = 0, quit = 0, i;
+        check("A3 static window create", afw_host_window_create("EventWait", 128, 96) == 0);
+        check("A3 static single present", afw_host_present(pixels, 128, 96) == 0);
+        for (i = 0; i < 20 && !quit; i++) {
+            while (afw_host_poll_event(&ev)) {
+                if (ev.type == AFW_EV_TOUCH_DOWN) down++;
+                else if (ev.type == AFW_EV_TOUCH_MOVE) move++;
+                else if (ev.type == AFW_EV_TOUCH_UP) up++;
+                else if (ev.type == AFW_EV_QUIT) quit++;
+            }
+            if (!quit) check("A3 host event wait succeeds", afw_host_wait_events(1000) >= 0);
+        }
+        check("A3 event-driven fixture DOWN", down == 2);
+        check("A3 event-driven fixture MOVE", move == 5);
+        check("A3 event-driven fixture UP", up == 2);
+        check("A3 event-driven auto-exit", quit == 1);
+        afw_host_get_stats(&frames, &audio_bytes);
+        check("A3 event-driven fixture only one present", frames == 1);
+    }
+
     printf("win_host_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

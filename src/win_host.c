@@ -613,6 +613,35 @@ SYSV int32_t afw_host_poll_event(afw_host_event *ev_out) {
     return 0;
 }
 
+/* Same deadlines as poll_event; never require a repaint to advance a fixture. */
+SYSV int32_t afw_host_wait_events(int64_t timeout_ms) {
+    int32_t timeout;
+    int32_t window_messages = 0;
+    uint64_t now, remaining, elapsed, interval;
+    if (timeout_ms < -1) return -1;
+    timeout = timeout_ms > INT32_MAX ? INT32_MAX : (int32_t)timeout_ms;
+    if (g_ev_head != g_ev_tail) return 1;
+    now = now_ms();
+    if (g_frames > 0 && g_inject_idx < g_ninject) {
+        if (g_inject_stage > 0)
+            interval = g_inject_is_swipe[g_inject_idx] ? 16u : 0u;
+        else
+            interval = g_inject_idx == 0 ? 0u : 400u;
+        elapsed = now - g_inject_last_ms;
+        remaining = elapsed >= interval ? 0 : interval - elapsed;
+        if (timeout < 0 || remaining < (uint64_t)timeout) timeout = (int32_t)remaining;
+    } else if (g_frames > 0 && g_auto_exit_ms > 0 && !g_auto_exit_sent && g_start_ms > 0) {
+        uint64_t base = g_first_frame_ms ? g_first_frame_ms : g_start_ms;
+        elapsed = now - base;
+        remaining = elapsed >= (uint64_t)g_auto_exit_ms ? 0 : (uint64_t)g_auto_exit_ms - elapsed;
+        if (timeout < 0 || remaining < (uint64_t)timeout) timeout = (int32_t)remaining;
+    }
+#if defined(_WIN32)
+    window_messages = !g_headless && g_hwnd != NULL;
+#endif
+    return afw_os_ui_wait(timeout, window_messages);
+}
+
 SYSV void afw_host_get_size(int32_t *width_out, int32_t *height_out) {
     if (width_out)  *width_out  = g_cfg_w;
     if (height_out) *height_out = g_cfg_h;
