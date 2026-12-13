@@ -13,14 +13,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Legacy polling seam, used by the pre-fix A3 regression. */
-SYSV int32_t afw_os_ui_wake(void) { return 0; }
-SYSV int32_t afw_os_ui_wait(int32_t timeout_ms, int32_t window_messages) {
-    (void)window_messages;
-    if (timeout_ms < -1) return -1;
-    if (timeout_ms > 0) (void)afw_os_wait_ns((int64_t)(timeout_ms > 1000 ? 1000 : timeout_ms) * 1000000);
-    return 0;
-}
 
 /* ---- Virtual ASCII mount table (maps pure-ASCII guest paths to real UTF-8 host paths) ----
  * Android 14's libbase.so is compiled with UBSan implicit-conversion checks that abort
@@ -106,6 +98,50 @@ static const char *afw_os_resolve_mount(const char *path, char *sbuf, size_t sca
 #include <malloc.h>
 #include <wchar.h>
 #pragma comment(lib, "synchronization.lib")
+#pragma comment(lib, "user32.lib")
+
+/* Process-lifetime auto-reset event: one UI consumer, many producers. An
+ * early signal remains pending across the Java queue-check/wait boundary. */
+static INIT_ONCE g_ui_wake_once = INIT_ONCE_STATIC_INIT;
+static HANDLE g_ui_wake_event;
+static BOOL CALLBACK ui_wake_init(PINIT_ONCE once, PVOID parameter, PVOID *context) {
+    (void)once; (void)parameter; (void)context;
+    HANDLE event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!event) return FALSE;
+    g_ui_wake_event = event;
+    return TRUE;
+}
+static int ui_wake_ready(void) {
+    return InitOnceExecuteOnce(&g_ui_wake_once, ui_wake_init, NULL, NULL) != 0;
+}
+SYSV int32_t afw_os_ui_wake(void) {
+    return ui_wake_ready() && SetEvent(g_ui_wake_event) ? 0 : -1;
+}
+SYSV int32_t afw_os_ui_wait(int32_t timeout_ms, int32_t window_messages) {
+    DWORD rc, timeout;
+    if (timeout_ms < -1 || (window_messages != 0 && window_messages != 1)) return -1;
+    if (!ui_wake_ready()) return -1;
+    timeout = timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms;
+    if (window_messages)
+        rc = MsgWaitForMultipleObjectsEx(1, &g_ui_wake_event, timeout,
+                                         QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    else
+        rc = WaitForSingleObject(g_ui_wake_event, timeout);
+    if (rc == WAIT_OBJECT_0) return 1;
+    if (window_messages && rc == WAIT_OBJECT_0 + 1) return 2;
+    if (rc == WAIT_TIMEOUT) return 0;
+    return -1;
+}
+SYSV int64_t afw_os_process_cpu_ns(void) {
+    FILETIME created, exited, kernel, user;
+    ULARGE_INTEGER k, u;
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return -1;
+    k.LowPart = kernel.dwLowDateTime; k.HighPart = kernel.dwHighDateTime;
+    u.LowPart = user.dwLowDateTime; u.HighPart = user.dwHighDateTime;
+    if (k.QuadPart > UINT64_MAX - u.QuadPart ||
+        k.QuadPart + u.QuadPart > (uint64_t)INT64_MAX / 100u) return -1;
+    return (int64_t)((k.QuadPart + u.QuadPart) * 100u);
+}
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
@@ -1650,6 +1686,49 @@ int afw_os_rename_replace(const char *src_utf8, const char *dst_utf8) {
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <time.h>
+#include <poll.h>
+#include <sys/eventfd.h>
+
+/* Process-lifetime nonblocking eventfd retains signals before poll. A read
+ * consumes the coalesced counter; the single UI waiter then rechecks state. */
+static pthread_once_t g_ui_wake_once = PTHREAD_ONCE_INIT;
+static int g_ui_wake_fd = -1;
+static void ui_wake_init(void) {
+    g_ui_wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+}
+static int ui_wake_ready(void) {
+    return pthread_once(&g_ui_wake_once, ui_wake_init) == 0 && g_ui_wake_fd >= 0;
+}
+SYSV int32_t afw_os_ui_wake(void) {
+    uint64_t one = 1;
+    ssize_t n;
+    if (!ui_wake_ready()) return -1;
+    do { n = write(g_ui_wake_fd, &one, sizeof one); } while (n < 0 && errno == EINTR);
+    /* Full counter already implies a pending wake. */
+    return n == (ssize_t)sizeof one || (n < 0 && errno == EAGAIN) ? 0 : -1;
+}
+SYSV int32_t afw_os_ui_wait(int32_t timeout_ms, int32_t window_messages) {
+    struct pollfd pfd;
+    uint64_t count;
+    ssize_t n;
+    int rc;
+    if (timeout_ms < -1 || (window_messages != 0 && window_messages != 1)) return -1;
+    if (!ui_wake_ready()) return -1;
+    pfd.fd = g_ui_wake_fd; pfd.events = POLLIN; pfd.revents = 0;
+    rc = poll(&pfd, 1, timeout_ms);
+    if (rc == 0) return 0;
+    if (rc < 0) return errno == EINTR ? 2 : -1;
+    if (!(pfd.revents & POLLIN)) return -1;
+    do { n = read(g_ui_wake_fd, &count, sizeof count); } while (n < 0 && errno == EINTR);
+    return n == (ssize_t)sizeof count ? 1 : -1;
+}
+SYSV int64_t afw_os_process_cpu_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0 || ts.tv_sec < 0 ||
+        ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000L ||
+        (uint64_t)ts.tv_sec > ((uint64_t)INT64_MAX - (uint64_t)ts.tv_nsec) / UINT64_C(1000000000)) return -1;
+    return (int64_t)ts.tv_sec * INT64_C(1000000000) + (int64_t)ts.tv_nsec;
+}
 
 SYSV int32_t afw_os_wait_ns(int64_t ns) {
     struct timespec req, rem;
