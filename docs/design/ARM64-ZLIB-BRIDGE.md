@@ -343,3 +343,21 @@ or destructors requiring JNI context. Keys must be deleted explicitly;
 guest memory is not sandboxed. Tests cover key width, invalid targets,
 thread isolation, actual translated cleanup, generation reuse and unload
 protection in both modes. CI and real APK verification remain required.
+
+## Java DashPathEffect compatibility (pending CI)
+
+Run 49142422984 passed 1185 ARM64 checks and the required NDK gate. A second
+run at the same SHA failed in Windows build (49142418340); no deterministic
+cause established. AntennaPod no longer reports missing pthread TSD imports;
+it returns from RAND_bytes but still fails during CircularProgressBar
+inflation because DashPathEffect.nativeCreate has no implementation.
+Add Java PathEffect/DashPathEffect and lower dash geometry into existing
+Canvas paths before recording or rasterization. Positive finite intervals,
+normalized phase, contour resets, continuity across flattened line segments,
+and a bounded work budget. Both bitmap and display-list routes receive
+actual dashed geometry, not a native success stub. Tests cover geometry,
+phase, copies, contour boundaries, malformed input and resource bounds.
+This is not Skia pixel parity: joins, caps, closure seams, flattened curve
+accuracy and other effects remain limited; rect CLEAR/SRC retains its
+existing specialized route. No claim of complete AntennaPod functionality
+until the real APK gate is inspected. MuPDF libstdc++.so still unresolved.
