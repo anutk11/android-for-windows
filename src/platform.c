@@ -13,6 +13,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Legacy polling seam, used by the pre-fix A3 regression. */
+SYSV int32_t afw_os_ui_wake(void) { return 0; }
+SYSV int32_t afw_os_ui_wait(int32_t timeout_ms, int32_t window_messages) {
+    (void)window_messages;
+    if (timeout_ms < -1) return -1;
+    if (timeout_ms > 0) (void)afw_os_wait_ns((int64_t)(timeout_ms > 1000 ? 1000 : timeout_ms) * 1000000);
+    return 0;
+}
+
 /* ---- Virtual ASCII mount table (maps pure-ASCII guest paths to real UTF-8 host paths) ----
  * Android 14's libbase.so is compiled with UBSan implicit-conversion checks that abort
  * inside std::basic_stringbuf<char>::overflow() when formatting non-ASCII UTF-8 paths

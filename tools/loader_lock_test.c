@@ -96,6 +96,12 @@ static void atomic_worker(void *arg) {
     }
 }
 
+static void ui_wake_worker(void *unused) {
+    (void)unused;
+    (void)afw_os_wait_ns(INT64_C(20000000));
+    (void)afw_os_ui_wake();
+}
+
 int main(void) {
     /* 1. RW lock stress */
     {
@@ -185,6 +191,24 @@ int main(void) {
         check("A2 native high resolution wait succeeded", rc == 0);
         check("A2 20 waits of 2ms did not return immediately", have_start && have_end && elapsed_ns >= INT64_C(39000000));
         printf("A2_NATIVE_WAIT_20X2MS elapsed_ns=%lld rc=%d\n", (long long)elapsed_ns, rc);
+    }
+
+    /* A3: wake before wait must be retained; wake during wait must interrupt
+     * the deadline. Bound waits so a broken implementation cannot hang CI. */
+    {
+        afw_os_thread worker;
+        int started;
+        check("A3 invalid negative timeout", afw_os_ui_wait(-2, 0) < 0);
+        check("A3 wake signal succeeds", afw_os_ui_wake() == 0);
+        check("A3 pre-wait signal retained", afw_os_ui_wait(0, 0) == 1);
+        check("A3 wake consumed once", afw_os_ui_wait(0, 0) == 0);
+        started = afw_os_thread_start(ui_wake_worker, NULL, &worker) == 0;
+        check("A3 worker started", started);
+        if (started) {
+            check("A3 worker wake interrupts deadline", afw_os_ui_wait(1000, 0) == 1);
+            check("A3 worker joined", afw_os_thread_join(worker) == 0);
+        }
+        check("A3 timeout without wake", afw_os_ui_wait(20, 0) == 0);
     }
 
     printf("loader_lock_test: %d passed, %d failed\n", g_pass, g_fail);

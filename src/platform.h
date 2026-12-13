@@ -108,6 +108,10 @@ int     afw_os_stdio_restore(int std_fd, afw_os_file saved);
  * wait succeeded; 1: Windows standard waitable timer fallback; -1: failure.
  * All Win32 calls stay inside platform.c. SYSV: exposed directly to guest. */
 SYSV int32_t afw_os_wait_ns(int64_t ns);
+/* A3: timeout -1 is infinite, 0 is a nonblocking check. 0 timeout,
+ * 1 explicit wake, 2 OS message/interruption, -1 error. Single UI waiter. */
+SYSV int32_t afw_os_ui_wait(int32_t timeout_ms, int32_t window_messages);
+SYSV int32_t afw_os_ui_wake(void);
 
 /* Portable thread spawn/join (Win32 CreateThread / POSIX pthread). */
 typedef intptr_t afw_os_thread;
