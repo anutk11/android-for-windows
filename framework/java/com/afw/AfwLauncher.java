@@ -57,6 +57,12 @@ public final class AfwLauncher {
 
     private AfwLauncher() {}
 
+    /** Internal frame policy, extracted without changing the original unconditional rendering. */
+    public static boolean needsFrame(View root, View previousRoot, boolean activityChanged,
+            boolean resized, boolean inputHandled, boolean messagesHandled, int width, int height) {
+        return true;
+    }
+
     public static ZipFile getApkZip() { return sApkZip; }
     public static String getApkPath() { return sApkPath; }
     public static File getDataDir() { return sDataDir; }
@@ -621,6 +627,8 @@ public final class AfwLauncher {
             int[] ev = new int[4];
             sRunning = true;
             Activity lastFocusedActivity = null;
+            Activity lastPresentedActivity = null;
+            View lastPresentedRoot = null;
             long frameDrawNsSum = 0L;
             int frameDrawCount = 0;
 
@@ -629,7 +637,9 @@ public final class AfwLauncher {
 
                 // 1. Pump all pending Win32 input / resize / quit events
                 boolean resized = false;
+                boolean inputHandled = false;
                 while (AfwHost.pollEvent(ev) != 0) {
+                    inputHandled = true;
                     int type = ev[0];
                     if (type == AfwHost.EV_QUIT) {
                         sRunning = false;
@@ -719,8 +729,13 @@ public final class AfwLauncher {
                 cur = sActivityStack.peek();
 
                 // 3. Measure, layout, and draw the Activity's root View hierarchy
-                long frameT0 = System.nanoTime();
                 View root = cur.getWindow().getDecorView();
+                if (!needsFrame(root, lastPresentedRoot, cur != lastPresentedActivity,
+                        resized, inputHandled, true, width, height)) {
+                    AfwHost.sleepMs(16);
+                    continue;
+                }
+                long frameT0 = System.nanoTime();
                 if (root != null) {
                     boolean sizeChanged = (root.getWidth() != width || root.getHeight() != height);
                     boolean newlyFocused = (cur != lastFocusedActivity);
@@ -781,6 +796,8 @@ public final class AfwLauncher {
                 } else {
                     AfwHost.present(fb.getPixelsArray(), width, height);
                 }
+                lastPresentedActivity = cur;
+                lastPresentedRoot = root;
                 frameDrawNsSum += (System.nanoTime() - frameT0);
                 frameDrawCount++;
                 AfwHost.sleepMs(16);
