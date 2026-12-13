@@ -552,6 +552,7 @@ public final class ResourcePipelineTest {
         testFrameworkApis();
         LooperIdleRegression.run();
         ViewDirtyRegression.run();
+        FrameDeadlineRegression.run();
         System.out.println("ResourcePipelineTest: " + sPassed + " passed, " + sFailed + " failed");
         if (sFailed != 0) System.exit(1);
     }
@@ -742,5 +743,39 @@ final class ViewDirtyRegression {
         System.out.println("A1_FRAME_POLICY_PASS");
 
         System.out.println("A1_VIEW_DIRTY_PROPAGATION_PASS");
+    }
+}
+
+/** A2: deterministic frame deadline regression, no scheduling jitter in the test. */
+final class FrameDeadlineRegression {
+    private static final long PERIOD = 16_666_666L;
+    private static void require(boolean condition, String message) {
+        if (!condition) throw new AssertionError("A2: " + message);
+    }
+    static void run() {
+        com.afw.AfwFrameClock clock = new com.afw.AfwFrameClock();
+        long start = 1_000_000_000L;
+        long delay = clock.delayAfterFrame(start, start + 2_000_000L);
+        require(delay == PERIOD - 2_000_000L, "draw time must be deducted from frame budget");
+        // Each 0.5ms oversleep is absorbed by the next frame's wait rather than
+        // permanently shifting the schedule.
+        clock.reset();
+        long now = start;
+        for (int i = 0; i < 60; i++) {
+            long end = now + 2_000_000L;
+            long wait = clock.delayAfterFrame(now, end);
+            require(wait >= 0 && wait <= PERIOD, "bounded frame wait");
+            now = end + wait + 500_000L;
+        }
+        require(now == start + 60 * PERIOD + 500_000L, "no cumulative deadline drift");
+        clock.reset();
+        require(clock.delayAfterFrame(start, start + 25_000_000L) == 0, "over-budget draw must not add a fixed sleep");
+        require(clock.delayAfterFrame(start + 25_000_000L, start + 27_000_000L) == PERIOD - 2_000_000L,
+                "rebase after missed deadline");
+        clock.reset();
+        long nearWrap = Long.MAX_VALUE - 1_000_000L;
+        require(clock.delayAfterFrame(nearWrap, nearWrap + 2_000_000L) == PERIOD - 2_000_000L,
+                "nanoTime wraparound");
+        System.out.println("A2_FRAME_DEADLINE_PASS");
     }
 }

@@ -633,6 +633,7 @@ public final class AfwLauncher {
             View lastPresentedRoot = null;
             long frameDrawNsSum = 0L;
             int frameDrawCount = 0;
+            AfwFrameClock frameClock = new AfwFrameClock();
 
             while (sRunning && !sActivityStack.isEmpty()) {
                 Activity cur = sActivityStack.peek();
@@ -734,6 +735,7 @@ public final class AfwLauncher {
                 View root = cur.getWindow().getDecorView();
                 if (!needsFrame(root, lastPresentedRoot, cur != lastPresentedActivity,
                         resized, inputHandled, messagesHandled, width, height)) {
+                    frameClock.reset();
                     AfwHost.sleepMs(16);
                     continue;
                 }
@@ -806,7 +808,8 @@ public final class AfwLauncher {
                 }
                 frameDrawNsSum += (System.nanoTime() - frameT0);
                 frameDrawCount++;
-                AfwHost.sleepMs(16);
+                long remainingNs = frameClock.delayAfterFrame(frameT0, System.nanoTime());
+                if (remainingNs > 0) AfwHost.sleepMs((int)((remainingNs + 999_999L) / 1_000_000L));
             }
 
             Activity topEnd = sActivityStack.isEmpty() ? null : sActivityStack.peek();
