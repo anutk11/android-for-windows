@@ -8,8 +8,8 @@ import java.nio.ByteBuffer;
 import java.util.Map;
 
 /**
- * Pure-Java android.media.MediaExtractor backed by Windows Media Foundation
- * (AfwHost.decodeMedia) for audio track extraction on Android-for-Windows.
+ * Streaming android.media.MediaExtractor backed by Windows Media Foundation
+ * and WAV/RIFF host streams (AfwHost.mediaOpen/Read/Seek/Close) — no 32 MiB cap.
  */
 public final class MediaExtractor {
     public static final int SAMPLE_FLAG_SYNC = 1;
@@ -22,10 +22,13 @@ public final class MediaExtractor {
 
     private static final int CHUNK_SAMPLES = 2048;
 
-    private short[] mPcm;
+    private int mStreamHandle = -1;
+    private final short[] mChunk = new short[CHUNK_SAMPLES];
+    private int mChunkLen = 0;
+    private boolean mEof = false;
     private int mRate = 44100;
     private int mChannels = 2;
-    private int mPosSamples = 0;
+    private long mPosFrames = 0;
     private boolean mSelected = false;
     private MediaFormat mTrackFormat;
 
@@ -37,27 +40,49 @@ public final class MediaExtractor {
 
     public void setDataSource(String path, Map<String, String> headers) throws IOException {
         if (path == null || path.isEmpty()) throw new IOException("Empty media path");
-        int[] meta = new int[2];
-        short[] pcm = null;
+        release();
+        int[] meta = new int[4];
+        int hnd = -1;
         try {
-            pcm = AfwHost.decodeMedia(path, meta);
+            hnd = AfwHost.mediaOpen(path, meta);
         } catch (Throwable ignored) {}
-        if (pcm == null || pcm.length == 0) {
-            throw new IOException("Failed to decode media: " + path);
+        if (hnd <= 0) {
+            throw new IOException("Failed to open media stream: " + path);
         }
-        mPcm = pcm;
+        mStreamHandle = hnd;
         mRate = meta[0] > 0 ? meta[0] : 44100;
         mChannels = meta[1] > 0 ? meta[1] : 2;
-        mPosSamples = 0;
+        long durationUs = Math.max(0L, (long) meta[2]) * 1000L;
+        mPosFrames = 0;
+        mChunkLen = 0;
+        mEof = false;
         mSelected = false;
         mTrackFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_RAW, mRate, mChannels);
-        long frames = (long) mPcm.length / Math.max(1, mChannels);
-        mTrackFormat.setLong(MediaFormat.KEY_DURATION, (frames * 1_000_000L) / Math.max(1, mRate));
+        if (durationUs > 0) {
+            mTrackFormat.setLong(MediaFormat.KEY_DURATION, durationUs);
+        }
+        prefetchChunk();
     }
 
     public void setDataSource(Context context, Uri uri, Map<String, String> headers) throws IOException {
         if (uri == null) throw new IOException("Null uri");
         setDataSource(uri.getPath() != null ? uri.getPath() : uri.toString(), headers);
+    }
+
+    private void prefetchChunk() {
+        if (mStreamHandle <= 0) {
+            mChunkLen = 0;
+            mEof = true;
+            return;
+        }
+        int n = AfwHost.mediaRead(mStreamHandle, mChunk, 0, CHUNK_SAMPLES);
+        if (n > 0) {
+            mChunkLen = n;
+            mEof = false;
+        } else {
+            mChunkLen = 0;
+            mEof = true;
+        }
     }
 
     public int getTrackCount() { return mTrackFormat != null ? 1 : 0; }
@@ -76,32 +101,30 @@ public final class MediaExtractor {
     }
 
     public int getSampleTrackIndex() {
-        return (mSelected && mPcm != null && mPosSamples < mPcm.length) ? 0 : -1;
+        return (mSelected && mStreamHandle > 0 && !mEof && mChunkLen > 0) ? 0 : -1;
     }
 
     public long getSampleTime() {
-        if (mPcm == null || mPosSamples >= mPcm.length) return -1L;
-        long frames = (long) mPosSamples / Math.max(1, mChannels);
-        return (frames * 1_000_000L) / Math.max(1, mRate);
+        if (mStreamHandle <= 0 || mEof || mChunkLen <= 0) return -1L;
+        return (mPosFrames * 1_000_000L) / Math.max(1, mRate);
     }
 
     public long getSampleSize() {
-        if (!mSelected || mPcm == null || mPosSamples >= mPcm.length) return -1L;
-        return (long) Math.min(CHUNK_SAMPLES, mPcm.length - mPosSamples) * 2L;
+        if (!mSelected || mStreamHandle <= 0 || mEof || mChunkLen <= 0) return -1L;
+        return (long) mChunkLen * 2L;
     }
 
     public int getSampleFlags() { return SAMPLE_FLAG_SYNC; }
 
     public int readSampleData(ByteBuffer byteBuf, int offset) {
-        if (byteBuf == null || !mSelected || mPcm == null || mPosSamples >= mPcm.length) return -1;
+        if (byteBuf == null || !mSelected || mStreamHandle <= 0 || mEof || mChunkLen <= 0) return -1;
         if (offset < 0 || offset > byteBuf.capacity()) return -1;
-        int availSamples = Math.min(CHUNK_SAMPLES, mPcm.length - mPosSamples);
         int maxBytes = byteBuf.capacity() - offset;
-        int samples = Math.min(availSamples, maxBytes / 2);
+        int samples = Math.min(mChunkLen, maxBytes / 2);
         byteBuf.limit(offset + samples * 2);
         byteBuf.position(offset);
         for (int i = 0; i < samples; i++) {
-            short s = mPcm[mPosSamples + i];
+            short s = mChunk[i];
             byteBuf.put((byte) (s & 0xFF));
             byteBuf.put((byte) ((s >>> 8) & 0xFF));
         }
@@ -110,23 +133,32 @@ public final class MediaExtractor {
     }
 
     public boolean advance() {
-        if (!mSelected || mPcm == null || mPosSamples >= mPcm.length) return false;
-        mPosSamples = Math.min(mPcm.length, mPosSamples + CHUNK_SAMPLES);
-        return mPosSamples < mPcm.length;
+        if (!mSelected || mStreamHandle <= 0 || mEof) return false;
+        mPosFrames += mChunkLen / Math.max(1, mChannels);
+        prefetchChunk();
+        return !mEof && mChunkLen > 0;
     }
 
     public void seekTo(long timeUs, int mode) {
-        if (mPcm == null) return;
-        long frames = (Math.max(0L, timeUs) * (long) mRate) / 1_000_000L;
-        long sampleOff = frames * (long) Math.max(1, mChannels);
-        mPosSamples = (int) Math.min((long) mPcm.length, sampleOff);
+        if (mStreamHandle <= 0) return;
+        long posMs = Math.max(0L, timeUs / 1000L);
+        if (AfwHost.mediaSeek(mStreamHandle, posMs) == 0) {
+            mPosFrames = (Math.max(0L, timeUs) * (long) mRate) / 1_000_000L;
+            prefetchChunk();
+        }
     }
 
     public long getCachedDuration() { return -1L; }
-    public boolean hasCacheReachedEndOfStream() { return true; }
+    public boolean hasCacheReachedEndOfStream() { return mEof; }
 
     public void release() {
-        mPcm = null;
+        if (mStreamHandle > 0) {
+            int h = mStreamHandle;
+            mStreamHandle = -1;
+            try { AfwHost.mediaClose(h); } catch (Throwable ignored) {}
+        }
+        mChunkLen = 0;
+        mEof = true;
         mTrackFormat = null;
         mSelected = false;
     }

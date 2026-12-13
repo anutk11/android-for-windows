@@ -41,6 +41,8 @@ void afw_host_add_inject_click(int x, int y);
 void afw_host_add_inject_swipe(int x1, int y1, int x2, int y2);
 void afw_host_set_auto_exit_ms(int ms);
 void afw_host_mark_process_start(void);
+void afw_host_set_app_data_dir(const char *guest_prefix, const char *host_apk_dir,
+                               const char *host_data_dir);
 
 /* Decoupled accessors used by modular graphics backends (src/gfx_backend.c, src/gfx_d2d.cpp). */
 void       *afw_host_get_hwnd(void);
@@ -72,6 +74,12 @@ SYSV uint32_t *afw_host_decode_image_alloc(const uint8_t *data, int32_t len,
                                            int32_t *out_w, int32_t *out_h);
 SYSV int16_t  *afw_host_media_decode_alloc(const char *path, int32_t *out_samples,
                                            int32_t *out_rate, int32_t *out_channels);
+/* V2 Phase 5: Streaming Media Foundation + WAV/RIFF audio decoder (no 32 MiB cap).
+ * out_meta4: [0]=sample_rate, [1]=channels, [2]=duration_ms, [3]=bits_per_sample */
+SYSV int32_t   afw_host_media_open(const char *path, int32_t out_meta4[4]);
+SYSV int32_t   afw_host_media_read(int32_t handle, int16_t *pcm_out, int32_t max_samples);
+SYSV int32_t   afw_host_media_seek(int32_t handle, int64_t pos_ms);
+SYSV int32_t   afw_host_media_close(int32_t handle);
 SYSV void      afw_host_free_buf(void *ptr);
 SYSV int32_t   afw_host_draw_text_ttf(uint32_t *fb, int32_t fb_w, int32_t fb_h,
                                       const int32_t clip[4], const char *utf8_text,
@@ -85,13 +93,18 @@ SYSV int32_t   afw_host_pick_file(const char *mime_filter, char *out_path, int32
 SYSV int32_t   afw_host_get_location(double out6[6]);
 SYSV int32_t   afw_host_open_url(const char *url);
 SYSV int32_t   afw_host_verify_user(const char *title, const char *subtitle);
+SYSV int32_t   afw_host_notify_show(int32_t id, const char *title, const char *text);
+SYSV int32_t   afw_host_notify_cancel(int32_t id);
 
-/* Track 2: Microsoft Edge WebView2 native Chromium bridge on Windows (falls back
- * cleanly to pure-Java WebView when headless or WebView2Loader.dll is absent). */
+/* V2 Phase 5: Multi-instance Microsoft Edge WebView2 native Chromium bridge with
+ * per-app isolated userDataFolder and real async JavaScript evaluation results. */
 SYSV int32_t   afw_host_webview_create(int32_t x, int32_t y, int32_t w, int32_t h);
 SYSV int32_t   afw_host_webview_navigate(int32_t handle, const char *url);
 SYSV int32_t   afw_host_webview_load_html(int32_t handle, const char *html);
 SYSV int32_t   afw_host_webview_eval_js(int32_t handle, const char *script);
+SYSV int32_t   afw_host_webview_poll_js(int32_t eval_id, char *out_buf, int32_t out_cap);
+SYSV int32_t   afw_host_webview_get_url(int32_t handle, char *out_buf, int32_t out_cap);
+SYSV int32_t   afw_host_webview_get_user_data_dir(char *out_buf, int32_t out_cap);
 SYSV int32_t   afw_host_webview_set_bounds(int32_t handle, int32_t x, int32_t y,
                                            int32_t w, int32_t h, int32_t visible);
 SYSV int32_t   afw_host_webview_go_back(int32_t handle);

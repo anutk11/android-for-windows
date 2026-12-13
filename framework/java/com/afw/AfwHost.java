@@ -35,6 +35,10 @@ public final class AfwHost {
     public static native int getMetrics(long[] out6);
     public static native int[] decodeImage(byte[] encodedBytes, int[] outWH);
     public static native short[] decodeMedia(String filePath, int[] outRateChannels);
+    public static native int mediaOpen(String filePath, int[] outMeta4);
+    public static native int mediaRead(int handle, short[] pcmOut, int offset, int maxSamples);
+    public static native int mediaSeek(int handle, long posMs);
+    public static native int mediaClose(int handle);
     public static native int drawTextTtf(int[] fb, int fbW, int fbH,
                                          int cl, int ct, int cr, int cb,
                                          String text, float x, float baselineY,
@@ -47,10 +51,15 @@ public final class AfwHost {
     public static native int getLocation(double[] out6);
     public static native int openUrl(String url);
     public static native int verifyUser(String title, String subtitle);
+    public static native int notifyShow(int id, String title, String text);
+    public static native int notifyCancel(int id);
     public static native int webviewCreate(int x, int y, int width, int height);
     public static native int webviewNavigate(int handle, String url);
     public static native int webviewLoadHtml(int handle, String html);
     public static native int webviewEvalJs(int handle, String script);
+    public static native int webviewPollJs(int evalId, String[] out1);
+    public static native String webviewGetUrl(int handle);
+    public static native String webviewGetUserDataDir();
     public static native int webviewSetBounds(int handle, int x, int y, int width, int height, boolean visible);
     public static native int webviewGoBack(int handle);
     public static native int webviewGoForward(int handle);

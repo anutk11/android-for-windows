@@ -1,6 +1,6 @@
 package android.os;
 
-public final class Message {
+public final class Message implements Parcelable {
     public int what;
     public int arg1;
     public int arg2;
@@ -31,4 +31,24 @@ public final class Message {
     public void setAsynchronous(boolean async) { mAsynchronous = async; }
     public void sendToTarget() { if (target != null) target.sendMessage(this); }
     public void recycle() {}
+
+    @Override public int describeContents() { return 0; }
+    @Override public void writeToParcel(Parcel dest, int flags) {
+        dest.writeInt(what);
+        dest.writeInt(arg1);
+        dest.writeInt(arg2);
+        dest.writeBundle(data);
+    }
+
+    public static final Creator<Message> CREATOR = new Creator<Message>() {
+        @Override public Message createFromParcel(Parcel in) {
+            Message m = obtain();
+            m.what = in.readInt();
+            m.arg1 = in.readInt();
+            m.arg2 = in.readInt();
+            m.data = in.readBundle();
+            return m;
+        }
+        @Override public Message[] newArray(int size) { return new Message[size]; }
+    };
 }

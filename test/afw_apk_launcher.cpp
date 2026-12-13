@@ -44,6 +44,10 @@ typedef void    (*fn_get_stats)(int32_t *, int64_t *);
 typedef int32_t (*fn_get_metrics)(int64_t *);
 typedef uint32_t *(*fn_decode_image)(const uint8_t *, int32_t, int32_t *, int32_t *);
 typedef int16_t  *(*fn_decode_media)(const char *, int32_t *, int32_t *, int32_t *);
+typedef int32_t   (*fn_media_open)(const char *, int32_t *);
+typedef int32_t   (*fn_media_read)(int32_t, int16_t *, int32_t);
+typedef int32_t   (*fn_media_seek)(int32_t, int64_t);
+typedef int32_t   (*fn_media_close)(int32_t);
 typedef void      (*fn_free_buf)(void *);
 typedef int32_t   (*fn_draw_text_ttf)(uint32_t *, int32_t, int32_t, const int32_t *, const char *,
                                       float, float, float, uint32_t, int32_t);
@@ -55,10 +59,15 @@ typedef int32_t   (*fn_pick_file)(const char *, char *, int32_t);
 typedef int32_t   (*fn_get_location)(double *);
 typedef int32_t   (*fn_open_url)(const char *);
 typedef int32_t   (*fn_verify_user)(const char *, const char *);
+typedef int32_t   (*fn_notify_show)(int32_t, const char *, const char *);
+typedef int32_t   (*fn_notify_cancel)(int32_t);
 typedef int32_t   (*fn_webview_create)(int32_t, int32_t, int32_t, int32_t);
 typedef int32_t   (*fn_webview_navigate)(int32_t, const char *);
 typedef int32_t   (*fn_webview_load_html)(int32_t, const char *);
 typedef int32_t   (*fn_webview_eval_js)(int32_t, const char *);
+typedef int32_t   (*fn_webview_poll_js)(int32_t, char *, int32_t);
+typedef int32_t   (*fn_webview_get_url)(int32_t, char *, int32_t);
+typedef int32_t   (*fn_webview_get_user_data_dir)(char *, int32_t);
 typedef int32_t   (*fn_webview_set_bounds)(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t);
 typedef int32_t   (*fn_webview_go_back)(int32_t);
 typedef int32_t   (*fn_webview_go_forward)(int32_t);
@@ -150,6 +159,10 @@ static fn_get_stats     g_get_stats  = nullptr;
 static fn_get_metrics   g_get_metrics = nullptr;
 static fn_decode_image  g_decode_image = nullptr;
 static fn_decode_media  g_decode_media = nullptr;
+static fn_media_open    g_media_open   = nullptr;
+static fn_media_read    g_media_read   = nullptr;
+static fn_media_seek    g_media_seek   = nullptr;
+static fn_media_close   g_media_close  = nullptr;
 static fn_free_buf      g_free_buf     = nullptr;
 static fn_draw_text_ttf g_draw_text_ttf = nullptr;
 static fn_measure_text_ttf g_measure_text_ttf = nullptr;
@@ -160,10 +173,15 @@ static fn_pick_file     g_pick_file     = nullptr;
 static fn_get_location  g_get_location  = nullptr;
 static fn_open_url      g_open_url      = nullptr;
 static fn_verify_user   g_verify_user   = nullptr;
+static fn_notify_show   g_notify_show   = nullptr;
+static fn_notify_cancel g_notify_cancel = nullptr;
 static fn_webview_create     g_webview_create     = nullptr;
 static fn_webview_navigate   g_webview_navigate   = nullptr;
 static fn_webview_load_html  g_webview_load_html  = nullptr;
 static fn_webview_eval_js    g_webview_eval_js    = nullptr;
+static fn_webview_poll_js    g_webview_poll_js    = nullptr;
+static fn_webview_get_url    g_webview_get_url    = nullptr;
+static fn_webview_get_user_data_dir g_webview_get_user_data_dir = nullptr;
 static fn_webview_set_bounds g_webview_set_bounds = nullptr;
 static fn_webview_go_back    g_webview_go_back    = nullptr;
 static fn_webview_go_forward g_webview_go_forward = nullptr;
@@ -241,6 +259,10 @@ static bool resolve_host_shims() {
     g_get_metrics = reinterpret_cast<fn_get_metrics>(dlsym(RTLD_DEFAULT, "__afw_host_get_metrics"));
     g_decode_image = reinterpret_cast<fn_decode_image>(dlsym(RTLD_DEFAULT, "__afw_host_decode_image_alloc"));
     g_decode_media = reinterpret_cast<fn_decode_media>(dlsym(RTLD_DEFAULT, "__afw_host_media_decode_alloc"));
+    g_media_open   = reinterpret_cast<fn_media_open>(dlsym(RTLD_DEFAULT, "__afw_host_media_open"));
+    g_media_read   = reinterpret_cast<fn_media_read>(dlsym(RTLD_DEFAULT, "__afw_host_media_read"));
+    g_media_seek   = reinterpret_cast<fn_media_seek>(dlsym(RTLD_DEFAULT, "__afw_host_media_seek"));
+    g_media_close  = reinterpret_cast<fn_media_close>(dlsym(RTLD_DEFAULT, "__afw_host_media_close"));
     g_free_buf     = reinterpret_cast<fn_free_buf>(dlsym(RTLD_DEFAULT, "__afw_host_free_buf"));
     g_draw_text_ttf = reinterpret_cast<fn_draw_text_ttf>(dlsym(RTLD_DEFAULT, "__afw_host_draw_text_ttf"));
     g_measure_text_ttf = reinterpret_cast<fn_measure_text_ttf>(dlsym(RTLD_DEFAULT, "__afw_host_measure_text_ttf"));
@@ -251,10 +273,15 @@ static bool resolve_host_shims() {
     g_get_location  = reinterpret_cast<fn_get_location>(dlsym(RTLD_DEFAULT, "__afw_host_get_location"));
     g_open_url      = reinterpret_cast<fn_open_url>(dlsym(RTLD_DEFAULT, "__afw_host_open_url"));
     g_verify_user   = reinterpret_cast<fn_verify_user>(dlsym(RTLD_DEFAULT, "__afw_host_verify_user"));
+    g_notify_show   = reinterpret_cast<fn_notify_show>(dlsym(RTLD_DEFAULT, "__afw_host_notify_show"));
+    g_notify_cancel = reinterpret_cast<fn_notify_cancel>(dlsym(RTLD_DEFAULT, "__afw_host_notify_cancel"));
     g_webview_create     = reinterpret_cast<fn_webview_create>(dlsym(RTLD_DEFAULT, "__afw_host_webview_create"));
     g_webview_navigate   = reinterpret_cast<fn_webview_navigate>(dlsym(RTLD_DEFAULT, "__afw_host_webview_navigate"));
     g_webview_load_html  = reinterpret_cast<fn_webview_load_html>(dlsym(RTLD_DEFAULT, "__afw_host_webview_load_html"));
     g_webview_eval_js    = reinterpret_cast<fn_webview_eval_js>(dlsym(RTLD_DEFAULT, "__afw_host_webview_eval_js"));
+    g_webview_poll_js    = reinterpret_cast<fn_webview_poll_js>(dlsym(RTLD_DEFAULT, "__afw_host_webview_poll_js"));
+    g_webview_get_url    = reinterpret_cast<fn_webview_get_url>(dlsym(RTLD_DEFAULT, "__afw_host_webview_get_url"));
+    g_webview_get_user_data_dir = reinterpret_cast<fn_webview_get_user_data_dir>(dlsym(RTLD_DEFAULT, "__afw_host_webview_get_user_data_dir"));
     g_webview_set_bounds = reinterpret_cast<fn_webview_set_bounds>(dlsym(RTLD_DEFAULT, "__afw_host_webview_set_bounds"));
     g_webview_go_back    = reinterpret_cast<fn_webview_go_back>(dlsym(RTLD_DEFAULT, "__afw_host_webview_go_back"));
     g_webview_go_forward = reinterpret_cast<fn_webview_go_forward>(dlsym(RTLD_DEFAULT, "__afw_host_webview_go_forward"));
@@ -601,6 +628,83 @@ static jint JNICALL jni_webview_reload(JNIEnv *, jclass, jint handle) {
 
 static jint JNICALL jni_webview_destroy(JNIEnv *, jclass, jint handle) {
     return g_webview_destroy ? g_webview_destroy(handle) : 0;
+}
+
+/* ---------- V2 Phase 5: Streaming Media, Notifications, WebView2 JS/URL/Profile ---------- */
+static jint JNICALL jni_media_open(JNIEnv *env, jclass, jstring jpath, jintArray jmeta4) {
+    if (!g_media_open || !jpath) return -1;
+    const char *p = env->GetStringUTFChars(jpath, nullptr);
+    if (!p) return -1;
+    int32_t meta[4] = { 0, 0, 0, 16 };
+    int32_t hnd = g_media_open(p, meta);
+    env->ReleaseStringUTFChars(jpath, p);
+    if (hnd > 0 && jmeta4 && env->GetArrayLength(jmeta4) >= 4) {
+        jint jmeta[4] = { meta[0], meta[1], meta[2], meta[3] };
+        env->SetIntArrayRegion(jmeta4, 0, 4, jmeta);
+    }
+    return hnd;
+}
+
+static jint JNICALL jni_media_read(JNIEnv *env, jclass, jint handle, jshortArray jout,
+                                   jint offset, jint maxSamples) {
+    if (!g_media_read || !jout || offset < 0 || maxSamples <= 0) return -1;
+    jsize alen = env->GetArrayLength(jout);
+    if (offset >= alen) return 0;
+    if (maxSamples > alen - offset) maxSamples = alen - offset;
+    if (maxSamples <= 0) return 0;
+    jshort *ptr = env->GetShortArrayElements(jout, nullptr);
+    if (!ptr) return -1;
+    int32_t n = g_media_read(handle, ptr + offset, maxSamples);
+    env->ReleaseShortArrayElements(jout, ptr, n > 0 ? 0 : JNI_ABORT);
+    return n;
+}
+
+static jint JNICALL jni_media_seek(JNIEnv *, jclass, jint handle, jlong posMs) {
+    return g_media_seek ? g_media_seek(handle, static_cast<int64_t>(posMs)) : -1;
+}
+
+static jint JNICALL jni_media_close(JNIEnv *, jclass, jint handle) {
+    return g_media_close ? g_media_close(handle) : 0;
+}
+
+static jint JNICALL jni_notify_show(JNIEnv *env, jclass, jint id, jstring jtitle, jstring jtext) {
+    if (!g_notify_show) return 0;
+    const char *t = jtitle ? env->GetStringUTFChars(jtitle, nullptr) : nullptr;
+    const char *s = jtext ? env->GetStringUTFChars(jtext, nullptr) : nullptr;
+    int32_t rc = g_notify_show(id, t ? t : "", s ? s : "");
+    if (t) env->ReleaseStringUTFChars(jtitle, t);
+    if (s) env->ReleaseStringUTFChars(jtext, s);
+    return rc;
+}
+
+static jint JNICALL jni_notify_cancel(JNIEnv *, jclass, jint id) {
+    return g_notify_cancel ? g_notify_cancel(id) : 0;
+}
+
+static jint JNICALL jni_webview_poll_js(JNIEnv *env, jclass, jint evalId, jobjectArray jout1) {
+    if (!g_webview_poll_js) return -1;
+    std::vector<char> buf(32768, '\0');
+    int32_t rc = g_webview_poll_js(evalId, buf.data(), static_cast<int32_t>(buf.size()));
+    if (rc == 1 && jout1 && env->GetArrayLength(jout1) >= 1) {
+        jstring jres = env->NewStringUTF(buf.data());
+        env->SetObjectArrayElement(jout1, 0, jres);
+        if (jres) env->DeleteLocalRef(jres);
+    }
+    return rc;
+}
+
+static jstring JNICALL jni_webview_get_url(JNIEnv *env, jclass, jint handle) {
+    if (!g_webview_get_url) return nullptr;
+    char buf[4096] = { 0 };
+    int32_t n = g_webview_get_url(handle, buf, static_cast<int32_t>(sizeof(buf)));
+    return n > 0 ? env->NewStringUTF(buf) : nullptr;
+}
+
+static jstring JNICALL jni_webview_get_user_data_dir(JNIEnv *env, jclass) {
+    if (!g_webview_get_user_data_dir) return nullptr;
+    char buf[1024] = { 0 };
+    int32_t n = g_webview_get_user_data_dir(buf, static_cast<int32_t>(sizeof(buf)));
+    return n > 0 ? env->NewStringUTF(buf) : nullptr;
 }
 
 /* ---------- V2 Phase 4: Modular 2D Graphics & Typography JNI bindings ---------- */
@@ -2214,6 +2318,10 @@ int main(int argc, char **argv) {
         { const_cast<char *>("getMetrics"),     const_cast<char *>("([J)I"),                                     reinterpret_cast<void *>(jni_get_metrics) },
         { const_cast<char *>("decodeImage"),    const_cast<char *>("([B[I)[I"),                                  reinterpret_cast<void *>(jni_decode_image) },
         { const_cast<char *>("decodeMedia"),    const_cast<char *>("(Ljava/lang/String;[I)[S"),                  reinterpret_cast<void *>(jni_decode_media) },
+        { const_cast<char *>("mediaOpen"),      const_cast<char *>("(Ljava/lang/String;[I)I"),                   reinterpret_cast<void *>(jni_media_open) },
+        { const_cast<char *>("mediaRead"),      const_cast<char *>("(I[SII)I"),                                  reinterpret_cast<void *>(jni_media_read) },
+        { const_cast<char *>("mediaSeek"),      const_cast<char *>("(IJ)I"),                                     reinterpret_cast<void *>(jni_media_seek) },
+        { const_cast<char *>("mediaClose"),     const_cast<char *>("(I)I"),                                      reinterpret_cast<void *>(jni_media_close) },
         { const_cast<char *>("drawTextTtf"),    const_cast<char *>("([IIIIIIILjava/lang/String;FFFIZ)I"),        reinterpret_cast<void *>(jni_draw_text_ttf) },
         { const_cast<char *>("measureTextTtf"), const_cast<char *>("(Ljava/lang/String;FZ)F"),                   reinterpret_cast<void *>(jni_measure_text_ttf) },
         { const_cast<char *>("getUserDir"),     const_cast<char *>("(Ljava/lang/String;)Ljava/lang/String;"),    reinterpret_cast<void *>(jni_get_user_dir) },
@@ -2223,10 +2331,15 @@ int main(int argc, char **argv) {
         { const_cast<char *>("getLocation"),    const_cast<char *>("([D)I"),                                     reinterpret_cast<void *>(jni_get_location) },
         { const_cast<char *>("openUrl"),          const_cast<char *>("(Ljava/lang/String;)I"),                     reinterpret_cast<void *>(jni_open_url) },
         { const_cast<char *>("verifyUser"),       const_cast<char *>("(Ljava/lang/String;Ljava/lang/String;)I"),   reinterpret_cast<void *>(jni_verify_user) },
+        { const_cast<char *>("notifyShow"),       const_cast<char *>("(ILjava/lang/String;Ljava/lang/String;)I"),  reinterpret_cast<void *>(jni_notify_show) },
+        { const_cast<char *>("notifyCancel"),     const_cast<char *>("(I)I"),                                      reinterpret_cast<void *>(jni_notify_cancel) },
         { const_cast<char *>("webviewCreate"),    const_cast<char *>("(IIII)I"),                                   reinterpret_cast<void *>(jni_webview_create) },
         { const_cast<char *>("webviewNavigate"),  const_cast<char *>("(ILjava/lang/String;)I"),                    reinterpret_cast<void *>(jni_webview_navigate) },
         { const_cast<char *>("webviewLoadHtml"),  const_cast<char *>("(ILjava/lang/String;)I"),                    reinterpret_cast<void *>(jni_webview_load_html) },
         { const_cast<char *>("webviewEvalJs"),    const_cast<char *>("(ILjava/lang/String;)I"),                    reinterpret_cast<void *>(jni_webview_eval_js) },
+        { const_cast<char *>("webviewPollJs"),    const_cast<char *>("(I[Ljava/lang/String;)I"),                   reinterpret_cast<void *>(jni_webview_poll_js) },
+        { const_cast<char *>("webviewGetUrl"),    const_cast<char *>("(I)Ljava/lang/String;"),                     reinterpret_cast<void *>(jni_webview_get_url) },
+        { const_cast<char *>("webviewGetUserDataDir"), const_cast<char *>("()Ljava/lang/String;"),                 reinterpret_cast<void *>(jni_webview_get_user_data_dir) },
         { const_cast<char *>("webviewSetBounds"), const_cast<char *>("(IIIIIZ)I"),                                 reinterpret_cast<void *>(jni_webview_set_bounds) },
         { const_cast<char *>("webviewGoBack"),    const_cast<char *>("(I)I"),                                      reinterpret_cast<void *>(jni_webview_go_back) },
         { const_cast<char *>("webviewGoForward"), const_cast<char *>("(I)I"),                                      reinterpret_cast<void *>(jni_webview_go_forward) },

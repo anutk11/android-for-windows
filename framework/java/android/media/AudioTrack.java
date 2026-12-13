@@ -1,9 +1,10 @@
 package android.media;
 
+import android.os.Handler;
 import com.afw.AfwHost;
 
 /** Real WinMM waveOut-backed android.media.AudioTrack. */
-public class AudioTrack {
+public class AudioTrack implements VolumeAutomation, AudioRouting {
     public static final int MODE_STATIC = 0;
     public static final int MODE_STREAM = 1;
     public static final int PLAYSTATE_STOPPED = 1;
@@ -11,6 +12,8 @@ public class AudioTrack {
     public static final int PLAYSTATE_PLAYING = 3;
     public static final int STATE_UNINITIALIZED = 0;
     public static final int STATE_INITIALIZED   = 1;
+    public static final int WRITE_BLOCKING = 0;
+    public static final int WRITE_NON_BLOCKING = 1;
 
     private final int mSampleRate;
     private final int mChannels;
@@ -19,14 +22,33 @@ public class AudioTrack {
     private int mState = STATE_UNINITIALIZED;
     private int mPlayState = PLAYSTATE_STOPPED;
     private float mGain = 1.0f;
+    private int mAudioSessionId = 1;
+    private AudioDeviceInfo mPreferredDevice;
 
     public AudioTrack(int streamType, int sampleRateInHz, int channelConfig,
                       int audioFormat, int bufferSizeInBytes, int mode) {
-        mSampleRate = sampleRateInHz;
+        this(streamType, sampleRateInHz, channelConfig, audioFormat, bufferSizeInBytes, mode, 0);
+    }
+
+    public AudioTrack(int streamType, int sampleRateInHz, int channelConfig,
+                      int audioFormat, int bufferSizeInBytes, int mode, int sessionId) {
+        mSampleRate = sampleRateInHz > 0 ? sampleRateInHz : 44100;
         mChannels = (channelConfig == AudioFormat.CHANNEL_OUT_MONO) ? 1 : 2;
         mBits = (audioFormat == AudioFormat.ENCODING_PCM_8BIT) ? 8 : 16;
-        mHandle = AfwHost.audioOpen(mSampleRate, mChannels, mBits);
+        if (sessionId > 0) mAudioSessionId = sessionId;
+        try {
+            mHandle = AfwHost.audioOpen(mSampleRate, mChannels, mBits);
+        } catch (Throwable ignored) {}
         if (mHandle > 0) mState = STATE_INITIALIZED;
+    }
+
+    public AudioTrack(AudioAttributes attributes, AudioFormat format, int bufferSizeInBytes,
+                      int mode, int sessionId) {
+        this(AudioManager.STREAM_MUSIC,
+             format != null ? format.getSampleRate() : 44100,
+             format != null ? format.getChannelMask() : AudioFormat.CHANNEL_OUT_STEREO,
+             format != null ? format.getEncoding() : AudioFormat.ENCODING_PCM_16BIT,
+             bufferSizeInBytes, mode, sessionId);
     }
 
     public static int getMinBufferSize(int sampleRateInHz, int channelConfig, int audioFormat) {
@@ -37,7 +59,13 @@ public class AudioTrack {
 
     public int getState() { return mState; }
     public int getPlayState() { return mPlayState; }
+    public int getSampleRate() { return mSampleRate; }
+    public int getChannelCount() { return mChannels; }
+    public int getAudioSessionId() { return mAudioSessionId; }
     public int setVolume(float gain) { mGain = Math.max(0f, Math.min(1f, gain)); return 0; }
+    public int setStereoVolume(float leftGain, float rightGain) {
+        return setVolume((leftGain + rightGain) * 0.5f);
+    }
 
     public void play() {
         if (mState == STATE_INITIALIZED) mPlayState = PLAYSTATE_PLAYING;
@@ -54,6 +82,10 @@ public class AudioTrack {
     public int write(byte[] audioData, int offsetInBytes, int sizeInBytes) {
         if (mHandle <= 0 || audioData == null || sizeInBytes <= 0) return -1;
         return AfwHost.audioWrite(mHandle, audioData, offsetInBytes, sizeInBytes);
+    }
+
+    public int write(byte[] audioData, int offsetInBytes, int sizeInBytes, int writeMode) {
+        return write(audioData, offsetInBytes, sizeInBytes);
     }
 
     public int write(short[] audioData, int offsetInShorts, int sizeInShorts) {
@@ -73,6 +105,19 @@ public class AudioTrack {
     }
 
     public void flush() {}
+
+    @Override
+    public VolumeShaper createVolumeShaper(VolumeShaper.Configuration configuration) { return null; }
+
+    @Override
+    public boolean setPreferredDevice(AudioDeviceInfo deviceInfo) {
+        mPreferredDevice = deviceInfo;
+        return true;
+    }
+    @Override public AudioDeviceInfo getPreferredDevice() { return mPreferredDevice; }
+    @Override public AudioDeviceInfo getRoutedDevice() { return mPreferredDevice; }
+    @Override public void addOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener l, Handler h) {}
+    @Override public void removeOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener l) {}
 
     public void release() {
         mPlayState = PLAYSTATE_STOPPED;

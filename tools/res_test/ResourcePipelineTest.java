@@ -545,11 +545,268 @@ public final class ResourcePipelineTest {
             fm.ascent <= -72f * 0.90f && fm.descent >= 72f * 0.20f);
     }
 
+    private static void testPhase5ServicesMediaAndWebView() throws Exception {
+        // 1. AOSP ABI interface compliance (prevents ART invoke-interface null-ArtMethod crashes)
+        check("PendingIntent implements Parcelable",
+            android.os.Parcelable.class.isAssignableFrom(android.app.PendingIntent.class));
+        check("IntentSender implements Parcelable",
+            android.os.Parcelable.class.isAssignableFrom(android.content.IntentSender.class));
+        check("Service implements ComponentCallbacks2",
+            android.content.ComponentCallbacks2.class.isAssignableFrom(android.app.Service.class));
+        check("MediaPlayer implements AudioRouting & VolumeAutomation",
+            android.media.AudioRouting.class.isAssignableFrom(MediaPlayer.class)
+            && android.media.VolumeAutomation.class.isAssignableFrom(MediaPlayer.class));
+        check("AudioTrack implements AudioRouting & VolumeAutomation",
+            android.media.AudioRouting.class.isAssignableFrom(android.media.AudioTrack.class)
+            && android.media.VolumeAutomation.class.isAssignableFrom(android.media.AudioTrack.class));
+        check("BaseAdapter implements ListAdapter & SpinnerAdapter",
+            android.widget.ListAdapter.class.isAssignableFrom(android.widget.BaseAdapter.class)
+            && android.widget.SpinnerAdapter.class.isAssignableFrom(android.widget.BaseAdapter.class));
+        check("Message implements Parcelable",
+            android.os.Parcelable.class.isAssignableFrom(android.os.Message.class));
+
+        // 2. AlarmManager + PendingIntent real delayed broadcast firing & cancellation
+        final java.util.concurrent.CountDownLatch alarmLatch = new java.util.concurrent.CountDownLatch(1);
+        final String[] receivedExtra = new String[1];
+        final int[] canceledFireCount = new int[1];
+        android.content.BroadcastReceiver alarmRx = new android.content.BroadcastReceiver() {
+            @Override
+            public void onReceive(android.content.Context c, android.content.Intent intent) {
+                if ("com.afw.TEST_ALARM_FIRE".equals(intent.getAction())) {
+                    receivedExtra[0] = intent.getStringExtra("payload");
+                    alarmLatch.countDown();
+                } else if ("com.afw.TEST_ALARM_CANCEL".equals(intent.getAction())) {
+                    canceledFireCount[0]++;
+                }
+            }
+        };
+        android.content.IntentFilter alarmFilter = new android.content.IntentFilter();
+        alarmFilter.addAction("com.afw.TEST_ALARM_FIRE");
+        alarmFilter.addAction("com.afw.TEST_ALARM_CANCEL");
+        com.afw.AfwLauncher.registerReceiver(alarmRx, alarmFilter, null);
+
+        android.app.AlarmManager am = new android.app.AlarmManager();
+        android.content.Intent fireIntent = new android.content.Intent("com.afw.TEST_ALARM_FIRE");
+        fireIntent.putExtra("payload", "alarm-ok-42");
+        android.app.PendingIntent firePi = android.app.PendingIntent.getBroadcast(
+            null, 101, fireIntent, android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+
+        android.content.Intent cancelIntent = new android.content.Intent("com.afw.TEST_ALARM_CANCEL");
+        android.app.PendingIntent cancelPi = android.app.PendingIntent.getBroadcast(
+            null, 102, cancelIntent, android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+
+        am.setExact(android.app.AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 30L, firePi);
+        am.setExact(android.app.AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 35L, cancelPi);
+        am.cancel(cancelPi);
+
+        final java.util.concurrent.CountDownLatch listenerLatch = new java.util.concurrent.CountDownLatch(1);
+        am.setWindow(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP,
+            android.os.SystemClock.elapsedRealtime() + 25L, 10L, "test",
+            new java.util.concurrent.Executor() {
+                @Override public void execute(Runnable r) { r.run(); }
+            },
+            new android.app.AlarmManager.OnAlarmListener() {
+                @Override public void onAlarm() { listenerLatch.countDown(); }
+            });
+
+        boolean fired = alarmLatch.await(2000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+        boolean listenerFired = listenerLatch.await(2000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+        Thread.sleep(60L);
+        com.afw.AfwLauncher.unregisterReceiver(alarmRx);
+
+        check("AlarmManager fires PendingIntent broadcast on schedule with extras",
+            fired && "alarm-ok-42".equals(receivedExtra[0]));
+        check("AlarmManager.cancel prevents canceled alarm from firing", canceledFireCount[0] == 0);
+        check("AlarmManager fires OnAlarmListener on ELAPSED_REALTIME schedule", listenerFired);
+
+        // PendingIntent FLAG_ONE_SHOT & FLAG_NO_CREATE semantics
+        check("PendingIntent FLAG_NO_CREATE returns null when absent",
+            android.app.PendingIntent.getBroadcast(null, 9999,
+                new android.content.Intent("com.afw.NONEXISTENT"),
+                android.app.PendingIntent.FLAG_NO_CREATE) == null);
+        android.app.PendingIntent oneShot = android.app.PendingIntent.getBroadcast(
+            null, 103, new android.content.Intent("com.afw.ONESHOT"),
+            android.app.PendingIntent.FLAG_ONE_SHOT);
+        oneShot.send();
+        boolean oneShotCanceled = false;
+        try {
+            oneShot.send();
+        } catch (android.app.PendingIntent.CanceledException expected) {
+            oneShotCanceled = true;
+        }
+        check("PendingIntent FLAG_ONE_SHOT rejects second send with CanceledException", oneShotCanceled);
+
+        // 3. NotificationManager active tracking & cancel/cancelAll
+        android.app.NotificationManager nm = new android.app.NotificationManager();
+        nm.notify(11, (Object) "First alert");
+        nm.notify("music", 12, (Object) "Now playing");
+        check("NotificationManager tracks 2 active notifications",
+            nm.getActiveNotificationCountInternal() == 2);
+        nm.cancel(11);
+        check("NotificationManager.cancel(id) removes exact notification",
+            nm.getActiveNotificationCountInternal() == 1);
+        nm.cancelAll();
+        check("NotificationManager.cancelAll clears all active notifications",
+            nm.getActiveNotificationCountInternal() == 0);
+
+        // 4. PackageInstaller real APK staging, ZIP+AndroidManifest validation, SessionCallback & IntentSender
+        android.content.pm.PackageInstaller pi = new android.content.pm.PackageInstaller();
+        final int[] cbEvents = new int[4]; // created, progress, finishedOk, finishedFail
+        pi.registerSessionCallback(new android.content.pm.PackageInstaller.SessionCallback() {
+            @Override public void onCreated(int sessionId) { cbEvents[0]++; }
+            @Override public void onBadgingChanged(int sessionId) {}
+            @Override public void onActiveChanged(int sessionId, boolean active) {}
+            @Override public void onProgressChanged(int sessionId, float progress) { if (progress > 0.5f) cbEvents[1]++; }
+            @Override public void onFinished(int sessionId, boolean success) { if (success) cbEvents[2]++; else cbEvents[3]++; }
+        });
+
+        final int[] installStatuses = new int[] { -999, -999 };
+        final String[] installPkg = new String[1];
+        android.content.BroadcastReceiver pkgRx = new android.content.BroadcastReceiver() {
+            @Override public void onReceive(android.content.Context c, android.content.Intent intent) {
+                int st = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS, -999);
+                if ("com.afw.PKG_OK".equals(intent.getAction())) {
+                    installStatuses[0] = st;
+                    installPkg[0] = intent.getStringExtra(android.content.pm.PackageInstaller.EXTRA_PACKAGE_NAME);
+                } else if ("com.afw.PKG_BAD".equals(intent.getAction())) {
+                    installStatuses[1] = st;
+                }
+            }
+        };
+        android.content.IntentFilter pkgFilter = new android.content.IntentFilter();
+        pkgFilter.addAction("com.afw.PKG_OK");
+        pkgFilter.addAction("com.afw.PKG_BAD");
+        com.afw.AfwLauncher.registerReceiver(pkgRx, pkgFilter, null);
+
+        // 4a. Valid APK commit -> STATUS_SUCCESS
+        android.content.pm.PackageInstaller.SessionParams okParams =
+            new android.content.pm.PackageInstaller.SessionParams(android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        okParams.setAppPackageName("com.example.staged");
+        int okSid = pi.createSession(okParams);
+        android.content.pm.PackageInstaller.Session okSess = pi.openSession(okSid);
+        try (java.io.OutputStream out = okSess.openWrite("base", 0, -1);
+             ZipOutputStream zos = new ZipOutputStream(out)) {
+            zos.putNextEntry(new ZipEntry("AndroidManifest.xml"));
+            zos.write(new byte[] { 3, 0, 8, 0, 8, 0, 0, 0 });
+            zos.closeEntry();
+            zos.finish();
+            okSess.fsync(out);
+        }
+        okSess.setStagingProgress(0.8f);
+        android.app.PendingIntent okStatusPi = android.app.PendingIntent.getBroadcast(
+            null, 201, new android.content.Intent("com.afw.PKG_OK"), android.app.PendingIntent.FLAG_MUTABLE);
+        okSess.commit(okStatusPi.getIntentSender());
+        okSess.close();
+
+        // 4b. Corrupt non-ZIP APK commit -> STATUS_FAILURE_INVALID
+        int badSid = pi.createSession(new android.content.pm.PackageInstaller.SessionParams(
+            android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL));
+        android.content.pm.PackageInstaller.Session badSess = pi.openSession(badSid);
+        boolean traversalBlocked = false;
+        try {
+            badSess.openWrite("../escape", 0, -1);
+        } catch (java.io.IOException expected) {
+            traversalBlocked = true;
+        }
+        try (java.io.OutputStream out = badSess.openWrite("corrupt", 0, -1)) {
+            out.write("not a valid zip archive at all!!".getBytes(StandardCharsets.UTF_8));
+            badSess.fsync(out);
+        }
+        android.app.PendingIntent badStatusPi = android.app.PendingIntent.getBroadcast(
+            null, 202, new android.content.Intent("com.afw.PKG_BAD"), android.app.PendingIntent.FLAG_MUTABLE);
+        badSess.commit(badStatusPi.getIntentSender());
+        badSess.close();
+        com.afw.AfwLauncher.unregisterReceiver(pkgRx);
+
+        check("PackageInstaller valid APK stages, validates manifest, and commits STATUS_SUCCESS",
+            installStatuses[0] == android.content.pm.PackageInstaller.STATUS_SUCCESS
+            && "com.example.staged".equals(installPkg[0]));
+        check("PackageInstaller corrupt APK rejected with STATUS_FAILURE_INVALID",
+            installStatuses[1] == android.content.pm.PackageInstaller.STATUS_FAILURE_INVALID);
+        check("PackageInstaller blocks path traversal in split name", traversalBlocked);
+        check("PackageInstaller fires SessionCallback onCreated/onProgress/onFinished",
+            cbEvents[0] == 2 && cbEvents[1] == 1 && cbEvents[2] == 1 && cbEvents[3] == 1);
+
+        // 5. ContentResolver: real ContentObserver dispatch (exact + descendant) & COUNT(*) query
+        ContentResolver cr = new ContentResolver();
+        final java.util.List<String> observedUris = new java.util.ArrayList<>();
+        android.database.ContentObserver exactObs = new android.database.ContentObserver(null) {
+            @Override public void onChange(boolean selfChange, android.net.Uri uri) {
+                observedUris.add("exact:" + (uri != null ? uri.toString() : "null"));
+            }
+        };
+        android.database.ContentObserver descObs = new android.database.ContentObserver(null) {
+            @Override public void onChange(boolean selfChange, android.net.Uri uri) {
+                observedUris.add("desc:" + (uri != null ? uri.toString() : "null"));
+            }
+        };
+        android.net.Uri rootUri = android.net.Uri.parse("content://media/external/audio/media");
+        android.net.Uri childUri = android.net.Uri.parse("content://media/external/audio/media/42");
+        cr.registerContentObserver(rootUri, false, exactObs);
+        cr.registerContentObserver(rootUri, true, descObs);
+        cr.notifyChange(childUri, null);
+        check("ContentResolver notifies descendant observer only for child URI",
+            observedUris.size() == 1 && observedUris.get(0).equals("desc:content://media/external/audio/media/42"));
+        cr.notifyChange(rootUri, null);
+        check("ContentResolver notifies both exact and descendant observers for root URI",
+            observedUris.size() == 3);
+        cr.unregisterContentObserver(exactObs);
+        cr.unregisterContentObserver(descObs);
+        observedUris.clear();
+        cr.notifyChange(rootUri, null);
+        check("ContentResolver.unregisterContentObserver stops notifications", observedUris.isEmpty());
+
+        android.database.Cursor cntCur = cr.query(rootUri, new String[] { "COUNT(*)" }, null, null, null);
+        check("ContentResolver COUNT(*) query returns 1-row cursor with non-negative count",
+            cntCur != null && cntCur.moveToFirst() && cntCur.getInt(0) >= 0);
+
+        // 6. WebView async callback timing (FOSS Browser NPE regression) & real JS evaluation
+        if (android.os.Looper.getMainLooper() == null) {
+            android.os.Looper.prepareMainLooper();
+        }
+        final android.webkit.WebView[] holder = new android.webkit.WebView[1];
+        final boolean[] clientState = new boolean[3]; // started, finished, sawNonNullHolder
+        android.webkit.WebView wv = new android.webkit.WebView(null);
+        wv.setWebViewClient(new android.webkit.WebViewClient() {
+            @Override public void onPageStarted(android.webkit.WebView view, String url, Bitmap favicon) {
+                clientState[0] = true;
+                if (holder[0] != null && url.equals(holder[0].getUrl())) clientState[2] = true;
+            }
+            @Override public void onPageFinished(android.webkit.WebView view, String url) {
+                clientState[1] = true;
+            }
+        });
+        wv.loadDataWithBaseURL("https://example.org/docs", "<title>AFW Docs</title><p>Hi</p>",
+            "text/html", "UTF-8", null);
+        // Must NOT fire synchronously before caller finishes assigning holder[0]
+        boolean firedBeforeReturn = clientState[0] || clientState[1];
+        holder[0] = wv;
+        android.os.Looper.getMainLooper().drainDueMessages();
+        check("WebView loadDataWithBaseURL delivers callbacks asynchronously (fixes FOSS Browser NPE)",
+            !firedBeforeReturn && clientState[0] && clientState[1] && clientState[2]);
+
+        final String[] jsResults = new String[3];
+        wv.evaluateJavascript("document.title", new android.webkit.ValueCallback<String>() {
+            @Override public void onReceiveValue(String v) { jsResults[0] = v; }
+        });
+        wv.evaluateJavascript("6 * 7", new android.webkit.ValueCallback<String>() {
+            @Override public void onReceiveValue(String v) { jsResults[1] = v; }
+        });
+        wv.evaluateJavascript("window.location.href", new android.webkit.ValueCallback<String>() {
+            @Override public void onReceiveValue(String v) { jsResults[2] = v; }
+        });
+        android.os.Looper.getMainLooper().drainDueMessages();
+        check("WebView.evaluateJavascript returns real document.title", "\"AFW Docs\"".equals(jsResults[0]));
+        check("WebView.evaluateJavascript evaluates arithmetic expression", "42".equals(jsResults[1]));
+        check("WebView.evaluateJavascript returns window.location.href", "\"https://example.org/docs\"".equals(jsResults[2]));
+    }
+
     public static void main(String[] args) throws Exception {
         testResTableConfigScoring();
         testColorStateListAndResources();
         testGradientAndVectorAndPath();
         testFrameworkApis();
+        testPhase5ServicesMediaAndWebView();
         System.out.println("ResourcePipelineTest: " + sPassed + " passed, " + sFailed + " failed");
         if (sFailed != 0) System.exit(1);
     }

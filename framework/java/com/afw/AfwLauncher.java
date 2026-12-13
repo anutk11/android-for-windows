@@ -252,12 +252,13 @@ public final class AfwLauncher {
                     }
                 }
             };
+            Looper ml = Looper.getMainLooper();
             if (e.scheduler != null) {
                 e.scheduler.post(r);
-            } else if (Thread.currentThread() == Looper.getMainLooper().getThread()) {
+            } else if (ml == null || !ml.getThread().isAlive() || Thread.currentThread() == ml.getThread()) {
                 r.run();
             } else {
-                new android.os.Handler(Looper.getMainLooper()).post(r);
+                new android.os.Handler(ml).post(r);
             }
         }
     }
