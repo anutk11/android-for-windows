@@ -102,6 +102,10 @@ public final class Looper {
         }
     }
 
+    /** Host integration seam: legacy polling behavior before A3. */
+    public long millisUntilNextWork() { return 16; }
+    public void setHostWakeCallback(Runnable callback) {}
+
     public void drainDueMessages() { drainDueMessagesAndReportWork(); }
 
     /** Host render loop: true only if a message or an idle callback actually ran. */

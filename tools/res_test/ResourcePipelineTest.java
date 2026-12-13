@@ -554,6 +554,7 @@ public final class ResourcePipelineTest {
         ViewDirtyRegression.run();
         FrameDeadlineRegression.run();
         SetterDispatchRegression.run();
+        IdleDeadlineRegression.run();
         System.out.println("ResourcePipelineTest: " + sPassed + " passed, " + sFailed + " failed");
         if (sFailed != 0) System.exit(1);
     }
@@ -842,5 +843,52 @@ final class SetterDispatchRegression {
         if (failures.length() != 0)
             throw new AssertionError("A1 setter dispatch regression:" + failures);
         System.out.println("A1_SETTER_DISPATCH_PASS");
+    }
+}
+
+/** A3: deadlines and wake notifications are tested without native scheduling jitter. */
+final class IdleDeadlineRegression {
+    private static void require(boolean ok, String message) {
+        if (!ok) throw new AssertionError("A3: " + message);
+    }
+    static void run() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread test = new Thread(() -> {
+            try {
+                android.os.Looper.prepare();
+                android.os.Looper l = android.os.Looper.myLooper();
+                android.os.Handler h = new android.os.Handler(l);
+                java.util.concurrent.atomic.AtomicInteger wakes = new java.util.concurrent.atomic.AtomicInteger();
+                l.setHostWakeCallback(wakes::incrementAndGet);
+                l.drainDueMessagesAndReportWork();
+                require(l.millisUntilNextWork() == -1, "empty queue must permit indefinite wait");
+                Runnable future = () -> {};
+                h.postDelayed(future, 60_000);
+                long delay = l.millisUntilNextWork();
+                require(delay > 0 && delay <= 60_000, "delayed work must expose deadline");
+                require(wakes.get() == 1, "enqueue must wake host");
+                h.removeCallbacks(future);
+                l.drainDueMessagesAndReportWork();
+                require(l.millisUntilNextWork() == -1 && wakes.get() == 2, "cancellation must wake and recompute");
+                h.post(() -> {});
+                require(l.millisUntilNextWork() == 0, "due message must not block");
+                require(l.drainDueMessagesAndReportWork(), "due message dispatched");
+                require(l.millisUntilNextWork() == -1, "drained queue must permit indefinite wait");
+                final int[] idle = {0};
+                l.getQueue().addIdleHandler(() -> { idle[0]++; return false; });
+                require(l.millisUntilNextWork() == 0, "new idle handler must be scheduled");
+                require(l.drainDueMessagesAndReportWork() && idle[0] == 1, "new idle handler ran");
+                require(l.millisUntilNextWork() == -1, "idle callback not repeatedly scheduled");
+                l.quit();
+                require(l.millisUntilNextWork() == 0, "quit must not block");
+                require(wakes.get() >= 5, "enqueue, cancel, idle registration and quit wake host");
+                l.setHostWakeCallback(null);
+            } catch (Throwable t) { failure.set(t); }
+        }, "A3-deadline-test");
+        test.start();
+        test.join(5000);
+        require(!test.isAlive(), "deadline test did not finish");
+        if (failure.get() != null) throw new AssertionError("A3 deadline regression", failure.get());
+        System.out.println("A3_LOOPER_DEADLINE_WAKE_PASS");
     }
 }
