@@ -197,6 +197,7 @@ public class View implements Drawable.Callback {
     protected boolean mActivated = false;
     protected boolean mLaidOut = false;
     protected boolean mLayoutRequested = true;
+    private volatile boolean mDirty = true;
     protected boolean mWillNotDraw = false;
     protected boolean mNestedScrollingEnabled = false;
     private boolean mSaveEnabled = true;
@@ -426,7 +427,7 @@ public class View implements Drawable.Callback {
     }
     public void onHoverChanged(boolean hovered) {}
     public boolean isInTouchMode() { return true; }
-    public boolean isDirty() { return false; }
+    public boolean isDirty() { return mDirty; }
     public boolean isTemporaryDetached() { return false; }
     public boolean isOpaque() { return false; }
     public boolean isInLayout() { return false; }
@@ -955,18 +956,28 @@ public class View implements Drawable.Callback {
         return false;
     }
 
-    public void invalidate() {}
-    public void invalidate(int l, int t, int r, int b) {}
-    public void invalidate(Rect dirty) {}
-    public void postInvalidate() {}
-    public void postInvalidateOnAnimation() {}
+    public void invalidate() {
+        // No region tracking: the software and display-list backends redraw
+        // the complete decor. Always propagate, even if a child is already
+        // dirty (e.g. an invisible child may not have been drawn).
+        for (View v = this; v != null; v = v.mParent) v.mDirty = true;
+    }
+    public void invalidate(int l, int t, int r, int b) { invalidate(); }
+    public void invalidate(Rect dirty) { invalidate(); }
+    public void postInvalidate() {
+        Looper main = Looper.getMainLooper();
+        if (main != null) new Handler(main).post(this::invalidate);
+        else invalidate();
+    }
+    public void postInvalidateOnAnimation() { postInvalidate(); }
     public void requestLayout() {
         mLayoutRequested = true;
+        invalidate();
         if (mParent != null && !mParent.isLayoutRequested()) {
             mParent.requestLayout();
         }
     }
-    public void forceLayout() { mLayoutRequested = true; }
+    public void forceLayout() { mLayoutRequested = true; invalidate(); }
 
     public boolean post(Runnable r) {
         return new Handler(Looper.getMainLooper()).post(r);
@@ -1202,6 +1213,9 @@ public class View implements Drawable.Callback {
     }
 
     public void draw(Canvas canvas) {
+        // Clear before callbacks: an invalidate() from onDraw or a child
+        // must remain pending for the next frame.
+        mDirty = false;
         if (mVisibility != VISIBLE) return;
         if (mBackground != null) {
             mBackground.setBounds(0, 0, getWidth(), getHeight());
