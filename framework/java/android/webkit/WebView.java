@@ -129,6 +129,10 @@ public class WebView extends AbsoluteLayout
     public WebView(Context context, AttributeSet attrs, int defStyleAttr) {
         this(context, attrs, defStyleAttr, 0);
     }
+    @Deprecated
+    public WebView(Context context, AttributeSet attrs, int defStyleAttr, boolean privateBrowsing) {
+        this(context, attrs, defStyleAttr, 0);
+    }
     public WebView(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
         super(context, attrs, defStyleAttr, defStyleRes);
         mBgPaint.setStyle(Paint.Style.FILL);
@@ -140,6 +144,40 @@ public class WebView extends AbsoluteLayout
         mLinkLinePaint.setColor(0xFF1D4ED8);
         mLinkLinePaint.setStrokeWidth(1f);
     }
+
+    public android.graphics.Bitmap getFavicon() { return null; }
+    public android.net.http.SslCertificate getCertificate() { return null; }
+    @Deprecated public float getScale() { return 1.0f; }
+    @Deprecated public void freeMemory() {}
+    public boolean isPrivateBrowsingEnabled() { return false; }
+
+    public WebBackForwardList copyBackForwardList() {
+        final List<String> snap = new ArrayList<>(mHistory);
+        final int idx = mHistoryIdx;
+        final String curTitle = mTitle != null ? mTitle : "";
+        return new WebBackForwardList() {
+            @Override public int getCurrentIndex() { return idx; }
+            @Override public int getSize() { return snap.size(); }
+            @Override public WebHistoryItem getCurrentItem() {
+                return (idx >= 0 && idx < snap.size()) ? getItemAtIndex(idx) : null;
+            }
+            @Override public WebHistoryItem getItemAtIndex(final int index) {
+                if (index < 0 || index >= snap.size()) return null;
+                final String u = snap.get(index);
+                final String t = (index == idx && !curTitle.isEmpty()) ? curTitle : u;
+                return new WebHistoryItem() {
+                    @Override public String getUrl() { return u; }
+                    @Override public String getOriginalUrl() { return u; }
+                    @Override public String getTitle() { return t; }
+                    @Override public android.graphics.Bitmap getFavicon() { return null; }
+                    @Override protected WebHistoryItem clone() { return this; }
+                };
+            }
+            @Override protected WebBackForwardList clone() { return this; }
+        };
+    }
+
+    public CharSequence getAccessibilityClassName() { return WebView.class.getName(); }
 
     @Override public void onGlobalFocusChanged(View oldFocus, View newFocus) {}
     @Override public void onChildViewAdded(View parent, View child) {}

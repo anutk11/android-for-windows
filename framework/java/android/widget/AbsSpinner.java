@@ -63,16 +63,22 @@ public abstract class AbsSpinner extends AdapterView<SpinnerAdapter> {
 
     public void setSelection(int position, boolean animate) {
         int count = getCount();
-        int next = (count > 0) ? Math.max(0, Math.min(count - 1, position)) : INVALID_POSITION;
+        final int next = (count > 0) ? Math.max(0, Math.min(count - 1, position)) : INVALID_POSITION;
         int prev = mSelectedPosition;
         setSelectedPositionInt(next);
         refreshSelectedView();
         if (next != prev && mOnItemSelectedListener != null) {
-            if (next >= 0) {
-                mOnItemSelectedListener.onItemSelected(this, getSelectedView(), next, getSelectedItemId());
-            } else {
-                mOnItemSelectedListener.onNothingSelected(this);
-            }
+            post(new Runnable() {
+                @Override public void run() {
+                    OnItemSelectedListener l = mOnItemSelectedListener;
+                    if (l == null) return;
+                    if (mSelectedPosition >= 0 && mSelectedPosition < getCount()) {
+                        l.onItemSelected(AbsSpinner.this, getSelectedView(), mSelectedPosition, getSelectedItemId());
+                    } else {
+                        l.onNothingSelected(AbsSpinner.this);
+                    }
+                }
+            });
         }
     }
 

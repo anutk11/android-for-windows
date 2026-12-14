@@ -107,7 +107,7 @@ public class AudioManager {
     public boolean isMusicActive() { return false; }
     public boolean isWiredHeadsetOn() { return false; }
     public boolean isBluetoothA2dpOn() { return false; }
-    public boolean isBluetoothScoOn() { return false; }
+    public boolean isBluetoothScoOn() { return mBluetoothScoOn; }
     public boolean isSpeakerphoneOn() { return mSpeakerphoneOn; }
     public void setSpeakerphoneOn(boolean on) { mSpeakerphoneOn = on; }
     public boolean isMicrophoneMute() { return mMicrophoneMute; }
@@ -151,9 +151,137 @@ public class AudioManager {
         return abandonAudioFocus(extractFocusListener(focusRequest));
     }
 
+    public static final int FX_KEY_CLICK = 0;
+    public static final int FX_FOCUS_NAVIGATION_UP = 1;
+    public static final int FX_FOCUS_NAVIGATION_DOWN = 2;
+    public static final int FX_FOCUS_NAVIGATION_LEFT = 3;
+    public static final int FX_FOCUS_NAVIGATION_RIGHT = 4;
+    public static final int FX_KEYPRESS_STANDARD = 5;
+    public static final int FX_KEYPRESS_SPACEBAR = 6;
+    public static final int FX_KEYPRESS_DELETE = 7;
+    public static final int FX_KEYPRESS_RETURN = 8;
+    public static final int FX_KEYPRESS_INVALID = 9;
+    public static final int FX_BACK = 10;
+
+    public static final int VIBRATE_TYPE_RINGER = 0;
+    public static final int VIBRATE_TYPE_NOTIFICATION = 1;
+    public static final int VIBRATE_SETTING_OFF = 0;
+    public static final int VIBRATE_SETTING_ON = 1;
+    public static final int VIBRATE_SETTING_ONLY_SILENT = 2;
+
+    public static final int ALLOW_CAPTURE_BY_ALL = 1;
+    public static final int ALLOW_CAPTURE_BY_SYSTEM = 2;
+    public static final int ALLOW_CAPTURE_BY_NONE = 3;
+
+    public static final int PLAYBACK_OFFLOAD_NOT_SUPPORTED = 0;
+    public static final int PLAYBACK_OFFLOAD_SUPPORTED = 1;
+    public static final int PLAYBACK_OFFLOAD_GAPLESS_SUPPORTED = 2;
+    public static final int DIRECT_PLAYBACK_NOT_SUPPORTED = 0;
+
+    public static abstract class AudioPlaybackCallback {
+        public AudioPlaybackCallback() {}
+        public void onPlaybackConfigChanged(java.util.List<AudioPlaybackConfiguration> configs) {}
+    }
+
+    public interface OnCommunicationDeviceChangedListener {
+        void onCommunicationDeviceChanged(AudioDeviceInfo device);
+    }
+
+    public interface OnModeChangedListener {
+        void onModeChanged(int mode);
+    }
+
+    private int mAllowedCapturePolicy = ALLOW_CAPTURE_BY_ALL;
+    private boolean mBluetoothScoOn = false;
+    private AudioDeviceInfo mCommDevice = null;
+    private final java.util.List<AudioDeviceCallback> mDeviceCallbacks = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final java.util.List<AudioPlaybackCallback> mPlaybackCallbacks = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final java.util.List<AudioRecordingCallback> mRecordingCallbacks = new java.util.concurrent.CopyOnWriteArrayList<>();
+
     public void registerMediaButtonEventReceiver(ComponentName eventReceiver) {}
     public void unregisterMediaButtonEventReceiver(ComponentName eventReceiver) {}
     public void dispatchMediaKeyEvent(KeyEvent keyEvent) {}
+
+    public void setStreamMute(int streamType, boolean state) {
+        if (state) setStreamVolume(streamType, 0, 0);
+        else if (mVolume == 0) setStreamVolume(streamType, 10, 0);
+    }
+    public void setStreamSolo(int streamType, boolean state) {}
+    public float getStreamVolumeDb(int streamType, int index, int deviceType) {
+        if (index <= 0) return Float.NEGATIVE_INFINITY;
+        return -40.0f * (1.0f - (Math.min(15, index) / 15.0f));
+    }
+    public boolean isVolumeGroupMuted(int groupId) { return mVolume == 0; }
+
+    public void playSoundEffect(int effectType) {}
+    public void playSoundEffect(int effectType, float volume) {}
+    public void loadSoundEffects() {}
+    public void unloadSoundEffects() {}
+
+    public int getVibrateSetting(int vibrateType) { return VIBRATE_SETTING_OFF; }
+    public void setVibrateSetting(int vibrateType, int vibrateSetting) {}
+    public boolean shouldVibrate(int vibrateType) { return false; }
+
+    public void startBluetoothSco() { mBluetoothScoOn = true; }
+    public void stopBluetoothSco() { mBluetoothScoOn = false; }
+    public void setBluetoothScoOn(boolean on) { mBluetoothScoOn = on; }
+    public boolean isBluetoothScoAvailableOffCall() { return false; }
+
+    public int getAllowedCapturePolicy() { return mAllowedCapturePolicy; }
+    public void setAllowedCapturePolicy(int capturePolicy) { mAllowedCapturePolicy = capturePolicy; }
+
+    public void registerAudioDeviceCallback(AudioDeviceCallback callback, android.os.Handler handler) {
+        if (callback != null && !mDeviceCallbacks.contains(callback)) {
+            mDeviceCallbacks.add(callback);
+        }
+    }
+    public void unregisterAudioDeviceCallback(AudioDeviceCallback callback) {
+        if (callback != null) mDeviceCallbacks.remove(callback);
+    }
+
+    public void registerAudioPlaybackCallback(AudioPlaybackCallback cb, android.os.Handler handler) {
+        if (cb != null && !mPlaybackCallbacks.contains(cb)) {
+            mPlaybackCallbacks.add(cb);
+        }
+    }
+    public void unregisterAudioPlaybackCallback(AudioPlaybackCallback cb) {
+        if (cb != null) mPlaybackCallbacks.remove(cb);
+    }
+
+    public void registerAudioRecordingCallback(AudioRecordingCallback cb, android.os.Handler handler) {
+        if (cb != null && !mRecordingCallbacks.contains(cb)) {
+            mRecordingCallbacks.add(cb);
+        }
+    }
+    public void unregisterAudioRecordingCallback(AudioRecordingCallback cb) {
+        if (cb != null) mRecordingCallbacks.remove(cb);
+    }
+
+    public java.util.List<AudioPlaybackConfiguration> getActivePlaybackConfigurations() {
+        return java.util.Collections.emptyList();
+    }
+    public java.util.List<AudioRecordingConfiguration> getActiveRecordingConfigurations() {
+        return java.util.Collections.emptyList();
+    }
+
+    public boolean setCommunicationDevice(AudioDeviceInfo device) { mCommDevice = device; return device != null; }
+    public void clearCommunicationDevice() { mCommDevice = null; }
+    public AudioDeviceInfo getCommunicationDevice() { return mCommDevice; }
+    public java.util.List<AudioDeviceInfo> getAvailableCommunicationDevices() {
+        return java.util.Collections.emptyList();
+    }
+    public java.util.List<AudioDeviceInfo> getAudioDevicesForAttributes(AudioAttributes attributes) {
+        return java.util.Collections.emptyList();
+    }
+    public void addOnCommunicationDeviceChangedListener(java.util.concurrent.Executor executor, OnCommunicationDeviceChangedListener listener) {}
+    public void removeOnCommunicationDeviceChangedListener(OnCommunicationDeviceChangedListener listener) {}
+    public void addOnModeChangedListener(java.util.concurrent.Executor executor, OnModeChangedListener listener) {}
+    public void removeOnModeChangedListener(OnModeChangedListener listener) {}
+
+    public static boolean isHapticPlaybackSupported() { return false; }
+    public static int getDirectPlaybackSupport(AudioFormat format, AudioAttributes attributes) { return DIRECT_PLAYBACK_NOT_SUPPORTED; }
+    public static int getPlaybackOffloadSupport(AudioFormat format, AudioAttributes attributes) { return PLAYBACK_OFFLOAD_NOT_SUPPORTED; }
+    public static boolean isOffloadedPlaybackSupported(AudioFormat format, AudioAttributes attributes) { return false; }
 
     public AudioDeviceInfo[] getDevices(int flags) { return new AudioDeviceInfo[0]; }
     public String getProperty(String key) {
