@@ -589,7 +589,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public int getScrollX() { return mScrollX; }
     public int getScrollY() { return mScrollY; }
     public void scrollTo(int x, int y) { if (mScrollX != x || mScrollY != y) { mScrollX = x; mScrollY = y; invalidate(); } }
-    public void scrollBy(int x, int y) { mScrollX += x; mScrollY += y; }
+    public void scrollBy(int x, int y) { if (x != 0 || y != 0) { mScrollX += x; mScrollY += y; markDirtyForFrame(); } }
     public void computeScroll() {}
     public static final int SCROLLBAR_POSITION_DEFAULT = 0;
     public static final int SCROLLBAR_POSITION_LEFT = 1;
@@ -973,7 +973,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
 
     public void invalidate() { markDirtyForFrame(); }
 
-    private void markDirtyForFrame() {
+    protected final void markDirtyForFrame() {
         // No region tracking: the software and display-list backends redraw
         // the complete decor. Always propagate, even if a child is already
         // dirty (e.g. an invisible child may not have been drawn).

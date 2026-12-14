@@ -56,8 +56,8 @@ public abstract class AbsSeekBar extends ProgressBar {
     public void setThumbTintBlendMode(BlendMode blendMode) { mThumbTintBlendMode = blendMode; invalidate(); }
     public BlendMode getThumbTintBlendMode() { return mThumbTintBlendMode; }
     public int getThumbOffset() { return mThumbOffset; }
-    public void setThumbOffset(int thumbOffset) { mThumbOffset = thumbOffset; }
-    public void setSplitTrack(boolean splitTrack) { mSplitTrack = splitTrack; }
+    public void setThumbOffset(int thumbOffset) { mThumbOffset = thumbOffset; markDirtyForFrame(); }
+    public void setSplitTrack(boolean splitTrack) { mSplitTrack = splitTrack; markDirtyForFrame(); }
     public boolean getSplitTrack() { return mSplitTrack; }
     public void setTickMark(Drawable tickMark) { mTickMark = tickMark; invalidate(); }
     public Drawable getTickMark() { return mTickMark; }
@@ -65,7 +65,7 @@ public abstract class AbsSeekBar extends ProgressBar {
     public ColorStateList getTickMarkTintList() { return mTickMarkTintList; }
     public void setTickMarkTintMode(PorterDuff.Mode tintMode) { mTickMarkTintMode = tintMode; }
     public PorterDuff.Mode getTickMarkTintMode() { return mTickMarkTintMode; }
-    public void setTickMarkTintBlendMode(BlendMode blendMode) { mTickMarkTintBlendMode = blendMode; }
+    public void setTickMarkTintBlendMode(BlendMode blendMode) { mTickMarkTintBlendMode = blendMode; markDirtyForFrame(); }
     public BlendMode getTickMarkTintBlendMode() { return mTickMarkTintBlendMode; }
     public void setKeyProgressIncrement(int increment) { mKeyProgressIncrement = Math.abs(increment); }
     public int getKeyProgressIncrement() { return mKeyProgressIncrement; }

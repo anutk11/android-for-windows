@@ -26,16 +26,17 @@ public class RatingBar extends AbsSeekBar {
 
     public void setOnRatingBarChangeListener(OnRatingBarChangeListener listener) { mListener = listener; }
     public OnRatingBarChangeListener getOnRatingBarChangeListener() { return mListener; }
-    public void setIsIndicator(boolean isIndicator) { mIsIndicator = isIndicator; }
+    public void setIsIndicator(boolean isIndicator) { if (mIsIndicator != isIndicator) { mIsIndicator = isIndicator; markDirtyForFrame(); } }
     public boolean isIndicator() { return mIsIndicator; }
-    public void setNumStars(int numStars) { mNumStars = Math.max(1, numStars); }
+    public void setNumStars(int numStars) { int next = Math.max(1, numStars); if (mNumStars != next) { mNumStars = next; requestLayout(); } }
     public int getNumStars() { return mNumStars; }
     public void setRating(float rating) {
-        mRating = Math.max(0f, Math.min(mNumStars, rating));
+        float next = Math.max(0f, Math.min(mNumStars, rating));
+        if (Float.compare(mRating, next) != 0) { mRating = next; markDirtyForFrame(); }
         if (mListener != null) mListener.onRatingChanged(this, mRating, false);
     }
     public float getRating() { return mRating; }
-    public void setStepSize(float stepSize) { if (stepSize > 0f) mStepSize = stepSize; }
+    public void setStepSize(float stepSize) { if (stepSize > 0f && mStepSize != stepSize) { mStepSize = stepSize; markDirtyForFrame(); } }
     public float getStepSize() { return mStepSize; }
 
     @Override
