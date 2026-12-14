@@ -983,6 +983,33 @@ public final class ResourcePipelineTest {
             && "Cancel".equals(sysRes.getString(0x01040000))
             && "00:00".equals(sysRes.getString(0x01040338, 0, 0))
             && "1:02:03".equals(sysRes.getString(0x01040337, 1, 2, 3)));
+
+        // 7. Pure-Java AudioEffect / Equalizer / BassBoost / Virtualizer / LoudnessEnhancer / PresetReverb
+        android.media.audiofx.Equalizer eq = new android.media.audiofx.Equalizer(0, 1);
+        eq.setEnabled(true);
+        eq.usePreset((short) 9); // Rock
+        short bands = eq.getNumberOfBands();
+        eq.setBandLevel((short) 0, (short) 450);
+        android.media.audiofx.Equalizer.Settings eqSettings = eq.getProperties();
+        android.media.audiofx.Equalizer.Settings parsedEq = new android.media.audiofx.Equalizer.Settings(eqSettings.toString());
+        android.media.audiofx.BassBoost bb = new android.media.audiofx.BassBoost(0, 1);
+        bb.setStrength((short) 700);
+        android.media.audiofx.LoudnessEnhancer le = new android.media.audiofx.LoudnessEnhancer(1);
+        le.setTargetGain(250);
+        android.media.audiofx.PresetReverb pr = new android.media.audiofx.PresetReverb(0, 1);
+        pr.setPreset(android.media.audiofx.PresetReverb.PRESET_LARGEHALL);
+        check("Pure-Java AudioEffect/Equalizer/BassBoost/LoudnessEnhancer/PresetReverb work without native audioeffect_jni",
+            eq.getEnabled() && bands == 5 && eq.getBandLevel((short) 0) == 450
+            && "Rock".equals(eq.getPresetName((short) 9))
+            && parsedEq.numBands == 5 && parsedEq.bandLevels[0] == 450
+            && bb.getRoundedStrength() == 700
+            && le.getTargetGain() == 250f
+            && pr.getPreset() == android.media.audiofx.PresetReverb.PRESET_LARGEHALL
+            && android.media.audiofx.AudioEffect.queryEffects().length >= 5);
+        eq.release();
+        bb.release();
+        le.release();
+        pr.release();
     }
 
     public static final class TestBindService extends android.app.Service {
