@@ -1032,6 +1032,7 @@ public final class ResourcePipelineTest {
         FrameDeadlineRegression.run();
         SetterDispatchRegression.run();
         IdleDeadlineRegression.run();
+        WidgetDirtyRegression.run();
         System.out.println("ResourcePipelineTest: " + sPassed + " passed, " + sFailed + " failed");
         if (sFailed != 0) System.exit(1);
     }
@@ -1367,5 +1368,75 @@ final class IdleDeadlineRegression {
         require(!test.isAlive(), "deadline test did not finish");
         if (failure.get() != null) throw new AssertionError("A3 deadline regression", failure.get());
         System.out.println("A3_LOOPER_DEADLINE_WAKE_PASS");
+    }
+}
+
+// Run only the A1 regression when overlaying a pre-Phase-5 production class.
+// The normal CI invocation still runs every Phase 5 and A1-A5 test.
+final class A1NegativeEntry {
+    public static void main(String[] args) { ViewDirtyRegression.run(); }
+}
+
+/** Post-rebase widget mutations must wake the clean decor. */
+final class WidgetDirtyRegression {
+    private static void require(boolean b, String msg) {
+        if (!b) throw new AssertionError("A1 widget: " + msg);
+    }
+    private static void clean(android.view.View root, Canvas canvas) {
+        int s = android.view.View.MeasureSpec.makeMeasureSpec(100, android.view.View.MeasureSpec.EXACTLY);
+        root.measure(s, s);
+        root.layout(0, 0, 100, 100);
+        root.draw(canvas);
+        require(!root.isDirty(), "fixture clean after draw");
+    }
+    static void run() {
+        android.widget.FrameLayout root = new android.widget.FrameLayout(null);
+        android.widget.ProgressBar bar = new android.widget.ProgressBar(null);
+        android.widget.SeekBar seek = new android.widget.SeekBar(null);
+        android.widget.RatingBar rating = new android.widget.RatingBar(null);
+        android.widget.Toolbar toolbar = new android.widget.Toolbar(null);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(null);
+        android.view.View tall = new android.view.View(null) {
+            @Override protected void onMeasure(int w, int h) { setMeasuredDimension(100, 300); }
+        };
+        scroll.addView(tall);
+        root.addView(bar); root.addView(seek); root.addView(rating); root.addView(toolbar); root.addView(scroll);
+        Canvas canvas = new Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888));
+        clean(root, canvas);
+        StringBuilder failed = new StringBuilder();
+        bar.setProgress(25); if (!root.isDirty()) failed.append(" progress");
+        clean(root, canvas);
+        bar.setSecondaryProgress(50); if (!root.isDirty()) failed.append(" secondary");
+        clean(root, canvas);
+        bar.setMax(200); if (!root.isDirty()) failed.append(" max");
+        clean(root, canvas);
+        bar.setMin(5); if (!root.isDirty()) failed.append(" min");
+        clean(root, canvas);
+        bar.setIndeterminate(true); if (!root.isDirty()) failed.append(" indeterminate");
+        clean(root, canvas);
+        bar.setProgressDrawable(new android.graphics.drawable.ColorDrawable(0xff123456));
+        if (!root.isDirty()) failed.append(" progress-drawable");
+        clean(root, canvas);
+        seek.onTouchEvent(android.view.MotionEvent.obtain(0, 0, android.view.MotionEvent.ACTION_DOWN, 70, 30, 0));
+        if (!root.isDirty() || seek.getProgress() == 0) failed.append(" seek-touch");
+        clean(root, canvas);
+        if (!scroll.dispatchMouseWheel(10, 10, 20) || !root.isDirty()) failed.append(" scroll-wheel");
+        clean(root, canvas);
+        scroll.dispatchTouchEvent(android.view.MotionEvent.obtain(0, 0, android.view.MotionEvent.ACTION_DOWN, 10, 70, 0));
+        scroll.dispatchTouchEvent(android.view.MotionEvent.obtain(0, 10, android.view.MotionEvent.ACTION_MOVE, 10, 20, 0));
+        if (!root.isDirty()) failed.append(" scroll-drag");
+        clean(root, canvas);
+        scroll.scrollTo(0, 110); if (!root.isDirty() || scroll.getScrollY() != 110) failed.append(" scroll-programmatic");
+        clean(root, canvas);
+        rating.setRating(3); if (!root.isDirty()) failed.append(" rating");
+        clean(root, canvas);
+        toolbar.setTitle("Updated"); if (!root.isDirty()) failed.append(" toolbar-title");
+        clean(root, canvas);
+        toolbar.setSubtitle("Subtitle"); if (!root.isDirty()) failed.append(" toolbar-subtitle");
+        clean(root, canvas);
+        toolbar.setNavigationIcon(new android.graphics.drawable.ColorDrawable(0xff112233));
+        if (!root.isDirty()) failed.append(" toolbar-navigation");
+        if (failed.length() != 0) throw new AssertionError("A1 widget dirty regression:" + failed);
+        System.out.println("A1_WIDGET_DIRTY_PASS");
     }
 }

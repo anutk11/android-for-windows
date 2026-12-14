@@ -21,7 +21,7 @@ negative() {
     git show "$revision:$source" > "$dir/src/${source##*/}"
     javac --release 8 -Xlint:-options -cp "out/fw_cls:$android_jar:out/res_stubs_cls" -d "$dir/classes" "$dir/src/${source##*/}"
     local rc=0
-    java -cp "$dir/classes:$base_cp" ResourcePipelineTest > "$dir/result.log" 2>&1 || rc=$?
+    java -cp "$dir/classes:$base_cp" A1NegativeEntry > "$dir/result.log" 2>&1 || rc=$?
     if [ "$rc" -ne 1 ] || ! grep -Fq "java.lang.AssertionError: A1: $expected" "$dir/result.log"; then
         cat "$dir/result.log"
         echo "A1 negative $name did not fail for the required reason (exit=$rc)" >&2
