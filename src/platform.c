@@ -1077,6 +1077,29 @@ void afw_os_event_destroy(afw_os_event ev) {
     if (ev) CloseHandle((HANDLE)ev);
 }
 
+typedef struct { void (*release)(void *); void *ctx; } arm64_tsd_slot;
+static INIT_ONCE g_arm64_tsd_once = INIT_ONCE_STATIC_INIT;
+static DWORD g_arm64_tsd_fls = FLS_OUT_OF_INDEXES;
+static VOID WINAPI win_arm64_tsd_dtor(PVOID p) {
+    arm64_tsd_slot *s = (arm64_tsd_slot *)p;
+    if (s) { s->release(s->ctx); free(s); }
+}
+static BOOL CALLBACK win_arm64_tsd_init(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
+    g_arm64_tsd_fls = FlsAlloc(win_arm64_tsd_dtor);
+    return g_arm64_tsd_fls != FLS_OUT_OF_INDEXES;
+}
+int afw_os_arm64_tsd_set(void (*release_cb)(void *), void *ctx) {
+    if (!release_cb || !ctx ||
+        !InitOnceExecuteOnce(&g_arm64_tsd_once, win_arm64_tsd_init, NULL, NULL) ||
+        FlsGetValue(g_arm64_tsd_fls)) return -1;
+    arm64_tsd_slot *s = (arm64_tsd_slot *)malloc(sizeof *s);
+    if (!s) return -1;
+    s->release = release_cb; s->ctx = ctx;
+    if (!FlsSetValue(g_arm64_tsd_fls, s)) { free(s); return -1; }
+    return 0;
+}
+
 static INIT_ONCE g_ctx_fls_once = INIT_ONCE_STATIC_INIT;
 static DWORD g_ctx_fls = FLS_OUT_OF_INDEXES;
 static void (*g_ctx_fls_cb)(void *);
@@ -1195,6 +1218,9 @@ int afw_os_dtv_fls_set(void (*release_cb)(void *), void *dtv) {
 
 void afw_os_wake_address_all(void *addr) {
     WakeByAddressAll(addr);
+}
+void afw_os_wait_i32_100ms(int32_t *addr, int32_t expected) {
+    (void)WaitOnAddress((volatile void *)addr, &expected, sizeof expected, 100);
 }
 
 void afw_os_exit_thread(int code) {
@@ -1611,6 +1637,7 @@ int afw_os_rename_replace(const char *src_utf8, const char *dst_utf8) {
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 int afw_check_security(void) { return 0; }
@@ -2043,6 +2070,28 @@ void afw_os_event_destroy(afw_os_event ev) {
     free(e);
 }
 
+typedef struct { void (*release)(void *); void *ctx; } arm64_tsd_slot;
+static pthread_once_t g_arm64_tsd_once = PTHREAD_ONCE_INIT;
+static pthread_key_t g_arm64_tsd_key;
+static int g_arm64_tsd_ok;
+static void posix_arm64_tsd_dtor(void *p) {
+    arm64_tsd_slot *s = (arm64_tsd_slot *)p;
+    if (s) { s->release(s->ctx); free(s); }
+}
+static void posix_arm64_tsd_init(void) {
+    g_arm64_tsd_ok = pthread_key_create(&g_arm64_tsd_key, posix_arm64_tsd_dtor) == 0;
+}
+int afw_os_arm64_tsd_set(void (*release_cb)(void *), void *ctx) {
+    if (!release_cb || !ctx) return -1;
+    pthread_once(&g_arm64_tsd_once, posix_arm64_tsd_init);
+    if (!g_arm64_tsd_ok || pthread_getspecific(g_arm64_tsd_key)) return -1;
+    arm64_tsd_slot *s = (arm64_tsd_slot *)malloc(sizeof *s);
+    if (!s) return -1;
+    s->release = release_cb; s->ctx = ctx;
+    if (pthread_setspecific(g_arm64_tsd_key, s)) { free(s); return -1; }
+    return 0;
+}
+
 static pthread_once_t g_ctx_key_once = PTHREAD_ONCE_INIT;
 static pthread_key_t g_ctx_key;
 static int g_ctx_key_ok;
@@ -2158,6 +2207,10 @@ int afw_os_dtv_fls_set(void (*release_cb)(void *), void *dtv) {
 
 void afw_os_wake_address_all(void *addr) {
     (void)syscall(SYS_futex, addr, 1 /* FUTEX_WAKE */, INT_MAX, NULL, NULL, 0);
+}
+void afw_os_wait_i32_100ms(int32_t *addr, int32_t expected) {
+    struct timespec timeout = {0, 100000000};
+    (void)syscall(SYS_futex, addr, 0 /* FUTEX_WAIT */, expected, &timeout, NULL, 0);
 }
 
 void afw_os_exit_thread(int code) {

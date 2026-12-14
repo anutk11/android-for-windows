@@ -169,6 +169,8 @@ void      afw_os_event_signal(afw_os_event ev);
 void      afw_os_event_wait(afw_os_event ev);
 void      afw_os_event_destroy(afw_os_event ev);
 int       afw_os_thread_ctx_fls_set(void (*release_cb)(void *), void *ctx);
+/* Independent ARM64 TSD cleanup slot; one registration per host thread. */
+int       afw_os_arm64_tsd_set(void (*release_cb)(void *), void *ctx);
 void      afw_os_atomic_store_i32(void *addr, int32_t val);
 int32_t   afw_os_atomic_xchg_i32(int32_t *addr, int32_t val);
 int32_t   afw_os_atomic_add_i32(int32_t *addr, int32_t delta);
@@ -178,6 +180,8 @@ uintptr_t afw_os_atomic_xchg_uptr(uintptr_t *addr, uintptr_t val);
 void      afw_os_atomic_store_uptr(uintptr_t *addr, uintptr_t val);
 uintptr_t afw_os_atomic_load_uptr(const uintptr_t *addr);
 void      afw_os_wake_address_all(void *addr);
+/* Wait while an aligned word equals expected, for at most 100 ms. */
+void      afw_os_wait_i32_100ms(int32_t *addr, int32_t expected);
 void      afw_os_exit_thread(int code);
 int       afw_os_clone_supported(void);
 void      afw_os_clone_enter_bionic(afw_os_clone_trampoline *t);

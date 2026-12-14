@@ -643,6 +643,13 @@ public class Canvas {
 
     public void drawRect(float l, float t, float r, float b, Paint p) {
         if (p == null) return;
+        if (p.getPathEffect() instanceof DashPathEffect && p.getStyle() != Paint.Style.FILL &&
+                p.getBlendMode() != BlendMode.CLEAR && p.getBlendMode() != BlendMode.SRC) {
+            Path path = new Path();
+            path.addRect(l, t, r, b, Path.Direction.CW);
+            drawPath(path, p);
+            return;
+        }
         BlendMode bm = p.getBlendMode();
         boolean isClear = (bm == BlendMode.CLEAR);
         if (mDisplayList != null) {
@@ -718,6 +725,12 @@ public class Canvas {
 
     public void drawRoundRect(float l, float t, float r, float b, float rx, float ry, Paint p) {
         if (p == null) return;
+        if (p.getPathEffect() instanceof DashPathEffect && p.getStyle() != Paint.Style.FILL) {
+            Path path = new Path();
+            path.addRoundRect(l, t, r, b, rx, ry, Path.Direction.CW);
+            drawPath(path, p);
+            return;
+        }
         if (mDisplayList != null) {
             int color = p.getColor();
             if (((color >>> 24) & 0xFF) == 0) return;
@@ -770,6 +783,12 @@ public class Canvas {
 
     public void drawCircle(float cx, float cy, float radius, Paint p) {
         if (p == null || radius <= 0f) return;
+        if (p.getPathEffect() instanceof DashPathEffect && p.getStyle() != Paint.Style.FILL) {
+            Path path = new Path();
+            path.addCircle(cx, cy, radius, Path.Direction.CW);
+            drawPath(path, p);
+            return;
+        }
         if (mDisplayList != null) {
             int color = p.getColor();
             if (((color >>> 24) & 0xFF) == 0) return;
@@ -812,6 +831,12 @@ public class Canvas {
 
     public void drawOval(float left, float top, float right, float bottom, Paint paint) {
         if (paint == null) return;
+        if (paint.getPathEffect() instanceof DashPathEffect && paint.getStyle() != Paint.Style.FILL) {
+            Path path = new Path();
+            path.addOval(left, top, right, bottom, Path.Direction.CW);
+            drawPath(path, paint);
+            return;
+        }
         if (mDisplayList != null) {
             int color = paint.getColor();
             if (((color >>> 24) & 0xFF) == 0) return;
@@ -911,6 +936,14 @@ public class Canvas {
 
     public void drawLine(float x0, float y0, float x1, float y1, Paint p) {
         if (p == null) return;
+        if (p.getPathEffect() instanceof DashPathEffect) {
+            Path path = new Path();
+            path.moveTo(x0, y0); path.lineTo(x1, y1);
+            Paint stroke = new Paint(p);
+            stroke.setStyle(Paint.Style.STROKE);
+            drawPath(path, stroke);
+            return;
+        }
         if (mDisplayList != null) {
             int color = p.getColor();
             if (((color >>> 24) & 0xFF) == 0) return;
@@ -983,6 +1016,20 @@ public class Canvas {
 
     public void drawPath(Path path, Paint p) {
         if (path == null || p == null || path.mCmds.isEmpty()) return;
+        if (p.getPathEffect() instanceof DashPathEffect && p.getStyle() != Paint.Style.FILL) {
+            Paint plain = new Paint(p);
+            plain.setPathEffect(null);
+            if (p.getStyle() == Paint.Style.FILL_AND_STROKE) {
+                plain.setStyle(Paint.Style.FILL);
+                drawPath(path, plain);
+            }
+            plain.setStyle(Paint.Style.STROKE);
+            Path dashed = ((DashPathEffect)p.getPathEffect()).apply(path);
+            if (dashed != null) drawPath(dashed, plain);
+            return;
+        }
+        // The software stroke path calls drawLine below. A fill-only effect
+        // must not accidentally recurse into the dashed line implementation.
         int color = p.getColor();
         if (((color >>> 24) & 0xFF) == 0) return;
         if (mDisplayList != null) {

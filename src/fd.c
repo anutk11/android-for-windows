@@ -84,7 +84,7 @@ _Static_assert(offsetof(afw_lnx_flock, l_pid) == 24, "l_pid offset");
 
 #include <stdlib.h>
 
-enum { FD_NONE = 0, FD_STDIO = 1, FD_FILE = 2, FD_DEVNULL = 3, FD_MEMBUF = 4 };
+enum { FD_NONE = 0, FD_STDIO = 1, FD_FILE = 2, FD_DEVNULL = 3, FD_MEMBUF = 4, FD_URANDOM = 5 };
 
 typedef struct {
     int         kind;
@@ -144,6 +144,7 @@ static int is_proc_maps_path(const char *path) {
  * Returns FD_DEVNULL, FD_MEMBUF (setting *buf_out and *len_out), or 0 for real OS path. */
 static int match_virtual_path(const char *path, const char **buf_out, size_t *len_out) {
     if (strcmp(path, "/dev/null") == 0) return FD_DEVNULL;
+    if (strcmp(path, "/dev/urandom") == 0) return FD_URANDOM;
     if (strcmp(path, "/proc/self/cmdline") == 0) {
         if (buf_out) *buf_out = g_proc_cmdline;
         if (len_out) *len_out = sizeof(g_proc_cmdline) - 1;
@@ -272,7 +273,7 @@ int64_t afw_fd_openat(int64_t dirfd, const char *path, int64_t flags, uint64_t m
     }
     if (vkind != 0) {
         if (flags & AFW_O_DIRECTORY) { if (vowned) free((void *)vbuf); return -20; } /* ENOTDIR */
-        if (vkind == FD_MEMBUF && acc != AFW_O_RDONLY) { if (vowned) free((void *)vbuf); return -13; } /* EACCES */
+        if ((vkind == FD_MEMBUF || vkind == FD_URANDOM) && acc != AFW_O_RDONLY) { if (vowned) free((void *)vbuf); return -13; } /* EACCES */
         afw_fd_lock();
         fds_ensure_init();
         for (i = 0; i < AFW_MAX_FDS; i++) {
@@ -372,6 +373,12 @@ int64_t afw_fd_read(int64_t fd, void *buf, uint64_t len) {
         r = chunk ? afw_os_read(g_fds[fd].os, buf, chunk) : 0;
         afw_fd_unlock();
         return r;
+    }
+    if (kind == FD_URANDOM) {
+        /* No descriptor state is consumed by a random read. Do not hold
+         * the table lock during the OS CSPRNG call. */
+        afw_fd_unlock();
+        return chunk && afw_random_bytes(buf, chunk) ? -5 : (int64_t)chunk;
     }
     if (kind == FD_DEVNULL) {
         afw_fd_unlock();
@@ -474,7 +481,7 @@ int64_t afw_fd_lseek(int64_t fd, int64_t off, int64_t whence) {
     fds_ensure_init();
     if (!valid_fd_locked(fd)) { afw_fd_unlock(); return -LNX_EBADF; }
     if (g_fds[fd].kind == FD_STDIO) { afw_fd_unlock(); return -LNX_ESPIPE; }
-    if (g_fds[fd].kind == FD_DEVNULL) { afw_fd_unlock(); return 0; }
+    if (g_fds[fd].kind == FD_DEVNULL || g_fds[fd].kind == FD_URANDOM) { afw_fd_unlock(); return 0; }
     if (g_fds[fd].kind == FD_MEMBUF) {
         int64_t base = (whence == AFW_SEEK_SET) ? 0
                      : (whence == AFW_SEEK_CUR) ? (int64_t)g_fds[fd].mem_pos
@@ -500,9 +507,9 @@ int64_t afw_fd_fstat(int64_t fd, void *statbuf) {
     if (!valid_fd_locked(fd)) { afw_fd_unlock(); return -LNX_EBADF; }
     if (g_fds[fd].kind == FD_STDIO) {
         rc = afw_os_stdio_stat(g_fds[fd].std_fd, &info);
-    } else if (g_fds[fd].kind == FD_DEVNULL) {
+    } else if (g_fds[fd].kind == FD_DEVNULL || g_fds[fd].kind == FD_URANDOM) {
         memset(&info, 0, sizeof info);
-        info.mode = 0020666u; /* S_IFCHR | 0666 */
+        info.mode = g_fds[fd].kind == FD_URANDOM ? 0020444u : 0020666u; /* S_IFCHR | 0666 */
         info.nlink = 1;
         rc = 0;
     } else if (g_fds[fd].kind == FD_MEMBUF) {
@@ -547,7 +554,7 @@ int64_t afw_fd_newfstatat(int64_t dirfd, const char *path, void *statbuf, int64_
     vkind = match_virtual_path(path, &vbuf, &vlen);
     if (vkind != 0) {
         memset(&info, 0, sizeof info);
-        info.mode = (vkind == FD_DEVNULL) ? 0020666u : 0100444u;
+        info.mode = vkind == FD_URANDOM ? 0020444u : (vkind == FD_DEVNULL ? 0020666u : 0100444u);
         info.nlink = 1;
         info.size = (vkind == FD_MEMBUF) ? (int64_t)vlen : 0;
         fill_lnx_stat(&info, &st);
@@ -700,6 +707,10 @@ int64_t afw_fd_pread(int64_t fd, void *buf, uint64_t len, int64_t off) {
     if (acc == AFW_O_WRONLY) { afw_fd_unlock(); return -LNX_EBADF; }
     kind = g_fds[fd].kind;
     if (kind == FD_STDIO) { afw_fd_unlock(); return -LNX_ESPIPE; }
+    if (kind == FD_URANDOM) {
+        afw_fd_unlock();
+        return chunk && afw_random_bytes(buf, chunk) ? -5 : (int64_t)chunk;
+    }
     if (kind == FD_DEVNULL) { afw_fd_unlock(); return 0; }
     if (kind == FD_MEMBUF) {
         size_t pos = (uint64_t)off < g_fds[fd].mem_len ? (size_t)off : g_fds[fd].mem_len;
@@ -757,7 +768,9 @@ int64_t afw_fd_faccessat(int64_t dirfd, const char *path, int64_t mode, int64_t 
     rc = check_dirfd(dirfd, path);
     if (rc != 0) return rc;
     if (is_afw_drv_root(path)) return (mode & 2) ? -13 : 0; /* read/exec ok, W_OK -> EACCES */
-    if (match_virtual_path(path, NULL, NULL) != 0) return 0;
+    int vkind = match_virtual_path(path, NULL, NULL);
+    if (vkind == FD_URANDOM) return (mode & 3) ? -13 : 0;
+    if (vkind != 0) return 0;
     rc = afw_os_stat(path, (flags & LNX_AT_SYMLINK_NOFOLLOW) != 0, &info);
     return rc == 0 ? 0 : rc;
 }

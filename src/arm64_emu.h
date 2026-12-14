@@ -19,9 +19,17 @@ typedef uint64_t (SYSV *afw_arm64_jni_cb)(int32_t slot, const uint64_t *xargs,
  * RELA, JMPREL, cross-library imports, and DT_INIT_ARRAY constructors).
  * Returns positive handle (> 0) on success, or negative error code. */
 SYSV int32_t afw_arm64_load(const char *path);
+/* Private, bounded sibling DT_NEEDED graph. Unload the root to release it. */
+SYSV int32_t afw_arm64_load_with_needed(const char *path);
 
 /* Unload a loaded ARM64 library handle and flush JIT code cache. */
 SYSV int32_t afw_arm64_unload(int32_t handle);
+/* Synchronous cleanup callback: runs only after unload preflight; nonzero retains graph. */
+typedef int32_t (SYSV *afw_arm64_unload_cb)(int32_t handle, void *user_data);
+SYSV int32_t afw_arm64_unload_with_hook(int32_t handle, afw_arm64_unload_cb callback, void *ud);
+/* Host native-binding lifetime pins; addresses must be file-backed PF_X. */
+SYSV int32_t afw_arm64_pin_native(int32_t handle, uint64_t addr);
+SYSV int32_t afw_arm64_unpin_native(int32_t handle);
 
 /* Find exported symbol address (guest virtual address == host address) or 0. */
 SYSV uint64_t afw_arm64_sym(int32_t handle, const char *name);
@@ -66,6 +74,21 @@ typedef struct {
 typedef int32_t (SYSV *afw_arm64_jni_raw_cb)(
     int32_t slot, const afw_arm64_call_args *frame,
     afw_arm64_call_result *result, void *user_data);
+
+/* With a non-null raw JNI callback, X0 normally receives the temporary
+ * guest JNIEnv. Set args.x[0] to this reserved entry selector to receive
+ * the stable guest JavaVM instead (JNI_OnLoad-style entry). The guest VM
+ * currently implements GetEnv on the calling, already-attached thread;
+ * it does not create/detach threads or destroy the host VM. Never retain
+ * the temporary guest JNIEnv across executions. */
+#define AFW_ARM64_RAW_VM_ENTRY UINT64_C(0xffff300000000001)
+
+// Internal raw callback selectors for libjnigraphics host calls.
+// Distinct from the real JNIEnv table (slots 0..255).
+#define AFW_ARM64_BITMAP_GET_INFO  256
+#define AFW_ARM64_BITMAP_LOCK      257
+#define AFW_ARM64_BITMAP_UNLOCK    258
+
 
 SYSV int32_t afw_arm64_exec_raw(uint64_t fn_addr,
                                 const afw_arm64_call_args *args,
