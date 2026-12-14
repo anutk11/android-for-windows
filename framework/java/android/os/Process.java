@@ -30,5 +30,8 @@ public class Process {
     public static void setThreadPriority(int tid, int priority) {}
     public static int getThreadPriority(int tid) { return THREAD_PRIORITY_DEFAULT; }
     public static void sendSignal(int pid, int signal) {}
-    public static void killProcess(int pid) { System.exit(0); }
+    public static void killProcess(int pid) {
+        System.err.println("[afw] Process.killProcess requested");
+        System.exit(0);
+    }
 }
