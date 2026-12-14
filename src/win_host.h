@@ -37,6 +37,8 @@ typedef struct {
 void afw_host_set_headless(int on);
 void afw_host_set_size(int width, int height);
 void afw_host_set_screenshot(const char *bmp_path);
+/* Finalize one requested screenshot after the last successful frame. */
+SYSV int32_t afw_host_finish_screenshot(void);
 void afw_host_add_inject_click(int x, int y);
 void afw_host_add_inject_swipe(int x1, int y1, int x2, int y2);
 void afw_host_set_auto_exit_ms(int ms);

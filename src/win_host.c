@@ -183,6 +183,8 @@ void afw_host_set_size(int w, int h) {
     if (w >= 64 && w <= 4096) { g_cfg_w = w; g_cfg_size_locked = 1; }
     if (h >= 64 && h <= 4096) { g_cfg_h = h; g_cfg_size_locked = 1; }
 }
+/* Legacy behavior for the regression: presents still write every frame. */
+SYSV int32_t afw_host_finish_screenshot(void) { return 0; }
 void afw_host_set_screenshot(const char *bmp_path) {
     if (!bmp_path) { g_screenshot_path[0] = '\0'; return; }
     snprintf(g_screenshot_path, sizeof g_screenshot_path, "%s", bmp_path);

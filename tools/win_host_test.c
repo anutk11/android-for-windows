@@ -92,6 +92,7 @@ int main(void) {
     check("frame count == 2", frames == 2);
     check("audio bytes == sizeof(pcm)", audio_bytes == (int64_t)sizeof pcm);
 
+    check("A4 finalize initial screenshot", afw_host_finish_screenshot() == 0);
     /* Verify written 32-bit BMP screenshot */
     {
         FILE *f = fopen(bmp, "rb");
@@ -399,6 +400,38 @@ int main(void) {
         afw_host_notify_gpu_frame(128, 96, NULL);
         check("A4 software after GPU size change succeeds", afw_host_present(pixels, 128, 96) == 0);
         check("A4 software after GPU frame copies", afw_host_software_copy_count() == before + 1);
+    }
+    /* A4 screenshot request must capture final pixels once, not per present. */
+    {
+        const char *shot = "afw_once_test.bmp";
+        FILE *f;
+        uint32_t px = 0;
+        remove(shot);
+        afw_host_set_screenshot(shot);
+        check("A4 first requested frame", afw_host_present(pixels, 128, 96) == 0);
+        f = fopen(shot, "rb");
+        check("A4 no BMP written before finalize", f == NULL);
+        if (f) fclose(f);
+        pixels[0] ^= 0x00010101u;
+        check("A4 final requested frame", afw_host_present(pixels, 128, 96) == 0);
+        check("A4 finalize screenshot succeeds", afw_host_finish_screenshot() == 0);
+        f = fopen(shot, "rb");
+        check("A4 final BMP contains last pixels", f && fseek(f, 54, SEEK_SET) == 0 &&
+              fread(&px, 4, 1, f) == 1 && px == pixels[0]);
+        if (f) fclose(f);
+        remove(shot);
+        check("A4 repeated finalize succeeds", afw_host_finish_screenshot() == 0);
+        check("A4 present after finalize succeeds", afw_host_present(pixels, 128, 96) == 0);
+        f = fopen(shot, "rb");
+        check("A4 consumed request never rewrites BMP", f == NULL);
+        if (f) fclose(f);
+        afw_host_set_screenshot(shot);
+        check("A4 new request finalizes", afw_host_finish_screenshot() == 0);
+        f = fopen(shot, "rb");
+        check("A4 same path can be requested again", f != NULL);
+        if (f) fclose(f);
+        afw_host_set_screenshot(NULL);
+        remove(shot);
     }
     printf("win_host_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
