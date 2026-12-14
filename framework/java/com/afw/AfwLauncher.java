@@ -57,6 +57,14 @@ public final class AfwLauncher {
 
     private AfwLauncher() {}
 
+    /** Internal host frame policy. A clean, unchanged tree needs no traversal. */
+    public static boolean needsFrame(View root, View previousRoot, boolean activityChanged,
+            boolean resized, boolean inputHandled, boolean messagesHandled, int width, int height) {
+        return activityChanged || resized || inputHandled || messagesHandled || root != previousRoot
+            || (root != null && (root.isDirty() || root.isLayoutRequested()
+                || root.getWidth() != width || root.getHeight() != height));
+    }
+
     public static ZipFile getApkZip() { return sApkZip; }
     public static String getApkPath() { return sApkPath; }
     public static File getDataDir() { return sDataDir; }
@@ -696,15 +704,28 @@ public final class AfwLauncher {
             int[] ev = new int[4];
             sRunning = true;
             Activity lastFocusedActivity = null;
+            Activity lastPresentedActivity = null;
+            View lastPresentedRoot = null;
             long frameDrawNsSum = 0L;
             int frameDrawCount = 0;
+            AfwFrameClock frameClock = new AfwFrameClock();
+            boolean timerFallbackReported = false;
+            long idleStartNs = 0, idleStartCpu = -1, idleWallNs = 0, idleCpuNs = 0;
+            boolean inIdle = false;
+            boolean idleMetricValid = true;
+            Looper mainLooper = Looper.getMainLooper();
+            mainLooper.setHostWakeCallback(() -> {
+                if (AfwHost.wakeEvents() < 0) throw new IllegalStateException("host wake failed");
+            });
 
-            while (sRunning && !sActivityStack.isEmpty()) {
+            while (sRunning && !sActivityStack.isEmpty() && !mainLooper.isQuitRequested()) {
                 Activity cur = sActivityStack.peek();
 
                 // 1. Pump all pending Win32 input / resize / quit events
                 boolean resized = false;
+                boolean inputHandled = false;
                 while (AfwHost.pollEvent(ev) != 0) {
+                    inputHandled = true;
                     int type = ev[0];
                     if (type == AfwHost.EV_QUIT) {
                         sRunning = false;
@@ -789,13 +810,40 @@ public final class AfwLauncher {
                 if (!sRunning) break;
 
                 // 2. Drain Android main Looper / Handler messages & posted Runnables
-                Looper.getMainLooper().drainDueMessages();
-                if (!sRunning || sActivityStack.isEmpty()) break;
+                boolean messagesHandled = mainLooper.drainDueMessagesAndReportWork();
+                if (!sRunning || sActivityStack.isEmpty() || mainLooper.isQuitRequested()) break;
                 cur = sActivityStack.peek();
 
                 // 3. Measure, layout, and draw the Activity's root View hierarchy
-                long frameT0 = System.nanoTime();
                 View root = cur.getWindow().getDecorView();
+                if (!needsFrame(root, lastPresentedRoot, cur != lastPresentedActivity,
+                        resized, inputHandled, messagesHandled, width, height)) {
+                    frameClock.reset();
+                    if (!inIdle) {
+                        idleStartNs = System.nanoTime();
+                        idleStartCpu = AfwHost.processCpuNanos();
+                        inIdle = true;
+                    }
+                    // Pending signals are retained in the native auto-reset event.
+                    // Queue deadline and dirty state can change between check and wait.
+                    long deadline = mainLooper.millisUntilNextWork();
+                    if (deadline != 0 && (root == null || (!root.isDirty() && !root.isLayoutRequested()))) {
+                        int waitResult = AfwHost.waitEvents(deadline);
+                        if (waitResult < 0) throw new IllegalStateException("host idle wait failed");
+                    }
+                    continue;
+                }
+                if (inIdle) {
+                    long endNs = System.nanoTime(), endCpu = AfwHost.processCpuNanos();
+                    long wall = endNs - idleStartNs;
+                    if (wall >= 0 && idleStartCpu >= 0 && endCpu >= idleStartCpu &&
+                            idleWallNs <= Long.MAX_VALUE - wall && idleCpuNs <= Long.MAX_VALUE - (endCpu - idleStartCpu)) {
+                        idleWallNs += wall;
+                        idleCpuNs += endCpu - idleStartCpu;
+                    } else idleMetricValid = false;
+                    inIdle = false;
+                }
+                long frameT0 = System.nanoTime();
                 if (root != null) {
                     boolean sizeChanged = (root.getWidth() != width || root.getHeight() != height);
                     boolean newlyFocused = (cur != lastFocusedActivity);
@@ -851,15 +899,45 @@ public final class AfwLauncher {
                 }
 
                 // 4. Present via Direct2D GPU DisplayList (zero readback) or software framebuffer
-                if (gpuActive) {
-                    dl.submit(width, height);
+                int presentResult = gpuActive
+                    ? dl.submit(width, height)
+                    : AfwHost.present(fb.getPixelsArray(), width, height);
+                if (presentResult == 0) {
+                    lastPresentedActivity = cur;
+                    lastPresentedRoot = root;
+                } else if (root != null) {
+                    root.invalidate(); // failed presentation must not consume pending redraw
                 } else {
-                    AfwHost.present(fb.getPixelsArray(), width, height);
+                    lastPresentedActivity = null;
                 }
                 frameDrawNsSum += (System.nanoTime() - frameT0);
                 frameDrawCount++;
-                AfwHost.sleepMs(16);
+                long remainingNs = frameClock.delayAfterFrame(frameT0, System.nanoTime());
+                if (remainingNs > 0) {
+                    int waitResult = AfwHost.waitNanos(remainingNs);
+                    if (waitResult < 0) throw new IllegalStateException("host frame wait failed");
+                    if (waitResult > 0 && !timerFallbackReported) {
+                        System.err.println("[afw] high-resolution timer unavailable; standard waitable timer");
+                        timerFallbackReported = true;
+                    }
+                }
             }
+
+            if (inIdle) {
+                long endNs = System.nanoTime(), endCpu = AfwHost.processCpuNanos();
+                long wall = endNs - idleStartNs;
+                if (wall >= 0 && idleStartCpu >= 0 && endCpu >= idleStartCpu &&
+                        idleWallNs <= Long.MAX_VALUE - wall && idleCpuNs <= Long.MAX_VALUE - (endCpu - idleStartCpu)) {
+                    idleWallNs += wall;
+                    idleCpuNs += endCpu - idleStartCpu;
+                } else idleMetricValid = false;
+            }
+            mainLooper.setHostWakeCallback(null);
+            if (idleMetricValid && idleWallNs > 0) {
+                System.out.printf(java.util.Locale.US,
+                    "[afw] idle metrics: idle_wall_ms=%.3f idle_cpu_pct=%.3f%n",
+                    idleWallNs / 1_000_000.0, 100.0 * idleCpuNs / idleWallNs);
+            } else System.out.println("[afw] idle metrics: unavailable");
 
             Activity topEnd = sActivityStack.isEmpty() ? null : sActivityStack.peek();
             if (topEnd != null && topEnd.getWindow() != null && topEnd.getWindow().getDecorView() != null) {
@@ -902,6 +980,8 @@ public final class AfwLauncher {
             }
             return 1;
         } finally {
+            Looper hostLooper = Looper.getMainLooper();
+            if (hostLooper != null) hostLooper.setHostWakeCallback(null);
             for (ZipFile sz : splitZips) {
                 try { sz.close(); } catch (Throwable ignored) {}
             }

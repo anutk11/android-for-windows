@@ -197,6 +197,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     protected boolean mActivated = false;
     protected boolean mLaidOut = false;
     protected boolean mLayoutRequested = true;
+    private volatile boolean mDirty = true;
     protected boolean mWillNotDraw = false;
     protected boolean mNestedScrollingEnabled = false;
     private boolean mSaveEnabled = true;
@@ -426,7 +427,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     }
     public void onHoverChanged(boolean hovered) {}
     public boolean isInTouchMode() { return true; }
-    public boolean isDirty() { return false; }
+    public boolean isDirty() { return mDirty; }
     public boolean isTemporaryDetached() { return false; }
     public boolean isOpaque() { return false; }
     public boolean isInLayout() { return false; }
@@ -515,24 +516,24 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void clearFocus() { mFocused = false; }
 
     public float getAlpha() { return mAlpha; }
-    public void setAlpha(float alpha) { mAlpha = alpha; }
+    public void setAlpha(float alpha) { if (mAlpha != alpha) { mAlpha = alpha; invalidate(); } }
     public float getTranslationX() { return mTranslationX; }
-    public void setTranslationX(float tx) { mTranslationX = tx; }
+    public void setTranslationX(float tx) { if (mTranslationX != tx) { mTranslationX = tx; invalidate(); } }
     public float getTranslationY() { return mTranslationY; }
-    public void setTranslationY(float ty) { mTranslationY = ty; }
+    public void setTranslationY(float ty) { if (mTranslationY != ty) { mTranslationY = ty; invalidate(); } }
     public float getTranslationZ() { return mTranslationZ; }
-    public void setTranslationZ(float tz) { mTranslationZ = tz; }
+    public void setTranslationZ(float tz) { if (mTranslationZ != tz) { mTranslationZ = tz; invalidate(); } }
     public float getScaleX() { return mScaleX; }
-    public void setScaleX(float sx) { mScaleX = sx; }
+    public void setScaleX(float sx) { if (mScaleX != sx) { mScaleX = sx; invalidate(); } }
     public float getScaleY() { return mScaleY; }
-    public void setScaleY(float sy) { mScaleY = sy; }
+    public void setScaleY(float sy) { if (mScaleY != sy) { mScaleY = sy; invalidate(); } }
     public float getRotation() { return mRotation; }
-    public void setRotation(float r) { mRotation = r; }
+    public void setRotation(float r) { if (mRotation != r) { mRotation = r; invalidate(); } }
     private float mRotationX, mRotationY, mPivotX, mPivotY;
     public float getRotationX() { return mRotationX; }
-    public void setRotationX(float rx) { mRotationX = rx; }
+    public void setRotationX(float rx) { if (mRotationX != rx) { mRotationX = rx; invalidate(); } }
     public float getRotationY() { return mRotationY; }
-    public void setRotationY(float ry) { mRotationY = ry; }
+    public void setRotationY(float ry) { if (mRotationY != ry) { mRotationY = ry; invalidate(); } }
     public float getPivotX() { return mPivotExplicitlySet ? mPivotX : getWidth() * 0.5f; }
     public void setPivotX(float pivotX) { mPivotX = pivotX; mPivotExplicitlySet = true; }
     public float getPivotY() { return mPivotExplicitlySet ? mPivotY : getHeight() * 0.5f; }
@@ -543,7 +544,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setY(float y) { setTranslationY(y - mTop); }
     public ViewPropertyAnimator animate() { return new ViewPropertyAnimator(this); }
     public float getElevation() { return mElevation; }
-    public void setElevation(float e) { mElevation = e; }
+    public void setElevation(float e) { if (mElevation != e) { mElevation = e; invalidate(); } }
     public void setZ(float z) { setTranslationZ(z - mElevation); }
     public float getZ() { return mElevation + mTranslationZ; }
     public static final int OVER_SCROLL_ALWAYS = 0;
@@ -587,7 +588,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
 
     public int getScrollX() { return mScrollX; }
     public int getScrollY() { return mScrollY; }
-    public void scrollTo(int x, int y) { mScrollX = x; mScrollY = y; }
+    public void scrollTo(int x, int y) { if (mScrollX != x || mScrollY != y) { mScrollX = x; mScrollY = y; invalidate(); } }
     public void scrollBy(int x, int y) { mScrollX += x; mScrollY += y; }
     public void computeScroll() {}
     public static final int SCROLLBAR_POSITION_DEFAULT = 0;
@@ -765,7 +766,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setPointerIcon(PointerIcon pointerIcon) { mPointerIcon = pointerIcon; }
     public PointerIcon getPointerIcon() { return mPointerIcon; }
     public int getBaseline() { return -1; }
-    @Override public void invalidateDrawable(Drawable drawable) {}
+    @Override public void invalidateDrawable(Drawable drawable) {
+        // A custom View.invalidate() may invalidate its own drawable. Do not
+        // virtually dispatch back into that override from a drawable callback.
+        markDirtyForFrame();
+    }
     @Override public void scheduleDrawable(Drawable who, Runnable what, long when) { post(what); }
     @Override public void unscheduleDrawable(Drawable who, Runnable what) { removeCallbacks(what); }
     public void unscheduleDrawable(Drawable who) {}
@@ -803,15 +808,17 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     protected int getSuggestedMinimumHeight() {
         return (mBackground == null) ? mMinHeight : Math.max(mMinHeight, mBackground.getMinimumHeight());
     }
-    public void setMinimumWidth(int w) { mMinWidth = w; }
-    public void setMinimumHeight(int h) { mMinHeight = h; }
+    public void setMinimumWidth(int w) { if (mMinWidth != w) { mMinWidth = w; requestLayout(); } }
+    public void setMinimumHeight(int h) { if (mMinHeight != h) { mMinHeight = h; requestLayout(); } }
     protected void onFinishInflate() {}
 
     public boolean isLayoutRtl() {
         return getLayoutDirection() == LAYOUT_DIRECTION_RTL;
     }
     public void setPadding(int l, int t, int r, int b) {
+        if (mPadLeft == l && mPadTop == t && mPadRight == r && mPadBottom == b) return;
         mPadLeft = l; mPadTop = t; mPadRight = r; mPadBottom = b;
+        requestLayout();
     }
     public void setPaddingRelative(int start, int top, int end, int bottom) {
         if (isLayoutRtl()) setPadding(end, top, start, bottom);
@@ -824,14 +831,23 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public int getPaddingStart() { return isLayoutRtl() ? mPadRight : mPadLeft; }
     public int getPaddingEnd() { return isLayoutRtl() ? mPadLeft : mPadRight; }
 
-    public void setBackgroundColor(int color) { mBackground = new ColorDrawable(color); }
+    public void setBackgroundColor(int color) { applyBackgroundDrawable(new ColorDrawable(color)); }
     public void setBackgroundResource(int resid) {
-        if (mContext != null) mBackground = mContext.getDrawable(resid);
+        if (mContext != null) applyBackgroundDrawable(mContext.getDrawable(resid));
     }
     public void setBackground(Drawable d) { setBackgroundDrawable(d); }
-    public void setBackgroundDrawable(Drawable d) {
+    public void setBackgroundDrawable(Drawable d) { applyBackgroundDrawable(d); }
+
+    // Do not add virtual dispatch between previously independent public setters.
+    private void applyBackgroundDrawable(Drawable d) {
+        if (mBackground == d) return;
+        if (mBackground != null && mBackground.getCallback() == this) mBackground.setCallback(null);
         mBackground = d;
-        if (d != null && d.isStateful()) d.setState(getDrawableState());
+        if (d != null) {
+            d.setCallback(this);
+            if (d.isStateful()) d.setState(getDrawableState());
+        }
+        requestLayout();
     }
     public Drawable getBackground() { return mBackground; }
     public void setBackgroundTintList(ColorStateList tint) {
@@ -846,7 +862,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (mBackground != null && mBackground.isStateful()) mBackground.setState(state);
         if (mForeground != null && mForeground.isStateful()) mForeground.setState(state);
     }
-    public void refreshDrawableState() { drawableStateChanged(); }
+    public void refreshDrawableState() { drawableStateChanged(); invalidate(); }
     public int[] getDrawableState() { return onCreateDrawableState(0); }
     public void jumpDrawablesToCurrentState() {
         if (mBackground != null) mBackground.jumpToCurrentState();
@@ -955,18 +971,32 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         return false;
     }
 
-    public void invalidate() {}
-    public void invalidate(int l, int t, int r, int b) {}
-    public void invalidate(Rect dirty) {}
-    public void postInvalidate() {}
-    public void postInvalidateOnAnimation() {}
+    public void invalidate() { markDirtyForFrame(); }
+
+    private void markDirtyForFrame() {
+        // No region tracking: the software and display-list backends redraw
+        // the complete decor. Always propagate, even if a child is already
+        // dirty (e.g. an invisible child may not have been drawn).
+        for (View v = this; v != null; v = v.mParent) v.mDirty = true;
+        Looper main = Looper.getMainLooper();
+        if (main != null) main.wakeHostForFrame();
+    }
+    public void invalidate(int l, int t, int r, int b) { invalidate(); }
+    public void invalidate(Rect dirty) { invalidate(); }
+    public void postInvalidate() {
+        Looper main = Looper.getMainLooper();
+        if (main != null) new Handler(main).post(this::invalidate);
+        else invalidate();
+    }
+    public void postInvalidateOnAnimation() { postInvalidate(); }
     public void requestLayout() {
         mLayoutRequested = true;
+        markDirtyForFrame();
         if (mParent != null && !mParent.isLayoutRequested()) {
             mParent.requestLayout();
         }
     }
-    public void forceLayout() { mLayoutRequested = true; }
+    public void forceLayout() { mLayoutRequested = true; invalidate(); }
 
     public boolean post(Runnable r) {
         return new Handler(Looper.getMainLooper()).post(r);
@@ -1202,6 +1232,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     }
 
     public void draw(Canvas canvas) {
+        // Clear before callbacks: an invalidate() from onDraw or a child
+        // must remain pending for the next frame.
+        mDirty = false;
         if (mVisibility != VISIBLE) return;
         if (mBackground != null) {
             mBackground.setBounds(0, 0, getWidth(), getHeight());

@@ -1027,7 +1027,345 @@ public final class ResourcePipelineTest {
         testFrameworkApis();
         testPhase5ServicesMediaAndWebView();
         testAospWidgetHierarchyAndAbiParity();
+        LooperIdleRegression.run();
+        ViewDirtyRegression.run();
+        FrameDeadlineRegression.run();
+        SetterDispatchRegression.run();
+        IdleDeadlineRegression.run();
         System.out.println("ResourcePipelineTest: " + sPassed + " passed, " + sFailed + " failed");
         if (sFailed != 0) System.exit(1);
+    }
+}
+
+/** A5: exercise the actual framework Looper with a real JVM thread. */
+final class LooperIdleRegression {
+    private static void require(boolean condition, String message) {
+        if (!condition) throw new AssertionError("A5: " + message);
+    }
+
+    private static void awaitState(Thread t, Thread.State expected) throws InterruptedException {
+        long deadline = System.nanoTime() + 2_000_000_000L;
+        while (t.getState() != expected && System.nanoTime() < deadline) {
+            if (!t.isAlive()) break;
+            Thread.sleep(1);
+        }
+        require(t.getState() == expected, "expected " + expected + ", got " + t.getState());
+    }
+
+    public static void main(String[] args) throws Exception {
+        run();
+    }
+
+    static void run() throws Exception {
+        java.util.concurrent.ArrayBlockingQueue<android.os.Looper> ready =
+            new java.util.concurrent.ArrayBlockingQueue<>(1);
+        Thread worker = new Thread(() -> {
+            android.os.Looper.prepare();
+            ready.add(android.os.Looper.myLooper());
+            android.os.Looper.loop();
+        }, "afw-looper-idle-test");
+        worker.setDaemon(true);
+        worker.start();
+        android.os.Looper looper = ready.poll(2, java.util.concurrent.TimeUnit.SECONDS);
+        require(looper != null, "worker did not start");
+        try {
+            // The original 16ms polling implementation is always TIMED_WAITING
+            // (or runnable), never WAITING on an empty queue.
+            awaitState(worker, Thread.State.WAITING);
+            android.os.Handler handler = new android.os.Handler(looper);
+            java.util.concurrent.CountDownLatch immediate = new java.util.concurrent.CountDownLatch(1);
+            require(handler.post(immediate::countDown), "post failed");
+            require(immediate.await(2, java.util.concurrent.TimeUnit.SECONDS), "enqueue failed to wake idle worker");
+            awaitState(worker, Thread.State.WAITING);
+
+            java.util.concurrent.atomic.AtomicBoolean cancelledRan = new java.util.concurrent.atomic.AtomicBoolean();
+            Runnable cancelled = () -> cancelledRan.set(true);
+            require(handler.postDelayed(cancelled, 30_000), "delayed post failed");
+            awaitState(worker, Thread.State.TIMED_WAITING);
+            java.util.concurrent.CountDownLatch earlier = new java.util.concurrent.CountDownLatch(1);
+            require(handler.post(earlier::countDown), "earlier post failed");
+            require(earlier.await(2, java.util.concurrent.TimeUnit.SECONDS), "earlier message did not interrupt deadline");
+            awaitState(worker, Thread.State.TIMED_WAITING);
+            handler.removeCallbacks(cancelled);
+            awaitState(worker, Thread.State.WAITING);
+            require(!cancelledRan.get(), "cancelled message executed");
+
+            java.util.concurrent.CountDownLatch delayed = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.atomic.AtomicLong dispatchedAt = new java.util.concurrent.atomic.AtomicLong();
+            long due = android.os.SystemClock.uptimeMillis() + 50;
+            require(handler.postAtTime(() -> {
+                dispatchedAt.set(android.os.SystemClock.uptimeMillis());
+                delayed.countDown();
+            }, due), "timed post failed");
+            require(delayed.await(2, java.util.concurrent.TimeUnit.SECONDS), "deadline did not dispatch");
+            require(dispatchedAt.get() >= due, "message dispatched before deadline");
+            awaitState(worker, Thread.State.WAITING);
+        } finally {
+            looper.quit();
+            worker.join(2_000);
+            require(!worker.isAlive(), "quit did not wake worker");
+        }
+        System.out.println("A5_LOOPER_IDLE_WAKE_DEADLINE_CANCEL_QUIT_PASS");
+    }
+}
+
+/** A1: dirty propagation, including invalidations raised during traversal. */
+final class ViewDirtyRegression {
+    private static void require(boolean condition, String message) {
+        if (!condition) throw new AssertionError("A1: " + message);
+    }
+
+    static void run() {
+        android.widget.FrameLayout root = new android.widget.FrameLayout(null);
+        android.widget.FrameLayout middle = new android.widget.FrameLayout(null);
+        final boolean[] redraw = {false};
+        android.view.View leaf = new android.view.View(null) {
+            @Override protected void onDraw(Canvas canvas) {
+                if (redraw[0]) {
+                    redraw[0] = false;
+                    invalidate();
+                }
+            }
+        };
+        root.addView(middle);
+        middle.addView(leaf);
+        int spec = android.view.View.MeasureSpec.makeMeasureSpec(32, android.view.View.MeasureSpec.EXACTLY);
+        root.measure(spec, spec);
+        root.layout(0, 0, 32, 32);
+        Canvas canvas = new Canvas(Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888));
+        root.draw(canvas);
+        require(!root.isDirty() && !middle.isDirty() && !leaf.isDirty(), "initial draw clears dirty");
+        leaf.invalidate();
+        require(root.isDirty() && middle.isDirty() && leaf.isDirty(), "child invalidate must reach root");
+        root.draw(canvas);
+        require(!root.isDirty() && !middle.isDirty() && !leaf.isDirty(), "draw clears dirty");
+        leaf.invalidate(0, 0, 1, 1);
+        require(root.isDirty(), "rect overload reaches root");
+        root.draw(canvas);
+        leaf.invalidate(new Rect(0, 0, 1, 1));
+        require(root.isDirty(), "Rect overload reaches root");
+        root.draw(canvas);
+        redraw[0] = true;
+        root.draw(canvas);
+        require(root.isDirty() && leaf.isDirty(), "invalidation during draw must survive");
+        root.draw(canvas);
+        require(!root.isDirty(), "next draw consumes pending invalidation");
+        leaf.requestLayout();
+        require(root.isDirty() && root.isLayoutRequested(), "requestLayout schedules traversal");
+        root.measure(spec, spec);
+        root.layout(0, 0, 32, 32);
+        root.draw(canvas);
+        require(!root.isDirty() && !root.isLayoutRequested(), "completed traversal clears requests");
+        middle.removeView(leaf);
+        require(root.isDirty() && root.isLayoutRequested(), "removing child schedules traversal");
+        // Existing framework setters were relying on unconditional redraws.
+        android.widget.FrameLayout visualRoot = new android.widget.FrameLayout(null);
+        android.widget.TextView text = new android.widget.TextView(null);
+        android.widget.ImageView image = new android.widget.ImageView(null);
+        visualRoot.addView(text);
+        visualRoot.addView(image);
+        visualRoot.measure(spec, spec);
+        visualRoot.layout(0, 0, 32, 32);
+        visualRoot.draw(canvas);
+        text.setTextColor(0xff123456);
+        require(visualRoot.isDirty(), "setTextColor schedules redraw");
+        visualRoot.draw(canvas);
+        text.setTextSize(22f);
+        require(visualRoot.isDirty() && visualRoot.isLayoutRequested(), "setTextSize schedules layout");
+        visualRoot.measure(spec, spec);
+        visualRoot.layout(0, 0, 32, 32);
+        visualRoot.draw(canvas);
+        image.setImageBitmap(Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888));
+        require(visualRoot.isDirty() && visualRoot.isLayoutRequested(), "setImageBitmap schedules layout");
+        visualRoot.measure(spec, spec);
+        visualRoot.layout(0, 0, 32, 32);
+        visualRoot.draw(canvas);
+        text.setAlpha(0.5f);
+        require(visualRoot.isDirty(), "setAlpha schedules redraw");
+        visualRoot.draw(canvas);
+        text.setBackgroundColor(0xff112233);
+        require(visualRoot.isDirty(), "setBackgroundColor schedules redraw");
+        visualRoot.draw(canvas);
+        text.getBackground().invalidateSelf();
+        require(visualRoot.isDirty(), "background drawable invalidation reaches root");
+        visualRoot.draw(canvas);
+        text.scrollTo(1, 1);
+        require(visualRoot.isDirty(), "scroll schedules redraw");
+        System.out.println("A1_VISUAL_MUTATIONS_PASS");
+        visualRoot.measure(spec, spec);
+        visualRoot.layout(0, 0, 32, 32);
+        visualRoot.draw(canvas);
+        require(!com.afw.AfwLauncher.needsFrame(visualRoot, visualRoot, false, false, false, false, 32, 32),
+                "clean unchanged root must not render");
+        require(com.afw.AfwLauncher.needsFrame(visualRoot, visualRoot, true, false, false, false, 32, 32),
+                "activity change must render");
+        require(com.afw.AfwLauncher.needsFrame(visualRoot, visualRoot, false, true, false, false, 32, 32),
+                "resize must render");
+        require(com.afw.AfwLauncher.needsFrame(visualRoot, visualRoot, false, false, true, false, 32, 32),
+                "input must render");
+        require(com.afw.AfwLauncher.needsFrame(visualRoot, visualRoot, false, false, false, true, 32, 32),
+                "dispatched message must render");
+        require(com.afw.AfwLauncher.needsFrame(visualRoot, null, false, false, false, false, 32, 32),
+                "root replacement must render");
+        require(com.afw.AfwLauncher.needsFrame(visualRoot, visualRoot, false, false, false, false, 33, 32),
+                "geometry mismatch must render");
+        require(!com.afw.AfwLauncher.needsFrame(null, null, false, false, false, false, 32, 32),
+                "unchanged empty decor must not render");
+        text.invalidate();
+        require(com.afw.AfwLauncher.needsFrame(visualRoot, visualRoot, false, false, false, false, 32, 32),
+                "dirty child must render");
+        visualRoot.draw(canvas);
+        text.requestLayout();
+        visualRoot.draw(canvas);
+        require(com.afw.AfwLauncher.needsFrame(visualRoot, visualRoot, false, false, false, false, 32, 32),
+                "layout request must render even if dirty cleared");
+        System.out.println("A1_FRAME_POLICY_PASS");
+
+        System.out.println("A1_VIEW_DIRTY_PROPAGATION_PASS");
+    }
+}
+
+/** A2: deterministic frame deadline regression, no scheduling jitter in the test. */
+final class FrameDeadlineRegression {
+    private static final long PERIOD = 16_666_666L;
+    private static void require(boolean condition, String message) {
+        if (!condition) throw new AssertionError("A2: " + message);
+    }
+    static void run() {
+        com.afw.AfwFrameClock clock = new com.afw.AfwFrameClock();
+        long start = 1_000_000_000L;
+        long delay = clock.delayAfterFrame(start, start + 2_000_000L);
+        require(delay == PERIOD - 2_000_000L, "draw time must be deducted from frame budget");
+        // Each 0.5ms oversleep is absorbed by the next frame's wait rather than
+        // permanently shifting the schedule.
+        clock.reset();
+        long now = start;
+        for (int i = 0; i < 60; i++) {
+            long end = now + 2_000_000L;
+            long wait = clock.delayAfterFrame(now, end);
+            require(wait >= 0 && wait <= PERIOD, "bounded frame wait");
+            now = end + wait + 500_000L;
+        }
+        require(now == start + 60 * PERIOD + 500_000L, "no cumulative deadline drift");
+        clock.reset();
+        require(clock.delayAfterFrame(start, start + 25_000_000L) == 0, "over-budget draw must not add a fixed sleep");
+        require(clock.delayAfterFrame(start + 25_000_000L, start + 27_000_000L) == PERIOD - 2_000_000L,
+                "rebase after missed deadline");
+        clock.reset();
+        long nearWrap = Long.MAX_VALUE - 1_000_000L;
+        require(clock.delayAfterFrame(nearWrap, nearWrap + 2_000_000L) == PERIOD - 2_000_000L,
+                "nanoTime wraparound");
+        System.out.println("A2_FRAME_DEADLINE_PASS");
+    }
+}
+
+/** A1: invalidation must not introduce virtual overload cycles in app subclasses. */
+final class SetterDispatchRegression {
+    static void run() {
+        StringBuilder failures = new StringBuilder();
+        final int[] textCalls = {0};
+        android.widget.TextView text = new android.widget.TextView(null) {
+            @Override public void setTextSize(float size) {
+                if (++textCalls[0] == 1) super.setTextSize(0, size);
+            }
+        };
+        text.setTextSize(24f);
+        if (textCalls[0] != 1 || text.getTextSize() != 24f)
+            failures.append(" text-size-overload");
+        final int[] backgroundCalls = {0};
+        android.view.View bg = new android.view.View(null) {
+            @Override public void setBackgroundDrawable(android.graphics.drawable.Drawable d) {
+                backgroundCalls[0]++;
+                super.setBackgroundDrawable(d);
+            }
+        };
+        bg.setBackgroundColor(0xff123456);
+        if (backgroundCalls[0] != 0 || bg.getBackground() == null)
+            failures.append(" background-color-dispatch");
+        final int[] imageCalls = {0};
+        android.widget.ImageView image = new android.widget.ImageView(null) {
+            @Override public void setImageDrawable(android.graphics.drawable.Drawable d) {
+                imageCalls[0]++;
+                super.setImageDrawable(d);
+            }
+        };
+        image.setImageResource(0);
+        if (imageCalls[0] != 0) failures.append(" image-resource-dispatch");
+        final int[] invalidateCalls = {0};
+        android.view.View layout = new android.view.View(null) {
+            @Override public void invalidate() {
+                super.invalidate();
+                if (++invalidateCalls[0] == 1) requestLayout();
+            }
+        };
+        layout.requestLayout();
+        if (invalidateCalls[0] != 0 || !layout.isDirty() || !layout.isLayoutRequested())
+            failures.append(" request-layout-invalidate-cycle");
+        // Real APK reproducer: an override invalidates its own drawable after
+        // super.invalidate(). The drawable callback must not call the override.
+        final int[] drawableCalls = {0};
+        android.view.View drawableOwner = new android.view.View(null) {
+            @Override public void invalidate() {
+                super.invalidate();
+                if (++drawableCalls[0] == 1 && getBackground() != null)
+                    getBackground().invalidateSelf();
+            }
+        };
+        drawableOwner.setBackgroundColor(0xffabcdef);
+        drawableOwner.draw(new Canvas(Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)));
+        drawableCalls[0] = 0;
+        drawableOwner.invalidate();
+        if (drawableCalls[0] != 1 || !drawableOwner.isDirty())
+            failures.append(" drawable-invalidate-cycle");
+        if (failures.length() != 0)
+            throw new AssertionError("A1 setter dispatch regression:" + failures);
+        System.out.println("A1_SETTER_DISPATCH_PASS");
+    }
+}
+
+/** A3: deadlines and wake notifications are tested without native scheduling jitter. */
+final class IdleDeadlineRegression {
+    private static void require(boolean ok, String message) {
+        if (!ok) throw new AssertionError("A3: " + message);
+    }
+    static void run() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread test = new Thread(() -> {
+            try {
+                android.os.Looper.prepare();
+                android.os.Looper l = android.os.Looper.myLooper();
+                android.os.Handler h = new android.os.Handler(l);
+                java.util.concurrent.atomic.AtomicInteger wakes = new java.util.concurrent.atomic.AtomicInteger();
+                l.setHostWakeCallback(wakes::incrementAndGet);
+                l.drainDueMessagesAndReportWork();
+                require(l.millisUntilNextWork() == -1, "empty queue must permit indefinite wait");
+                Runnable future = () -> {};
+                h.postDelayed(future, 60_000);
+                long delay = l.millisUntilNextWork();
+                require(delay > 0 && delay <= 60_000, "delayed work must expose deadline");
+                require(wakes.get() == 1, "enqueue must wake host");
+                h.removeCallbacks(future);
+                l.drainDueMessagesAndReportWork();
+                require(l.millisUntilNextWork() == -1 && wakes.get() == 2, "cancellation must wake and recompute");
+                h.post(() -> {});
+                require(l.millisUntilNextWork() == 0, "due message must not block");
+                require(l.drainDueMessagesAndReportWork(), "due message dispatched");
+                require(l.millisUntilNextWork() == -1, "drained queue must permit indefinite wait");
+                final int[] idle = {0};
+                l.getQueue().addIdleHandler(() -> { idle[0]++; return false; });
+                require(l.millisUntilNextWork() == 0, "new idle handler must be scheduled");
+                require(l.drainDueMessagesAndReportWork() && idle[0] == 1, "new idle handler ran");
+                require(l.millisUntilNextWork() == -1, "idle callback not repeatedly scheduled");
+                l.quit();
+                require(l.millisUntilNextWork() == 0 && l.isQuitRequested(), "quit must not block");
+                require(wakes.get() >= 5, "enqueue, cancel, idle registration and quit wake host");
+                l.setHostWakeCallback(null);
+            } catch (Throwable t) { failure.set(t); }
+        }, "A3-deadline-test");
+        test.start();
+        test.join(5000);
+        require(!test.isAlive(), "deadline test did not finish");
+        if (failure.get() != null) throw new AssertionError("A3 deadline regression", failure.get());
+        System.out.println("A3_LOOPER_DEADLINE_WAKE_PASS");
     }
 }

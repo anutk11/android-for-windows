@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 static int g_pass;
 static int g_fail;
@@ -95,6 +96,12 @@ static void atomic_worker(void *arg) {
     }
 }
 
+static void ui_wake_worker(void *unused) {
+    (void)unused;
+    (void)afw_os_wait_ns(INT64_C(20000000));
+    (void)afw_os_ui_wake();
+}
+
 int main(void) {
     /* 1. RW lock stress */
     {
@@ -162,6 +169,46 @@ int main(void) {
               afw_os_atomic_cmpxchg_i32(&g_refcount, 7, 9) == 0 && afw_os_atomic_load_i32(&g_refcount) == 0);
         check("cmpxchg succeeds when expected matches",
               afw_os_atomic_cmpxchg_i32(&g_refcount, 0, 5) == 0 && afw_os_atomic_load_i32(&g_refcount) == 5);
+    }
+
+    /* A2: bounded native timer. Windows CI must exercise the high-resolution
+     * implementation, not silently accept the legacy timer fallback. */
+    {
+        struct timespec start, end;
+        int i, rc = 0;
+        int64_t elapsed_ns = 0;
+        check("A2 wait rejects negative", afw_os_wait_ns(-1) < 0);
+        check("A2 wait rejects oversized", afw_os_wait_ns(INT64_C(1000000001)) < 0);
+        check("A2 zero wait succeeds", afw_os_wait_ns(0) == 0);
+        int have_start = timespec_get(&start, TIME_UTC) == TIME_UTC;
+        for (i = 0; i < 20; i++) {
+            if (afw_os_wait_ns(INT64_C(2000000)) != 0) rc = -1;
+        }
+        int have_end = timespec_get(&end, TIME_UTC) == TIME_UTC;
+        if (have_start && have_end)
+            elapsed_ns = ((int64_t)end.tv_sec - (int64_t)start.tv_sec) * INT64_C(1000000000)
+                       + (int64_t)end.tv_nsec - (int64_t)start.tv_nsec;
+        check("A2 native high resolution wait succeeded", rc == 0);
+        check("A2 20 waits of 2ms did not return immediately", have_start && have_end && elapsed_ns >= INT64_C(39000000));
+        printf("A2_NATIVE_WAIT_20X2MS elapsed_ns=%lld rc=%d\n", (long long)elapsed_ns, rc);
+    }
+
+    /* A3: wake before wait must be retained; wake during wait must interrupt
+     * the deadline. Bound waits so a broken implementation cannot hang CI. */
+    {
+        afw_os_thread worker;
+        int started;
+        check("A3 invalid negative timeout", afw_os_ui_wait(-2, 0) < 0);
+        check("A3 wake signal succeeds", afw_os_ui_wake() == 0);
+        check("A3 pre-wait signal retained", afw_os_ui_wait(0, 0) == 1);
+        check("A3 wake consumed once", afw_os_ui_wait(0, 0) == 0);
+        started = afw_os_thread_start(ui_wake_worker, NULL, &worker) == 0;
+        check("A3 worker started", started);
+        if (started) {
+            check("A3 worker wake interrupts deadline", afw_os_ui_wait(1000, 0) == 1);
+            check("A3 worker joined", afw_os_thread_join(worker) == 0);
+        }
+        check("A3 timeout without wake", afw_os_ui_wait(20, 0) == 0);
     }
 
     printf("loader_lock_test: %d passed, %d failed\n", g_pass, g_fail);

@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "../src/win_host.h"
 
@@ -304,6 +305,101 @@ int main(void) {
         remove(wav_file);
     }
 
+
+    /* A1: a static UI can render only once. Scripted input, including a
+     * swipe, and auto-exit must progress without more presents. */
+    {
+        int down = 0, move = 0, up = 0, quit = 0, i;
+        afw_host_set_screenshot(NULL);
+        afw_host_add_inject_swipe(10, 20, 50, 60);
+        afw_host_set_auto_exit_ms(10);
+        check("A1 static window create", afw_host_window_create("Static", 128, 96) == 0);
+        check("A1 static single present", afw_host_present(pixels, 128, 96) == 0);
+        for (i = 0; i < 150 && !quit; i++) {
+            while (afw_host_poll_event(&ev)) {
+                if (ev.type == AFW_EV_TOUCH_DOWN) down++;
+                else if (ev.type == AFW_EV_TOUCH_MOVE) move++;
+                else if (ev.type == AFW_EV_TOUCH_UP) up++;
+                else if (ev.type == AFW_EV_QUIT) quit++;
+            }
+            if (!quit) afw_host_sleep_ms(20);
+        }
+        check("A1 static scripted click and swipe DOWN", down == 2);
+        check("A1 static scripted swipe MOVE", move == 5);
+        check("A1 static scripted click and swipe UP", up == 2);
+        check("A1 static auto-exit QUIT", quit == 1);
+        afw_host_get_stats(&frames, &audio_bytes);
+        check("A1 static input does not require more presents", frames == 1);
+    }
+
+    /* A3: identical static fixture, now driven by event/deadline wait. */
+    {
+        int down = 0, move = 0, up = 0, quit = 0, i;
+        check("A3 static window create", afw_host_window_create("EventWait", 128, 96) == 0);
+        check("A3 static single present", afw_host_present(pixels, 128, 96) == 0);
+        for (i = 0; i < 20 && !quit; i++) {
+            while (afw_host_poll_event(&ev)) {
+                if (ev.type == AFW_EV_TOUCH_DOWN) down++;
+                else if (ev.type == AFW_EV_TOUCH_MOVE) move++;
+                else if (ev.type == AFW_EV_TOUCH_UP) up++;
+                else if (ev.type == AFW_EV_QUIT) quit++;
+            }
+            if (!quit) check("A3 host event wait succeeds", afw_host_wait_events(1000) >= 0);
+        }
+        check("A3 event-driven fixture DOWN", down == 2);
+        check("A3 event-driven fixture MOVE", move == 5);
+        check("A3 event-driven fixture UP", up == 2);
+        check("A3 event-driven auto-exit", quit == 1);
+        afw_host_get_stats(&frames, &audio_bytes);
+        check("A3 event-driven fixture only one present", frames == 1);
+    }
+
+    /* Native static fixture: no input remains, no redraw, no background audio.
+     * This is not a measurement of ART or a real APK's background workers. */
+    {
+        struct timespec start, end;
+        int64_t cpu0, cpu1, wall = 0;
+        int time0 = timespec_get(&start, TIME_UTC) == TIME_UTC;
+        cpu0 = afw_os_process_cpu_ns();
+        int rc = afw_host_wait_events(3000);
+        cpu1 = afw_os_process_cpu_ns();
+        int time1 = timespec_get(&end, TIME_UTC) == TIME_UTC;
+        if (time0 && time1)
+            wall = ((int64_t)end.tv_sec - (int64_t)start.tv_sec) * INT64_C(1000000000)
+                 + (int64_t)end.tv_nsec - (int64_t)start.tv_nsec;
+        int valid = time0 && time1 && wall >= INT64_C(2990000000) && cpu0 >= 0 && cpu1 >= cpu0;
+        double pct = valid ? 100.0 * (double)(cpu1 - cpu0) / (double)wall : -1.0;
+        check("A3 static idle wait timed out normally", rc == 0);
+        check("A3 static idle CPU measurement valid", valid);
+        check("A3 native static idle CPU <2 percent of one core", valid && pct < 2.0);
+        printf("A3_NATIVE_STATIC_IDLE wall_ns=%lld cpu_pct=%.3f rc=%d\n",
+               (long long)wall, pct, rc);
+        afw_host_get_stats(&frames, &audio_bytes);
+        check("A3 no additional presents during static idle", frames == 1);
+    }
+
+    /* A4: identical software frames need no new copy; changed pixels and
+     * dimensions must still be copied. A GPU frame invalidates SW cache. */
+    {
+        uint64_t before;
+        afw_host_set_auto_exit_ms(0);
+        check("A4 window create", afw_host_window_create("Copies", 128, 96) == 0);
+        check("A4 initial present", afw_host_present(pixels, 128, 96) == 0);
+        before = afw_host_software_copy_count();
+        check("A4 initial frame copied", before == 1);
+        check("A4 identical present succeeds", afw_host_present(pixels, 128, 96) == 0);
+        check("A4 unchanged pixels do not copy", afw_host_software_copy_count() == before);
+        pixels[0] ^= 1u;
+        check("A4 changed present succeeds", afw_host_present(pixels, 128, 96) == 0);
+        check("A4 changed pixels copy", afw_host_software_copy_count() == before + 1);
+        before = afw_host_software_copy_count();
+        check("A4 resized present succeeds", afw_host_present(pixels, 64, 96) == 0);
+        check("A4 resized frame copies", afw_host_software_copy_count() == before + 1);
+        before = afw_host_software_copy_count();
+        afw_host_notify_gpu_frame(128, 96, NULL);
+        check("A4 software after GPU size change succeeds", afw_host_present(pixels, 128, 96) == 0);
+        check("A4 software after GPU frame copies", afw_host_software_copy_count() == before + 1);
+    }
     printf("win_host_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

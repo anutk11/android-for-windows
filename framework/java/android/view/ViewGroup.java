@@ -230,6 +230,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
             child.dispatchDetachedFromWindowInternal();
             onViewRemoved(child);
             if (mOnHierarchyChangeListener != null) mOnHierarchyChangeListener.onChildViewRemoved(this, child);
+            invalidate();
         }
     }
 
@@ -241,6 +242,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
             c.dispatchDetachedFromWindowInternal();
             onViewRemoved(c);
             if (mOnHierarchyChangeListener != null) mOnHierarchyChangeListener.onChildViewRemoved(this, c);
+            invalidate();
         }
     }
 
@@ -251,7 +253,9 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     }
 
     public void removeView(View child) {
+        int before = mChildren.size();
         removeViewInternal(child);
+        if (mChildren.size() != before) requestLayout();
     }
 
     public void removeViewInLayout(View view) {
@@ -259,11 +263,15 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     }
 
     public void removeViewAt(int index) {
+        int before = mChildren.size();
         removeViewAtInternal(index);
+        if (mChildren.size() != before) requestLayout();
     }
 
     public void removeViews(int start, int count) {
+        int before = mChildren.size();
         removeViewsInternal(start, count);
+        if (mChildren.size() != before) requestLayout();
     }
 
     public void removeViewsInLayout(int start, int count) {
@@ -271,7 +279,9 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     }
 
     public void removeAllViews() {
+        boolean hadChildren = !mChildren.isEmpty();
         removeAllViewsInLayout();
+        if (hadChildren) requestLayout();
     }
 
     public void removeAllViewsInLayout() {
@@ -284,10 +294,14 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
             onViewRemoved(c);
             if (mOnHierarchyChangeListener != null) mOnHierarchyChangeListener.onChildViewRemoved(this, c);
         }
+        if (!old.isEmpty()) invalidate();
     }
 
     public void bringChildToFront(View child) {
-        if (mChildren.remove(child)) mChildren.add(child);
+        if (mChildren.remove(child)) {
+            mChildren.add(child);
+            invalidate();
+        }
     }
 
     protected void attachViewToParent(View child, int index, LayoutParams params) {

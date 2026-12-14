@@ -43,12 +43,19 @@ public class ImageView extends View {
     public ImageView(Context ctx, AttributeSet attrs) { super(ctx, attrs); }
     public ImageView(Context ctx, AttributeSet attrs, int defStyleAttr) { super(ctx, attrs, defStyleAttr); }
 
-    public void setImageBitmap(Bitmap bm) { mBitmap = bm; mDrawable = null; }
-    public void setImageDrawable(Drawable d) { mDrawable = d; mBitmap = null; }
+    public void setImageBitmap(Bitmap bm) {
+        if (mDrawable != null && mDrawable.getCallback() == this) mDrawable.setCallback(null);
+        mBitmap = bm; mDrawable = null; requestLayout();
+    }
+    public void setImageDrawable(Drawable d) { applyImageDrawable(d); }
+    private void applyImageDrawable(Drawable d) {
+        if (mDrawable != null && mDrawable.getCallback() == this) mDrawable.setCallback(null);
+        mDrawable = d; mBitmap = null;
+        if (d != null) d.setCallback(this);
+        requestLayout();
+    }
     public void setImageResource(int resId) {
-        if (mContext != null && resId != 0) mDrawable = mContext.getDrawable(resId);
-        else mDrawable = null;
-        mBitmap = null;
+        applyImageDrawable(mContext != null && resId != 0 ? mContext.getDrawable(resId) : null);
     }
     public void setImageURI(Uri uri) {}
     public Drawable getDrawable() { return mDrawable; }
