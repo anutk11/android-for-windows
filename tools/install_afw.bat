@@ -30,6 +30,12 @@ for %%F in (fetch_bionic.py ext4_get.py extract_image.py afw_manager.py) do (
         copy /y "tools\%%F" "%INSTALL_DIR%\tools\" >nul || (echo ERROR: Failed to copy tools\%%F & pause & exit /b 1)
     )
 )
+if exist "angle\libEGL.dll" if exist "angle\libGLESv2.dll" (
+    if not exist "%INSTALL_DIR%\angle" mkdir "%INSTALL_DIR%\angle"
+    for %%F in (libEGL.dll libGLESv2.dll d3dcompiler_47.dll) do (
+        if exist "angle\%%F" copy /y "angle\%%F" "%INSTALL_DIR%\angle\" >nul
+    )
+)
 
 echo [1/3] Checking Android 14 ART runtime...
 if not exist "%INSTALL_DIR%\runtime\libc.so" (
