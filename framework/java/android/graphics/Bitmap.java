@@ -271,6 +271,11 @@ public final class Bitmap implements android.os.Parcelable {
             }
         }
     }
+    private boolean mHasMipMap = false;
+
+    public boolean hasMipMap() { return mHasMipMap; }
+    public void setHasMipMap(boolean hasMipMap) { mHasMipMap = hasMipMap; }
+
     public boolean isRecycled() { return mRecycled; }
 
     @Override public int describeContents() { return 0; }

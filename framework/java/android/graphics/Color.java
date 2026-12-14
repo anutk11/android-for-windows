@@ -14,17 +14,106 @@ public class Color {
     public static final int MAGENTA     = 0xFFFF00FF;
     public static final int TRANSPARENT = 0x00000000;
 
+    private final float[] mComponents;
+
+    public Color() {
+        mComponents = new float[] { 0f, 0f, 0f, 1f };
+    }
+
+    private Color(float r, float g, float b, float a) {
+        mComponents = new float[] { clamp01(r), clamp01(g), clamp01(b), clamp01(a) };
+    }
+
+    private static float clamp01(float v) {
+        if (Float.isNaN(v) || v <= 0f) return 0f;
+        return Math.min(1f, v);
+    }
+
+    public static Color valueOf(int color) {
+        return new Color(red(color) / 255f, green(color) / 255f, blue(color) / 255f, alpha(color) / 255f);
+    }
+
+    public static Color valueOf(long color) {
+        return valueOf(toArgb(color));
+    }
+
+    public static Color valueOf(float r, float g, float b) {
+        return new Color(r, g, b, 1f);
+    }
+
+    public static Color valueOf(float r, float g, float b, float a) {
+        return new Color(r, g, b, a);
+    }
+
+    public static Color valueOf(float[] components, ColorSpace colorSpace) {
+        if (components == null || components.length < 3) return new Color();
+        return new Color(components[0], components[1], components[2], components.length >= 4 ? components[3] : 1f);
+    }
+
+    public float red()   { return mComponents[0]; }
+    public float green() { return mComponents[1]; }
+    public float blue()  { return mComponents[2]; }
+    public float alpha() { return mComponents[3]; }
+    public int getComponentCount() { return 4; }
+    public float getComponent(int component) { return mComponents[component]; }
+    public float[] getComponents() { return mComponents.clone(); }
+    public float[] getComponents(float[] components) {
+        if (components == null) return mComponents.clone();
+        System.arraycopy(mComponents, 0, components, 0, Math.min(components.length, 4));
+        return components;
+    }
+    public boolean isSrgb() { return true; }
+    public boolean isWideGamut() { return false; }
+    public int toArgb() { return argb(mComponents[3], mComponents[0], mComponents[1], mComponents[2]); }
+    public long pack() { return pack(toArgb()); }
+    public float luminance() { return luminance(toArgb()); }
+    public ColorSpace getColorSpace() { return ColorSpace.get(ColorSpace.Named.SRGB); }
+    public ColorSpace.Model getModel() { return ColorSpace.Model.RGB; }
+    public Color convert(ColorSpace colorSpace) { return this; }
+
+    @Override public boolean equals(Object o) {
+        return (o instanceof Color) && java.util.Arrays.equals(mComponents, ((Color) o).mComponents);
+    }
+    @Override public int hashCode() { return java.util.Arrays.hashCode(mComponents); }
+    @Override public String toString() {
+        return "Color(" + mComponents[0] + ", " + mComponents[1] + ", " + mComponents[2] + ", " + mComponents[3] + ", sRGB)";
+    }
+
     public static int alpha(int c) { return (c >>> 24) & 0xFF; }
     public static int red(int c)   { return (c >>> 16) & 0xFF; }
     public static int green(int c) { return (c >>> 8) & 0xFF; }
     public static int blue(int c)  { return c & 0xFF; }
 
+    public static float alpha(long color) { return alpha(toArgb(color)) / 255.0f; }
+    public static float red(long color)   { return red(toArgb(color)) / 255.0f; }
+    public static float green(long color) { return green(toArgb(color)) / 255.0f; }
+    public static float blue(long color)  { return blue(toArgb(color)) / 255.0f; }
+    public static float luminance(long color) { return luminance(toArgb(color)); }
+    public static boolean isSrgb(long color) { return (color & 0x3FL) == 0L; }
+    public static boolean isWideGamut(long color) { return !isSrgb(color); }
+    public static ColorSpace colorSpace(long color) { return ColorSpace.get(ColorSpace.Named.SRGB); }
+    public static boolean isInColorSpace(long color, ColorSpace colorSpace) { return colorSpace != null; }
+
     public static int rgb(int r, int g, int b) {
         return 0xFF000000 | ((r & 0xFF) << 16) | ((g & 0xFF) << 8) | (b & 0xFF);
     }
 
+    public static int rgb(float r, float g, float b) {
+        return 0xFF000000
+                | (((int) (clamp01(r) * 255.0f + 0.5f)) << 16)
+                | (((int) (clamp01(g) * 255.0f + 0.5f)) << 8)
+                | ((int) (clamp01(b) * 255.0f + 0.5f));
+    }
+
     public static int argb(int a, int r, int g, int b) {
         return ((a & 0xFF) << 24) | ((r & 0xFF) << 16) | ((g & 0xFF) << 8) | (b & 0xFF);
+    }
+
+    public static int argb(float a, float r, float g, float b) {
+        return (((int) (clamp01(a) * 255.0f + 0.5f)) << 24)
+                | (((int) (clamp01(r) * 255.0f + 0.5f)) << 16)
+                | (((int) (clamp01(g) * 255.0f + 0.5f)) << 8)
+                | ((int) (clamp01(b) * 255.0f + 0.5f));
     }
 
     public static int parseColor(String s) {
@@ -40,13 +129,25 @@ public class Color {
             }
             return (int) v;
         }
-        String l = s.toLowerCase();
+        String l = s.toLowerCase(java.util.Locale.ROOT);
         if ("black".equals(l)) return BLACK;
+        if ("darkgray".equals(l) || "darkgrey".equals(l)) return DKGRAY;
+        if ("gray".equals(l) || "grey".equals(l)) return GRAY;
+        if ("lightgray".equals(l) || "lightgrey".equals(l)) return LTGRAY;
         if ("white".equals(l)) return WHITE;
         if ("red".equals(l)) return RED;
         if ("green".equals(l)) return GREEN;
         if ("blue".equals(l)) return BLUE;
-        if ("gray".equals(l) || "grey".equals(l)) return GRAY;
+        if ("yellow".equals(l)) return YELLOW;
+        if ("cyan".equals(l) || "aqua".equals(l)) return CYAN;
+        if ("magenta".equals(l) || "fuchsia".equals(l)) return MAGENTA;
+        if ("lime".equals(l)) return 0xFF00FF00;
+        if ("maroon".equals(l)) return 0xFF800000;
+        if ("navy".equals(l)) return 0xFF000080;
+        if ("olive".equals(l)) return 0xFF808000;
+        if ("purple".equals(l)) return 0xFF800080;
+        if ("silver".equals(l)) return 0xFFC0C0C0;
+        if ("teal".equals(l)) return 0xFF008080;
         if ("transparent".equals(l)) return TRANSPARENT;
         throw new IllegalArgumentException("Unknown color: " + s);
     }
@@ -133,12 +234,22 @@ public class Color {
     }
 
     public static long pack(float red, float green, float blue, float alpha) {
-        int a = Math.max(0, Math.min(255, Math.round(alpha * 255.0f)));
-        int r = Math.max(0, Math.min(255, Math.round(red * 255.0f)));
-        int g = Math.max(0, Math.min(255, Math.round(green * 255.0f)));
-        int b = Math.max(0, Math.min(255, Math.round(blue * 255.0f)));
-        return pack(argb(a, r, g, b));
+        return pack(argb(alpha, red, green, blue));
     }
+
+    public static long pack(float red, float green, float blue, float alpha, ColorSpace colorSpace) {
+        return pack(red, green, blue, alpha);
+    }
+
+    public static long convert(int color, ColorSpace colorSpace) { return pack(color); }
+    public static long convert(long color, ColorSpace colorSpace) { return color; }
+    public static long convert(float r, float g, float b, float a, ColorSpace source, ColorSpace destination) {
+        return pack(r, g, b, a);
+    }
+    public static long convert(float r, float g, float b, float a, ColorSpace.Connector connector) {
+        return pack(r, g, b, a);
+    }
+    public static long convert(long color, ColorSpace.Connector connector) { return color; }
 
     private static float halfToFloat(int h) {
         int s = (h >>> 15) & 0x1;

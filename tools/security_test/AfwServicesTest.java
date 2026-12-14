@@ -228,12 +228,78 @@ public final class AfwServicesTest {
             && !wv.isPrivateBrowsingEnabled() && wv.getScale() == 1.0f);
     }
 
+    private static void testStage77ServicesAndGraphics() throws Exception {
+        // 1. ContentResolver openOutputStream / openInputStream round-trip + append mode
+        File tmpDir = Files.createTempDirectory("afw_cr_test_").toFile();
+        File target = new File(tmpDir, "sub/doc.txt");
+        try {
+            android.content.ContentResolver cr = new android.content.ContentResolver();
+            Uri fileUri = Uri.parse(target.toURI().toString());
+            try (OutputStream os = cr.openOutputStream(fileUri)) {
+                os.write("Hello ".getBytes(StandardCharsets.UTF_8));
+            }
+            try (OutputStream os = cr.openOutputStream(fileUri, "wa")) {
+                os.write("AFW77".getBytes(StandardCharsets.UTF_8));
+            }
+            byte[] readBack = new byte[32];
+            int n;
+            try (java.io.InputStream is = cr.openInputStream(fileUri)) {
+                n = is.read(readBack);
+            }
+            String text = n > 0 ? new String(readBack, 0, n, StandardCharsets.UTF_8) : "";
+            check("ContentResolver openOutputStream/append/openInputStream round-trip",
+                "Hello AFW77".equals(text) && cr.getPersistedUriPermissions().isEmpty());
+        } finally {
+            target.delete();
+            if (target.getParentFile() != null) target.getParentFile().delete();
+            tmpDir.delete();
+        }
+
+        // 2. Color float argb/rgb, valueOf, pack/toArgb, named CSS colors
+        int floatPurple = android.graphics.Color.argb(0.5f, 0.5f, 0.0f, 0.5f);
+        android.graphics.Color cObj = android.graphics.Color.valueOf(0xFF112233);
+        check("Color float argb, valueOf, pack & named colors",
+            android.graphics.Color.alpha(floatPurple) == 128
+            && android.graphics.Color.red(floatPurple) == 128
+            && android.graphics.Color.parseColor("teal") == 0xFF008080
+            && android.graphics.Color.parseColor("darkgray") == android.graphics.Color.DKGRAY
+            && cObj.toArgb() == 0xFF112233
+            && android.graphics.Color.isSrgb(cObj.pack()));
+
+        // 3. BitmapDrawable paint, alpha, gravity, tile modes, mipmap
+        android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.drawable.BitmapDrawable bd = new android.graphics.drawable.BitmapDrawable((android.content.res.Resources) null, bmp);
+        bd.setAlpha(180);
+        bd.setGravity(android.view.Gravity.CENTER);
+        bd.setTileModeXY(android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.CLAMP);
+        bd.setAntiAlias(true);
+        check("BitmapDrawable alpha, gravity, tile modes & paint state",
+            bd.getAlpha() == 180
+            && bd.getPaint().getAlpha() == 180
+            && bd.getGravity() == android.view.Gravity.CENTER
+            && bd.getTileModeX() == android.graphics.Shader.TileMode.REPEAT
+            && bd.getTileModeY() == android.graphics.Shader.TileMode.CLAMP
+            && bd.hasAntiAlias()
+            && bd.getIntrinsicWidth() == 16 && bd.getIntrinsicHeight() == 16);
+
+        // 4. Display.Mode, refresh rate, VSync deadlines, HdrCapabilities
+        android.view.Display disp = new android.view.Display();
+        android.view.Display.Mode mode = disp.getMode();
+        check("Display mode, refresh rate & metrics work cleanly",
+            mode != null && mode.getPhysicalWidth() > 0 && mode.getPhysicalHeight() > 0
+            && mode.getRefreshRate() == 60.0f
+            && disp.getSupportedModes().length == 1
+            && disp.getPresentationDeadlineNanos() > 0
+            && !disp.isHdr() && disp.getHdrCapabilities() != null);
+    }
+
     public static void main(String[] args) throws Exception {
         testConnectivity();
         testPowerManager();
         testClipboard();
         testDownloadManagerRealHttp();
         testAudioAndWebSettings();
+        testStage77ServicesAndGraphics();
         System.out.println("AfwServicesTest: " + sPass + " passed, " + sFail + " failed");
         if (sFail != 0) System.exit(1);
     }

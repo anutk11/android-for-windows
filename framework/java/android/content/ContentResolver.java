@@ -214,8 +214,105 @@ public class ContentResolver {
             }
             throw new IOException("Resource not found: " + uri);
         }
+        File f = resolveUriFile(uri);
+        if (f == null) throw new IOException("No path in URI: " + uri);
+        return new FileInputStream(f);
+    }
+
+    private static File resolveUriFile(Uri uri) {
+        if (uri == null) return null;
+        String raw = uri.toString();
+        if ("file".equalsIgnoreCase(uri.getScheme())) {
+            try {
+                java.net.URI u = java.net.URI.create(raw);
+                if (u.getPath() != null && !u.getPath().isEmpty()) {
+                    return new File(u);
+                }
+            } catch (Throwable ignored) {}
+        }
         String p = uri.getPath();
-        if (p == null) throw new IOException("No path in URI: " + uri);
-        return new FileInputStream(p);
+        if (p != null && !p.isEmpty() && !p.startsWith("file:")) {
+            return new File(p);
+        }
+        return null;
+    }
+
+    public java.io.OutputStream openOutputStream(Uri uri) throws java.io.FileNotFoundException {
+        return openOutputStream(uri, "w");
+    }
+
+    public java.io.OutputStream openOutputStream(Uri uri, String mode) throws java.io.FileNotFoundException {
+        File f = resolveUriFile(uri);
+        if (f == null) throw new java.io.FileNotFoundException("Cannot resolve output URI: " + uri);
+        File parent = f.getParentFile();
+        if (parent != null && !parent.exists()) parent.mkdirs();
+        boolean append = mode != null && mode.contains("a");
+        return new java.io.FileOutputStream(f, append);
+    }
+
+    public android.os.ParcelFileDescriptor openFileDescriptor(Uri uri, String mode) throws java.io.FileNotFoundException {
+        return openFileDescriptor(uri, mode, null);
+    }
+
+    public android.os.ParcelFileDescriptor openFileDescriptor(Uri uri, String mode,
+            android.os.CancellationSignal cancellationSignal) throws java.io.FileNotFoundException {
+        File f = resolveUriFile(uri);
+        if (f == null) throw new java.io.FileNotFoundException("Cannot open FD for URI: " + uri);
+        int flags = android.os.ParcelFileDescriptor.parseMode(mode != null ? mode : "r");
+        if ((flags & android.os.ParcelFileDescriptor.MODE_CREATE) != 0) {
+            File parent = f.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+        }
+        return android.os.ParcelFileDescriptor.open(f, flags);
+    }
+
+    public android.content.res.AssetFileDescriptor openAssetFileDescriptor(Uri uri, String mode)
+            throws java.io.FileNotFoundException {
+        return openAssetFileDescriptor(uri, mode, null);
+    }
+
+    public android.content.res.AssetFileDescriptor openAssetFileDescriptor(Uri uri, String mode,
+            android.os.CancellationSignal cancellationSignal) throws java.io.FileNotFoundException {
+        android.os.ParcelFileDescriptor pfd = openFileDescriptor(uri, mode, cancellationSignal);
+        return new android.content.res.AssetFileDescriptor(pfd, 0, android.content.res.AssetFileDescriptor.UNKNOWN_LENGTH);
+    }
+
+    public android.content.res.AssetFileDescriptor openTypedAssetFileDescriptor(Uri uri, String mimeType,
+            android.os.Bundle opts) throws java.io.FileNotFoundException {
+        return openAssetFileDescriptor(uri, "r", null);
+    }
+
+    public android.content.res.AssetFileDescriptor openTypedAssetFileDescriptor(Uri uri, String mimeType,
+            android.os.Bundle opts, android.os.CancellationSignal signal) throws java.io.FileNotFoundException {
+        return openAssetFileDescriptor(uri, "r", signal);
+    }
+
+    public int bulkInsert(Uri url, ContentValues[] values) {
+        if (values == null) return 0;
+        int n = 0;
+        for (ContentValues cv : values) {
+            if (insert(url, cv) != null) n++;
+        }
+        return n;
+    }
+
+    public android.os.Bundle call(Uri uri, String method, String arg, android.os.Bundle extras) { return null; }
+    public android.os.Bundle call(String authority, String method, String arg, android.os.Bundle extras) { return null; }
+    public String[] getStreamTypes(Uri url, String mimeTypeFilter) { return null; }
+    public Uri canonicalize(Uri url) { return url; }
+    public Uri uncanonicalize(Uri url) { return url; }
+
+    public void notifyChange(java.util.Collection<Uri> uris, ContentObserver observer, int flags) {
+        if (uris == null) return;
+        for (Uri u : uris) notifyChange(u, observer, flags);
+    }
+
+    public void takePersistableUriPermission(Uri uri, int modeFlags) {}
+    public void releasePersistableUriPermission(Uri uri, int modeFlags) {}
+    public java.util.List<UriPermission> getPersistedUriPermissions() {
+        return java.util.Collections.emptyList();
+    }
+    public java.util.List<UriPermission> getOutgoingPersistedUriPermissions() {
+        return java.util.Collections.emptyList();
     }
 }
