@@ -281,13 +281,13 @@ public abstract class Context {
     public String getPackageResourcePath() { return com.afw.AfwLauncher.getApkPath(); }
 
     public int checkSelfPermission(String permission) {
-        return PackageManager.PERMISSION_GRANTED;
+        return com.afw.AfwPermissionManager.checkPermission(this, permission);
     }
     public int checkPermission(String permission, int pid, int uid) {
-        return PackageManager.PERMISSION_GRANTED;
+        return com.afw.AfwPermissionManager.checkPermission(this, permission);
     }
     public int checkCallingOrSelfPermission(String permission) {
-        return PackageManager.PERMISSION_GRANTED;
+        return com.afw.AfwPermissionManager.checkPermission(this, permission);
     }
 
     public void startActivity(Intent intent) {

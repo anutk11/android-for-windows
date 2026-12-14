@@ -259,7 +259,9 @@ public class PackageManager {
         AfwAxml.ManifestInfo mi = AfwLauncher.getManifest();
         return mi != null ? mi.appLabel : "Android App";
     }
-    public int checkPermission(String permName, String pkgName) { return PERMISSION_GRANTED; }
+    public int checkPermission(String permName, String pkgName) {
+        return com.afw.AfwPermissionManager.checkPermission(null, permName);
+    }
     public int getComponentEnabledSetting(ComponentName componentName) { return COMPONENT_ENABLED_STATE_DEFAULT; }
     public void setComponentEnabledSetting(ComponentName componentName, int newState, int flags) {}
     public static final String FEATURE_CAMERA = "android.hardware.camera";

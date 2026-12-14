@@ -19,12 +19,16 @@ CLI modes:
   python afw_manager.py --self-test     -> Run automated headless self-test
 """
 
+import base64
+import hashlib
 import json
 import math
 import os
 import queue
 import re
+import secrets
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -296,6 +300,407 @@ def sanitize_id(name: str) -> str:
     return s or "app"
 
 
+_APK_SIG_BLOCK_MAGIC = b"APK Sig Block 42"
+_APK_SIG_SCHEME_V2_ID = 0x7109871A
+_APK_SIG_SCHEME_V3_ID = 0xF05368C0
+_APK_SIG_SCHEME_V31_ID = 0x1B93AD61
+_MAX_ZIP_ENTRY_VERIFY_BYTES = 128 * 1024 * 1024
+
+
+_MAX_APK_SIG_BLOCK_BYTES = 16 * 1024 * 1024
+
+
+def _extract_apk_sig_block_v2_v3(apk_path: Path) -> tuple:
+    """Parse Android APK Signing Block v2/v3/v3.1 immediately preceding the ZIP Central Directory.
+    Uses bounded file seeks instead of reading the entire APK into RAM.
+    Returns (schemes_list, first_signer_cert_sha256_hex_or_empty).
+    """
+    schemes = []
+    cert_sha256 = ""
+    try:
+        file_size = apk_path.stat().st_size
+        if file_size < 22:
+            return schemes, cert_sha256
+        with open(apk_path, "rb") as fh:
+            # Locate ZIP End of Central Directory (EOCD: 0x06054b50) within last 65557 bytes
+            tail_start = max(0, file_size - 65557)
+            fh.seek(tail_start)
+            tail = fh.read(file_size - tail_start)
+            rel_eocd = tail.rfind(b"PK\x05\x06")
+            if rel_eocd < 0 or rel_eocd + 22 > len(tail):
+                return schemes, cert_sha256
+            eocd_off = tail_start + rel_eocd
+            cd_offset = struct.unpack_from("<I", tail, rel_eocd + 16)[0]
+            if cd_offset < 32 or cd_offset > eocd_off:
+                return schemes, cert_sha256
+            fh.seek(cd_offset - 24)
+            footer = fh.read(24)
+            if len(footer) != 24 or footer[8:24] != _APK_SIG_BLOCK_MAGIC:
+                return schemes, cert_sha256
+            size_footer = struct.unpack_from("<Q", footer, 0)[0]
+            total_size = size_footer + 8
+            block_start = cd_offset - total_size
+            if block_start < 0 or total_size < 32 or total_size > _MAX_APK_SIG_BLOCK_BYTES:
+                return schemes, cert_sha256
+            fh.seek(block_start)
+            block = fh.read(total_size)
+        if len(block) != total_size:
+            return schemes, cert_sha256
+        size_header = struct.unpack_from("<Q", block, 0)[0]
+        if size_header != size_footer:
+            raise ValueError("Corrupt APK Signing Block (header/footer size mismatch)")
+
+        pos = 8
+        pairs_end = total_size - 24
+        while pos + 12 <= pairs_end:
+            pair_len = struct.unpack_from("<Q", block, pos)[0]
+            pos += 8
+            if pair_len < 4 or pos + pair_len > pairs_end:
+                break
+            pair_id = struct.unpack_from("<I", block, pos)[0]
+            val = block[pos + 4:pos + pair_len]
+            pos += pair_len
+            if pair_id in (_APK_SIG_SCHEME_V2_ID, _APK_SIG_SCHEME_V3_ID, _APK_SIG_SCHEME_V31_ID):
+                label = "v2" if pair_id == _APK_SIG_SCHEME_V2_ID else ("v3" if pair_id == _APK_SIG_SCHEME_V3_ID else "v3.1")
+                if label not in schemes:
+                    schemes.append(label)
+                if not cert_sha256 and len(val) >= 24:
+                    # Structure: len-prefixed signers -> signer -> signed_data -> digests, certificates -> first cert
+                    try:
+                        signers_len = struct.unpack_from("<I", val, 0)[0]
+                        if 4 + signers_len <= len(val) and signers_len >= 12:
+                            signer_len = struct.unpack_from("<I", val, 4)[0]
+                            s_off = 8
+                            if s_off + signer_len <= 4 + signers_len and signer_len >= 8:
+                                sd_len = struct.unpack_from("<I", val, s_off)[0]
+                                sd_off = s_off + 4
+                                if sd_off + sd_len <= s_off + signer_len and sd_len >= 8:
+                                    dig_len = struct.unpack_from("<I", val, sd_off)[0]
+                                    certs_off = sd_off + 4 + dig_len
+                                    if certs_off + 8 <= sd_off + sd_len:
+                                        certs_len = struct.unpack_from("<I", val, certs_off)[0]
+                                        c0_off = certs_off + 4
+                                        if certs_len >= 4 and c0_off + 4 <= certs_off + 4 + certs_len:
+                                            c0_len = struct.unpack_from("<I", val, c0_off)[0]
+                                            if c0_len > 0 and c0_off + 4 + c0_len <= certs_off + 4 + certs_len:
+                                                cert_bytes = val[c0_off + 4:c0_off + 4 + c0_len]
+                                                cert_sha256 = hashlib.sha256(cert_bytes).hexdigest()
+                    except Exception:
+                        pass
+    except ValueError:
+        raise
+    except Exception:
+        pass
+    return schemes, cert_sha256
+
+
+def _verify_v1_manifest_digests(zf: zipfile.ZipFile) -> tuple:
+    """Verify META-INF/MANIFEST.MF SHA-256/SHA-1 digests against actual ZIP entries.
+    Returns (has_v1_sig, cert_sha256_or_empty). Raises ValueError on tampering.
+    """
+    names = zf.namelist()
+    sig_blocks = [
+        n for n in names
+        if n.startswith("META-INF/") and n.upper().endswith((".RSA", ".DSA", ".EC"))
+    ]
+    has_mf = "META-INF/MANIFEST.MF" in names
+    cert_sha256 = ""
+    if sig_blocks:
+        sig_bytes = zf.read(sig_blocks[0])
+        if sig_bytes:
+            cert_sha256 = hashlib.sha256(sig_bytes).hexdigest()
+    if has_mf:
+        raw_mf = zf.read("META-INF/MANIFEST.MF").decode("utf-8", errors="replace")
+        # Unfold RFC-style continuation lines (CRLF/LF followed by single space)
+        unfolded = re.sub(r"\r?\n ", "", raw_mf)
+        sections = re.split(r"\r?\n\r?\n+", unfolded)
+        for sec in sections:
+            name_m = re.search(r"^Name:\s*(.+?)\s*$", sec, re.MULTILINE)
+            if not name_m:
+                continue
+            entry_name = name_m.group(1)
+            sha256_m = re.search(r"^SHA-256-Digest:\s*([A-Za-z0-9+/=]+)\s*$", sec, re.MULTILINE)
+            sha1_m = re.search(r"^SHA1-Digest:\s*([A-Za-z0-9+/=]+)\s*$", sec, re.MULTILINE)
+            if not sha256_m and not sha1_m:
+                continue
+            try:
+                zi = zf.getinfo(entry_name)
+            except KeyError:
+                raise ValueError(f"APK integrity check failed: missing signed entry '{entry_name}'")
+            if zi.file_size > _MAX_ZIP_ENTRY_VERIFY_BYTES:
+                continue
+            entry_bytes = zf.read(zi)
+            if sha256_m:
+                expected = sha256_m.group(1).strip()
+                actual = base64.b64encode(hashlib.sha256(entry_bytes).digest()).decode("ascii")
+                if actual != expected:
+                    raise ValueError(f"APK integrity check failed: SHA-256 digest mismatch for '{entry_name}'")
+            elif sha1_m:
+                expected = sha1_m.group(1).strip()
+                actual = base64.b64encode(hashlib.sha1(entry_bytes).digest()).decode("ascii")
+                if actual != expected:
+                    raise ValueError(f"APK integrity check failed: SHA-1 digest mismatch for '{entry_name}'")
+    return (bool(sig_blocks) and has_mf), cert_sha256
+
+
+def verify_apk_signature(apk_path: Path) -> dict:
+    """Validate ZIP safety (no path traversal), verify v1 MANIFEST digests, and detect v2/v3 signing blocks."""
+    with zipfile.ZipFile(apk_path, "r") as zf:
+        for zi in zf.infolist():
+            nm = zi.filename
+            if nm.startswith("/") or nm.startswith("\\") or ".." in nm.replace("\\", "/").split("/"):
+                raise ValueError(f"Unsafe ZIP entry path rejected: {nm!r}")
+            if len(nm) >= 2 and nm[1] == ":" and nm[0].isalpha():
+                raise ValueError(f"Unsafe drive-qualified ZIP entry rejected: {nm!r}")
+        has_v1, v1_sha = _verify_v1_manifest_digests(zf)
+    v2v3_schemes, v2v3_sha = _extract_apk_sig_block_v2_v3(apk_path)
+    schemes = list(v2v3_schemes)
+    if has_v1 and "v1" not in schemes:
+        schemes.append("v1")
+    signer_sha256 = v2v3_sha or v1_sha
+    return {
+        "signed": bool(schemes),
+        "schemes": schemes,
+        "signer_sha256": signer_sha256,
+    }
+
+
+def _dpapi_protect(raw: bytes) -> bytes:
+    """Protect bytes using Windows DPAPI (CryptProtectData, current user scope)."""
+    if os.name != "nt":
+        return raw
+    import ctypes
+    from ctypes import wintypes
+
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.c_void_p)]
+
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    crypt32.CryptProtectData.argtypes = [
+        ctypes.POINTER(DATA_BLOB), ctypes.c_wchar_p, ctypes.c_void_p,
+        ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(DATA_BLOB),
+    ]
+    crypt32.CryptProtectData.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+
+    buf = ctypes.create_string_buffer(raw, len(raw))
+    in_blob = DATA_BLOB(len(raw), ctypes.cast(buf, ctypes.c_void_p).value)
+    out_blob = DATA_BLOB()
+    # CRYPTPROTECT_UI_FORBIDDEN = 0x1
+    if not crypt32.CryptProtectData(ctypes.byref(in_blob), "AFW Keystore Master Key", None, None, None, 0x1, ctypes.byref(out_blob)):
+        raise OSError(f"CryptProtectData failed (err={ctypes.get_last_error()})")
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        if out_blob.pbData:
+            kernel32.LocalFree(out_blob.pbData)
+
+
+def _dpapi_unprotect(blob: bytes) -> bytes:
+    """Unprotect Windows DPAPI-protected bytes (CryptUnprotectData)."""
+    if os.name != "nt":
+        return blob
+    import ctypes
+    from ctypes import wintypes
+
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.c_void_p)]
+
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    crypt32.CryptUnprotectData.argtypes = [
+        ctypes.POINTER(DATA_BLOB), ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(DATA_BLOB),
+    ]
+    crypt32.CryptUnprotectData.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+
+    buf = ctypes.create_string_buffer(blob, len(blob))
+    in_blob = DATA_BLOB(len(blob), ctypes.cast(buf, ctypes.c_void_p).value)
+    out_blob = DATA_BLOB()
+    if not crypt32.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None, 0x1, ctypes.byref(out_blob)):
+        raise OSError(f"CryptUnprotectData failed (err={ctypes.get_last_error()})")
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        if out_blob.pbData:
+            kernel32.LocalFree(out_blob.pbData)
+
+
+def _create_windows_job_object(max_mem_mb: int = 2048, max_procs: int = 16, kill_on_close: bool = False):
+    """Create a Windows Job Object enforcing per-app memory & active-process limits.
+    Returns an integer HANDLE on Windows or None on non-Windows.
+    """
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class IO_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ("ReadOperationCount", ctypes.c_uint64),
+            ("WriteOperationCount", ctypes.c_uint64),
+            ("OtherOperationCount", ctypes.c_uint64),
+            ("ReadTransferCount", ctypes.c_uint64),
+            ("WriteTransferCount", ctypes.c_uint64),
+            ("OtherTransferCount", ctypes.c_uint64),
+        ]
+
+    class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+            ("IoInfo", IO_COUNTERS),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+    kernel32.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    h_job = kernel32.CreateJobObjectW(None, None)
+    if not h_job:
+        raise OSError(f"CreateJobObjectW failed (err={ctypes.get_last_error()})")
+
+    # JOB_OBJECT_LIMIT_ACTIVE_PROCESS (0x8) | JOB_OBJECT_LIMIT_PROCESS_MEMORY (0x100)
+    flags = 0x00000008 | 0x00000100
+    if kill_on_close:
+        flags |= 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    mem_bytes = max(512, min(int(max_mem_mb), 8192)) * 1024 * 1024
+    info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+    info.BasicLimitInformation.LimitFlags = flags
+    info.BasicLimitInformation.ActiveProcessLimit = max(1, min(int(max_procs), 64))
+    info.ProcessMemoryLimit = mem_bytes
+    # JobObjectExtendedLimitInformation = 9
+    if not kernel32.SetInformationJobObject(h_job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+        err = ctypes.get_last_error()
+        kernel32.CloseHandle(h_job)
+        raise OSError(f"SetInformationJobObject failed (err={err})")
+    return int(h_job)
+
+
+def _close_windows_handle(handle) -> None:
+    if os.name != "nt" or not handle:
+        return
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle(ctypes.c_void_p(int(handle)))
+
+
+def _attach_windows_job_object(proc: subprocess.Popen, max_mem_mb: int = 2048) -> bool:
+    """Attach a launched Android app process to a Windows Job Object with memory and process caps."""
+    if os.name != "nt":
+        return False
+    h_job = None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        h_job = _create_windows_job_object(max_mem_mb=max_mem_mb, max_procs=16, kill_on_close=False)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        proc_handle = getattr(proc, "_handle", None)
+        if not proc_handle:
+            return False
+        ok = bool(kernel32.AssignProcessToJobObject(ctypes.c_void_p(h_job), ctypes.c_void_p(int(proc_handle))))
+        return ok
+    except Exception:
+        return False
+    finally:
+        if h_job:
+            # Without KILL_ON_JOB_CLOSE, the job object remains enforced for the lifetime of the assigned process.
+            _close_windows_handle(h_job)
+
+
+def ensure_app_keystore_master_key(app_dir: Path) -> str:
+    """Load or generate a per-app 256-bit keystore master key (DPAPI-wrapped on Windows, 0600 on POSIX)."""
+    app_dir.mkdir(parents=True, exist_ok=True)
+    key_path = app_dir / ("keystore.key.dpapi" if os.name == "nt" else "keystore.key")
+    if key_path.is_file() and key_path.stat().st_size > 0:
+        raw = key_path.read_bytes()
+        plain = _dpapi_unprotect(raw) if os.name == "nt" else raw
+        key_str = plain.decode("utf-8").strip()
+        if len(key_str) >= 16:
+            return key_str
+    key_str = secrets.token_urlsafe(32)
+    payload = _dpapi_protect(key_str.encode("utf-8")) if os.name == "nt" else key_str.encode("utf-8")
+    tmp = key_path.with_name(f".{key_path.name}.{os.getpid()}.tmp")
+    tmp.write_bytes(payload)
+    if os.name != "nt":
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+    os.replace(tmp, key_path)
+    return key_str
+
+
+def load_app_permissions(app_id: str) -> dict:
+    pfile = get_afw_home() / "apps" / sanitize_id(app_id) / "permissions.json"
+    default = {"default_deny_dangerous": False, "permissions": {}}
+    if pfile.is_file():
+        try:
+            data = json.loads(pfile.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                default["default_deny_dangerous"] = bool(data.get("default_deny_dangerous", False))
+                perms = data.get("permissions")
+                if isinstance(perms, dict):
+                    default["permissions"] = {
+                        str(k): ("granted" if v == "granted" else "denied")
+                        for k, v in perms.items()
+                    }
+        except Exception:
+            pass
+    return default
+
+
+def save_app_permissions(app_id: str, policy: dict) -> Path:
+    app_dir = get_afw_home() / "apps" / sanitize_id(app_id)
+    app_dir.mkdir(parents=True, exist_ok=True)
+    pfile = app_dir / "permissions.json"
+    clean = {
+        "default_deny_dangerous": bool(policy.get("default_deny_dangerous", False)),
+        "permissions": {
+            str(k): ("granted" if v == "granted" else "denied")
+            for k, v in (policy.get("permissions") or {}).items()
+        },
+    }
+    _atomic_write_text(pfile, json.dumps(clean, indent=2, allow_nan=False))
+    return pfile
+
+
+def set_app_permission(app_id: str, permission: str, granted: bool) -> dict:
+    pol = load_app_permissions(app_id)
+    pol["permissions"][permission] = "granted" if granted else "denied"
+    save_app_permissions(app_id, pol)
+    return pol
+
+
 def inspect_apk_basic(apk_path: Path) -> dict:
     """Validate ZIP structure and extract basic metadata without external tools."""
     stem = apk_path.stem
@@ -342,6 +747,7 @@ def install_local_apk(apk_src: str, display_name: str = None, pkg_hint: str = No
     meta = inspect_apk_basic(src)
     if not meta["valid"]:
         raise ValueError(f"File does not appear to be a valid APK/APKS/XAPK: {src.name}")
+    sig_info = verify_apk_signature(src)
 
     pkg = pkg_hint or meta["pkg"]
     app_id = sanitize_id(pkg)
@@ -349,33 +755,54 @@ def install_local_apk(apk_src: str, display_name: str = None, pkg_hint: str = No
     ext = src.suffix.lower()
     if ext not in (".apk", ".apks", ".xapk"):
         ext = ".apk"
-    apps_dir = get_afw_home() / "apps" / app_id
-    apps_dir.mkdir(parents=True, exist_ok=True)
-    # Sanitize stored filename so shell metacharacters in source filenames are never persisted
-    dst = apps_dir / f"{app_id}{ext}"
-    if src != dst:
-        tmp_dst = apps_dir / f".{app_id}.{os.getpid()}.tmp{ext}"
-        shutil.copy2(src, tmp_dst)
-        os.replace(tmp_dst, dst)
 
     with _REGISTRY_LOCK:
         reg_path = get_afw_home() / "apps.json"
-        apps = []
+        existing = []
+        prev_entry = None
         if reg_path.is_file():
             try:
                 loaded = json.loads(reg_path.read_text(encoding="utf-8"))
                 if isinstance(loaded, list):
-                    apps = [a for a in loaded if a.get("id") != app_id]
+                    for a in loaded:
+                        if a.get("id") == app_id:
+                            prev_entry = a
+                        else:
+                            existing.append(a)
             except Exception:
-                apps = []
+                existing = []
+
+        # Upgrade security: reject APK upgrades signed by a different certificate
+        if prev_entry and prev_entry.get("signer_sha256"):
+            prev_sha = prev_entry["signer_sha256"]
+            new_sha = sig_info.get("signer_sha256") or ""
+            if new_sha != prev_sha:
+                raise ValueError(
+                    f"Upgrade rejected for '{pkg}': APK signing certificate mismatch "
+                    f"(installed={prev_sha[:12]}..., incoming={new_sha[:12] or 'unsigned'})."
+                )
+
+        apps_dir = get_afw_home() / "apps" / app_id
+        apps_dir.mkdir(parents=True, exist_ok=True)
+        # Sanitize stored filename so shell metacharacters in source filenames are never persisted
+        dst = apps_dir / f"{app_id}{ext}"
+        if src != dst:
+            tmp_dst = apps_dir / f".{app_id}.{os.getpid()}.tmp{ext}"
+            shutil.copy2(src, tmp_dst)
+            os.replace(tmp_dst, dst)
+
+        ensure_app_keystore_master_key(apps_dir)
         entry = {
             "id": app_id,
             "name": name,
             "pkg": pkg,
             "apk_path": str(dst),
+            "signed": sig_info["signed"],
+            "sig_schemes": sig_info["schemes"],
+            "signer_sha256": sig_info["signer_sha256"],
         }
-        apps.append(entry)
-        _atomic_write_text(reg_path, json.dumps(apps, indent=2, allow_nan=False))
+        existing.append(entry)
+        _atomic_write_text(reg_path, json.dumps(existing, indent=2, allow_nan=False))
     return entry
 
 
@@ -530,7 +957,22 @@ def ensure_windows_cacerts(root: Path) -> None:
         pass
 
 
-def launch_apk(apk_path: str) -> subprocess.Popen:
+def _resolve_app_dir(apk_path: str, app_id: str = None) -> "Path | None":
+    if app_id:
+        cand = get_afw_home() / "apps" / sanitize_id(app_id)
+        if cand.is_dir():
+            return cand
+    try:
+        p = Path(apk_path).resolve()
+        apps_root = (get_afw_home() / "apps").resolve()
+        if p.parent.parent == apps_root:
+            return p.parent
+    except Exception:
+        pass
+    return None
+
+
+def launch_apk(apk_path: str, app_id: str = None) -> subprocess.Popen:
     root = get_install_root()
     ensure_windows_cacerts(root)
     cfg = load_config()
@@ -544,6 +986,20 @@ def launch_apk(apk_path: str) -> subprocess.Popen:
         env["AFW_CAMERA_IMAGE"] = cam_img
     if cfg.get("spoof_play_installer"):
         env["AFW_INSTALLER_PKG"] = "com.android.vending"
+
+    # Phase 8a: Per-app DPAPI keystore master key & runtime permission policy
+    app_dir = _resolve_app_dir(apk_path, app_id=app_id)
+    if app_dir is not None:
+        try:
+            env["AFW_KEYSTORE_MASTER_KEY"] = ensure_app_keystore_master_key(app_dir)
+        except Exception:
+            pass
+        pfile = app_dir / "permissions.json"
+        env["AFW_PERMISSIONS_FILE"] = str(pfile)
+        pol = load_app_permissions(app_dir.name)
+        if pol.get("default_deny_dangerous"):
+            env["AFW_STRICT_PERMISSIONS"] = "1"
+
     if loader.is_file():
         cmd = [str(loader), "--apk", str(apk_path), f"--runtime-dir={root}", f"--width={w}", f"--height={h}"]
     else:
@@ -565,6 +1021,8 @@ def launch_apk(apk_path: str) -> subprocess.Popen:
             log_fh.close()  # child inherited the handle
         except Exception:
             pass
+    max_mem_mb = int(cfg.get("max_memory_mb", 2048))
+    proc._afw_job_attached = _attach_windows_job_object(proc, max_mem_mb=max_mem_mb)
     proc._afw_log_path = log_path
     return proc
 
@@ -601,6 +1059,32 @@ def register_apk_association() -> tuple:
         return True, "Associated .apk, .apks, and .xapk with Android for Windows."
     except Exception as e:
         return False, str(e)
+
+
+def _inject_synthetic_v2_sig_block(apk_path: Path, cert_der: bytes, corrupt_size: bool = False) -> None:
+    """Insert a valid (or intentionally corrupt) Android APK Signing Scheme v2 block before Central Directory."""
+    raw = bytearray(apk_path.read_bytes())
+    eocd_off = raw.rfind(b"PK\x05\x06")
+    assert eocd_off >= 0
+    cd_offset = struct.unpack_from("<I", raw, eocd_off + 16)[0]
+    cert_entry = struct.pack("<I", len(cert_der)) + cert_der
+    certs_list = struct.pack("<I", len(cert_entry)) + cert_entry
+    signed_data_body = struct.pack("<I", 0) + certs_list
+    signed_data = struct.pack("<I", len(signed_data_body)) + signed_data_body
+    signer = struct.pack("<I", len(signed_data)) + signed_data
+    signers = struct.pack("<I", len(signer)) + signer
+    pair = struct.pack("<QI", 4 + len(signers), _APK_SIG_SCHEME_V2_ID) + signers
+    size_footer = len(pair) + 8 + 16
+    size_header = size_footer + (8 if corrupt_size else 0)
+    sig_block = (
+        struct.pack("<Q", size_header)
+        + pair
+        + struct.pack("<Q", size_footer)
+        + _APK_SIG_BLOCK_MAGIC
+    )
+    new_cd_offset = cd_offset + len(sig_block)
+    out = bytes(raw[:cd_offset]) + sig_block + bytes(raw[cd_offset:eocd_off + 16]) + struct.pack("<I", new_cd_offset) + bytes(raw[eocd_off + 20:])
+    apk_path.write_bytes(out)
 
 
 def run_self_test() -> int:
@@ -657,13 +1141,143 @@ def run_self_test() -> int:
             assert uninstall_app("com.example.demoapp") is True
             assert len(load_registry()) == 0
             assert not (Path(td) / "apps" / "com.example.demoapp").exists()
+
+            # 6. Phase 8a: ZIP path-traversal rejection
+            trav_apk = Path(td) / "traversal.apk"
+            with zipfile.ZipFile(trav_apk, "w") as zf:
+                zf.writestr("AndroidManifest.xml", b"\x00\x00" + "com.example.evil".encode("utf-16le") + b"\x00\x00")
+                zf.writestr("../escape.txt", b"boom")
+            try:
+                install_local_apk(str(trav_apk))
+                raise AssertionError("Expected ValueError for ZIP path traversal")
+            except ValueError as ve:
+                assert "Unsafe ZIP entry" in str(ve)
+
+            # 7. Phase 8a: v1 MANIFEST.MF valid digest PASS + tampered digest REJECT
+            dex_bytes = b"dex\n035\x00hello-signed-dex"
+            dex_b64 = base64.b64encode(hashlib.sha256(dex_bytes).digest()).decode("ascii")
+            mf_text = (
+                "Manifest-Version: 1.0\r\n\r\n"
+                "Name: classes.dex\r\n"
+                f"SHA-256-Digest: {dex_b64}\r\n\r\n"
+            ).encode("utf-8")
+            v1_ok = Path(td) / "v1_ok.apk"
+            with zipfile.ZipFile(v1_ok, "w") as zf:
+                zf.writestr("AndroidManifest.xml", b"\x00\x00" + "com.example.v1app".encode("utf-16le") + b"\x00\x00")
+                zf.writestr("classes.dex", dex_bytes)
+                zf.writestr("META-INF/MANIFEST.MF", mf_text)
+                zf.writestr("META-INF/CERT.RSA", b"\x30\x82\x00\x10CERT-V1-DER-PAYLOAD")
+            e_v1 = install_local_apk(str(v1_ok))
+            assert e_v1["signed"] is True and "v1" in e_v1["sig_schemes"] and len(e_v1["signer_sha256"]) == 64
+
+            v1_tampered = Path(td) / "v1_tampered.apk"
+            with zipfile.ZipFile(v1_tampered, "w") as zf:
+                zf.writestr("AndroidManifest.xml", b"\x00\x00" + "com.example.v1app".encode("utf-16le") + b"\x00\x00")
+                zf.writestr("classes.dex", b"dex\n035\x00TAMPERED-PAYLOAD")
+                zf.writestr("META-INF/MANIFEST.MF", mf_text)
+                zf.writestr("META-INF/CERT.RSA", b"\x30\x82\x00\x10CERT-V1-DER-PAYLOAD")
+            try:
+                install_local_apk(str(v1_tampered))
+                raise AssertionError("Expected ValueError for tampered v1 MANIFEST digest")
+            except ValueError as ve:
+                assert "digest mismatch" in str(ve)
+
+            # 8. Phase 8a: APK Signing Scheme v2 block parsing, corrupt block rejection, & upgrade signer continuity
+            cert_a = b"\x30\x82\x01\x00SYNTHETIC-X509-CERT-A-2026"
+            cert_b = b"\x30\x82\x01\x00SYNTHETIC-X509-CERT-B-DIFFERENT"
+            expected_sha_a = hashlib.sha256(cert_a).hexdigest()
+
+            v2_apk = Path(td) / "v2_a.apk"
+            with zipfile.ZipFile(v2_apk, "w") as zf:
+                zf.writestr("AndroidManifest.xml", b"\x00\x00" + "com.example.v2app".encode("utf-16le") + b"\x00\x00")
+                zf.writestr("classes.dex", b"dex\n035\x00v2")
+            _inject_synthetic_v2_sig_block(v2_apk, cert_a)
+            e_v2 = install_local_apk(str(v2_apk))
+            assert e_v2["signed"] is True and "v2" in e_v2["sig_schemes"]
+            assert e_v2["signer_sha256"] == expected_sha_a, f"v2 cert sha mismatch: {e_v2}"
+
+            # Upgrade with DIFFERENT signer must be rejected
+            v2_evil = Path(td) / "v2_evil.apk"
+            with zipfile.ZipFile(v2_evil, "w") as zf:
+                zf.writestr("AndroidManifest.xml", b"\x00\x00" + "com.example.v2app".encode("utf-16le") + b"\x00\x00")
+                zf.writestr("classes.dex", b"dex\n035\x00v2-evil")
+            _inject_synthetic_v2_sig_block(v2_evil, cert_b)
+            try:
+                install_local_apk(str(v2_evil))
+                raise AssertionError("Expected ValueError for upgrade with different signer")
+            except ValueError as ve:
+                assert "signing certificate mismatch" in str(ve)
+
+            # Upgrade with UNSIGNED APK over signed APK must also be rejected
+            v2_unsigned = Path(td) / "v2_unsigned.apk"
+            with zipfile.ZipFile(v2_unsigned, "w") as zf:
+                zf.writestr("AndroidManifest.xml", b"\x00\x00" + "com.example.v2app".encode("utf-16le") + b"\x00\x00")
+                zf.writestr("classes.dex", b"dex\n035\x00v2-unsigned")
+            try:
+                install_local_apk(str(v2_unsigned))
+                raise AssertionError("Expected ValueError for unsigned upgrade over signed app")
+            except ValueError as ve:
+                assert "signing certificate mismatch" in str(ve)
+
+            # Upgrade with SAME signer must succeed
+            v2_same = Path(td) / "v2_same.apk"
+            with zipfile.ZipFile(v2_same, "w") as zf:
+                zf.writestr("AndroidManifest.xml", b"\x00\x00" + "com.example.v2app".encode("utf-16le") + b"\x00\x00")
+                zf.writestr("classes.dex", b"dex\n035\x00v2-upgraded")
+            _inject_synthetic_v2_sig_block(v2_same, cert_a)
+            e_v2_up = install_local_apk(str(v2_same))
+            assert e_v2_up["signer_sha256"] == expected_sha_a
+
+            # Corrupt APK Signing Block header/footer mismatch must be rejected
+            v2_corrupt = Path(td) / "v2_corrupt.apk"
+            with zipfile.ZipFile(v2_corrupt, "w") as zf:
+                zf.writestr("AndroidManifest.xml", b"\x00\x00" + "com.example.corrupt".encode("utf-16le") + b"\x00\x00")
+                zf.writestr("classes.dex", b"dex\n035\x00")
+            _inject_synthetic_v2_sig_block(v2_corrupt, cert_a, corrupt_size=True)
+            try:
+                install_local_apk(str(v2_corrupt))
+                raise AssertionError("Expected ValueError for corrupt APK Signing Block")
+            except ValueError as ve:
+                assert "Corrupt APK Signing Block" in str(ve)
+
+            # 9. Phase 8a: Per-app DPAPI/random keystore master key stability
+            app_dir = Path(td) / "apps" / "com.example.v2app"
+            k1 = ensure_app_keystore_master_key(app_dir)
+            k2 = ensure_app_keystore_master_key(app_dir)
+            assert len(k1) >= 32 and k1 == k2, "Keystore master key must be >=32 chars and persistent"
+
+            # 10. Phase 8a: Per-app permission policy store
+            pol = load_app_permissions("com.example.v2app")
+            assert pol["default_deny_dangerous"] is False
+            pol["default_deny_dangerous"] = True
+            save_app_permissions("com.example.v2app", pol)
+            set_app_permission("com.example.v2app", "android.permission.CAMERA", True)
+            set_app_permission("com.example.v2app", "android.permission.RECORD_AUDIO", False)
+            pol2 = load_app_permissions("com.example.v2app")
+            assert pol2["default_deny_dangerous"] is True
+            assert pol2["permissions"]["android.permission.CAMERA"] == "granted"
+            assert pol2["permissions"]["android.permission.RECORD_AUDIO"] == "denied"
+
+            # 11. Phase 8a: Windows Job Object creation & limit configuration smoke test
+            if os.name == "nt":
+                h_job = _create_windows_job_object(max_mem_mb=1024, max_procs=8, kill_on_close=False)
+                assert h_job and h_job > 0
+                _close_windows_handle(h_job)
+
+            assert uninstall_app("com.example.v1app") is True
+            assert uninstall_app("com.example.v2app") is True
+            assert len(load_registry()) == 0
     finally:
         if prev_home is None:
             os.environ.pop("AFW_HOME", None)
         else:
             os.environ["AFW_HOME"] = prev_home
 
-    print("afw_manager self-test: PASS (config/GPS validation, UTF-16LE manifest, filename sanitization, install/list/uninstall, store catalog)")
+    print(
+        "afw_manager self-test: PASS (config/GPS, UTF-16LE manifest, path-traversal reject, "
+        "v1 MANIFEST digest + tamper reject, v2 signing block + signer continuity, DPAPI master key, "
+        "per-app permissions, Windows Job Object)"
+    )
     return 0
 
 
@@ -735,7 +1349,7 @@ def run_gui() -> int:
 
     def launch_and_watch(app_entry: dict):
         try:
-            proc = launch_apk(app_entry["apk_path"])
+            proc = launch_apk(app_entry["apk_path"], app_id=app_entry.get("id"))
             status_var.set(f"מפעיל את {app_entry['name']}...")
             log_path = getattr(proc, "_afw_log_path", None)
 
@@ -1032,7 +1646,10 @@ def run_setup_runtime() -> int:
 def main() -> int:
     args = sys.argv[1:]
     if "-h" in args or "--help" in args:
-        print("Usage: afw_manager.py [--install <app.apk>] [--list] [--associate] [--setup-runtime] [--self-test]")
+        print(
+            "Usage: afw_manager.py [--install <app.apk>] [--list] [--associate] [--setup-runtime] [--self-test]\n"
+            "                      [--perms <pkg>] [--grant <pkg> <perm>] [--revoke <pkg> <perm>] [--strict-perms <pkg> on|off]"
+        )
         return 0
     if "--self-test" in args:
         return run_self_test()
@@ -1042,7 +1659,8 @@ def main() -> int:
         return rc
     if "--list" in args:
         for a in load_registry():
-            print(f"{a['name']} ({a['pkg']}) -> {a['apk_path']}")
+            sig_tag = f" [{'+'.join(a.get('sig_schemes') or []) or 'unsigned'}]"
+            print(f"{a['name']} ({a['pkg']}){sig_tag} -> {a['apk_path']}")
         return 0
     if "--install" in args:
         idx = args.index("--install")
@@ -1056,6 +1674,34 @@ def main() -> int:
         except Exception as e:
             print(f"Install failed: {e}", file=sys.stderr)
             return 1
+    if "--perms" in args:
+        idx = args.index("--perms")
+        if idx + 1 >= len(args):
+            print("Usage: afw_manager.py --perms <pkg>", file=sys.stderr)
+            return 2
+        pol = load_app_permissions(args[idx + 1])
+        print(json.dumps(pol, indent=2))
+        return 0
+    if "--grant" in args or "--revoke" in args:
+        is_grant = "--grant" in args
+        flag = "--grant" if is_grant else "--revoke"
+        idx = args.index(flag)
+        if idx + 2 >= len(args):
+            print(f"Usage: afw_manager.py {flag} <pkg> <permission>", file=sys.stderr)
+            return 2
+        pol = set_app_permission(args[idx + 1], args[idx + 2], is_grant)
+        print(json.dumps(pol, indent=2))
+        return 0
+    if "--strict-perms" in args:
+        idx = args.index("--strict-perms")
+        if idx + 2 >= len(args) or args[idx + 2].lower() not in ("on", "off", "true", "false", "1", "0"):
+            print("Usage: afw_manager.py --strict-perms <pkg> on|off", file=sys.stderr)
+            return 2
+        pol = load_app_permissions(args[idx + 1])
+        pol["default_deny_dangerous"] = args[idx + 2].lower() in ("on", "true", "1")
+        save_app_permissions(args[idx + 1], pol)
+        print(json.dumps(pol, indent=2))
+        return 0
     if "--associate" in args:
         ensure_windows_cacerts(get_install_root())
         ok, msg = register_apk_association()
