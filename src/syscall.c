@@ -1191,6 +1191,7 @@ static int64_t dispatch_ex(int64_t nr, int64_t *a, const afw_clone_regs *regs, u
         _exit((int)a[0]);   /* host test builds have no emulated threads yet */
 #endif
     case 231: /* exit_group: ends the whole process */
+        fprintf(stderr, "[afw] guest exit_group status=%d\n", (int)a[0]);
         afw_syscall_probe_summary();
         fflush(stdout);
 #if defined(_WIN32)
