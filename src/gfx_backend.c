@@ -78,6 +78,7 @@ static void free_pending_fonts(void) {
 }
 
 void afw_gfx_shutdown(void) {
+    afw_host_set_gpu_capture_cb(NULL);
     afw_host_set_gpu_paint_cb(NULL);
     if (g_initialized && g_backend && g_backend->shutdown) {
         g_backend->shutdown();
@@ -241,6 +242,7 @@ SYSV int32_t afw_gfx_init(int32_t width, int32_t height) {
             g_initialized = 1;
             flush_pending_fonts_to_backend();
             afw_host_set_gpu_paint_cb(afw_gfx_on_paint);
+            afw_host_set_gpu_capture_cb(afw_gfx_read_pixels);
             return 1;
         }
         fprintf(stderr, "[afw] Direct2D init failed; falling back to software renderer\n");
@@ -256,6 +258,7 @@ SYSV int32_t afw_gfx_init(int32_t width, int32_t height) {
         g_initialized = 1;
         flush_pending_fonts_to_backend();
         afw_host_set_gpu_paint_cb(NULL);
+        afw_host_set_gpu_capture_cb(NULL);
         return 0;
     }
 }

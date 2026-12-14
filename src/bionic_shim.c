@@ -633,6 +633,7 @@ static const shim_entry g_shims[] = {
     S("__afw_host_sleep_ms", afw_host_sleep_ms),
     S("__afw_host_wait_ns", afw_os_wait_ns),
     S("__afw_host_wait_events", afw_host_wait_events),
+    S("__afw_host_finish_screenshot", afw_host_finish_screenshot),
     S("__afw_host_wake_events", afw_os_ui_wake),
     S("__afw_host_process_cpu_ns", afw_os_process_cpu_ns),
     S("__afw_host_get_stats", afw_host_get_stats),

@@ -61,6 +61,8 @@ static int   g_headless = 0;
 static int   g_cfg_w = 420;
 static int   g_cfg_h = 760;
 static char  g_screenshot_path[512];
+static int g_screenshot_done = 0;
+static int (*g_gpu_capture_cb)(uint32_t *, int32_t, int32_t) = NULL;
 static char  g_app_guest_prefix[128];
 static char  g_app_host_apk_dir[1024];
 static char  g_app_host_data_dir[1024];
@@ -183,11 +185,13 @@ void afw_host_set_size(int w, int h) {
     if (w >= 64 && w <= 4096) { g_cfg_w = w; g_cfg_size_locked = 1; }
     if (h >= 64 && h <= 4096) { g_cfg_h = h; g_cfg_size_locked = 1; }
 }
-/* Legacy behavior for the regression: presents still write every frame. */
-SYSV int32_t afw_host_finish_screenshot(void) { return 0; }
 void afw_host_set_screenshot(const char *bmp_path) {
+    g_screenshot_done = 0;
     if (!bmp_path) { g_screenshot_path[0] = '\0'; return; }
-    snprintf(g_screenshot_path, sizeof g_screenshot_path, "%s", bmp_path);
+    if (snprintf(g_screenshot_path, sizeof g_screenshot_path, "%s", bmp_path) >= (int)sizeof g_screenshot_path) {
+        g_screenshot_path[0] = '\0';
+        fprintf(stderr, "[afw] screenshot path too long\n");
+    }
 }
 void afw_host_add_inject_click(int x, int y) {
     if (g_ninject < MAX_INJECT_CLICKS) {
@@ -227,13 +231,13 @@ void afw_host_set_gpu_paint_cb(void (*cb)(void)) {
 }
 
 /* Write top-down 32-bit BGRA Windows BMP file (zero external dependencies). */
-static void write_bmp(const char *path, const uint32_t *argb, int32_t w, int32_t h) {
+static int write_bmp(const char *path, const uint32_t *argb, int32_t w, int32_t h) {
     FILE *f;
     uint8_t hdr[54];
     uint32_t pixel_bytes, file_size;
     int32_t neg_h;
-    if (!path || !path[0] || !argb || w <= 0 || h <= 0) return;
-    if ((uint64_t)w * (uint64_t)h > 16777216ULL) return;
+    if (!path || !path[0] || !argb || w <= 0 || h <= 0) return -1;
+    if ((uint64_t)w * (uint64_t)h > 16777216ULL) return -1;
     pixel_bytes = (uint32_t)w * (uint32_t)h * 4u;
     file_size = 54u + pixel_bytes;
     neg_h = -h; /* top-down DIB */
@@ -248,11 +252,37 @@ static void write_bmp(const char *path, const uint32_t *argb, int32_t w, int32_t
     hdr[28] = 32; /* bpp */
     memcpy(hdr + 34, &pixel_bytes, 4);
     f = fopen(path, "wb");
-    if (!f) return;
-    (void)fwrite(hdr, 1, sizeof hdr, f);
-    /* Android ARGB_8888 (0xAARRGGBB on little-endian) is literally BGRA in memory! */
-    (void)fwrite(argb, 4, (size_t)w * (size_t)h, f);
-    fclose(f);
+    if (!f) return -1;
+    /* Android ARGB_8888 (0xAARRGGBB on little-endian) is literally BGRA in memory. */
+    int ok = fwrite(hdr, 1, sizeof hdr, f) == sizeof hdr &&
+             fwrite(argb, 4, (size_t)w * (size_t)h, f) == (size_t)w * (size_t)h;
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) { (void)remove(path); return -1; }
+    return 0;
+}
+
+void afw_host_set_gpu_capture_cb(int (*cb)(uint32_t *, int32_t, int32_t)) {
+    g_gpu_capture_cb = cb;
+}
+
+SYSV int32_t afw_host_finish_screenshot(void) {
+    uint32_t *copy;
+    int rc;
+    if (!g_screenshot_path[0] || g_screenshot_done) return 0;
+    if (g_frames <= 0 || g_fb_w <= 0 || g_fb_h <= 0 ||
+        (uint64_t)g_fb_w * (uint64_t)g_fb_h > 16777216ULL) return -1;
+    if (g_fb_valid) {
+        rc = write_bmp(g_screenshot_path, g_fb, g_fb_w, g_fb_h);
+    } else {
+        if (!g_gpu_capture_cb) return -1;
+        copy = (uint32_t *)malloc((size_t)g_fb_w * (size_t)g_fb_h * sizeof *copy);
+        if (!copy) return -1;
+        rc = g_gpu_capture_cb(copy, g_fb_w, g_fb_h);
+        if (rc == 0) rc = write_bmp(g_screenshot_path, copy, g_fb_w, g_fb_h);
+        free(copy);
+    }
+    if (rc == 0) g_screenshot_done = 1;
+    return rc;
 }
 
 #if defined(_WIN32)
@@ -593,8 +623,6 @@ SYSV int32_t afw_host_present(const uint32_t *argb_pixels, int32_t width, int32_
     g_frames++;
     if (g_frames == 1 && g_first_frame_ms == 0)
         g_first_frame_ms = now_ms();
-    if (g_screenshot_path[0])
-        write_bmp(g_screenshot_path, g_fb, g_fb_w, g_fb_h);
 #if defined(_WIN32)
     if (!g_headless && g_hwnd) {
         HDC hdc = GetDC(g_hwnd);
@@ -625,8 +653,7 @@ void afw_host_notify_gpu_frame(int32_t width, int32_t height, const uint32_t *op
     g_frames++;
     if (g_frames == 1 && g_first_frame_ms == 0)
         g_first_frame_ms = now_ms();
-    if (g_screenshot_path[0] && optional_argb && width > 0 && height > 0)
-        write_bmp(g_screenshot_path, optional_argb, width, height);
+    (void)optional_argb; /* GPU pixels are requested only at final capture. */
 #if defined(_WIN32)
     if (!g_headless && g_hwnd)
         pump_win32_messages();

@@ -964,6 +964,8 @@ public final class AfwLauncher {
                     hm[0], hm[2], hm[1], fps, avgDrawMs,
                     hm[3] / 1024.0, hm[4] / 1024.0, hm[5] / 1024.0);
             }
+            if (AfwHost.finishScreenshot() != 0)
+                System.err.println("[afw] requested final screenshot unavailable");
             System.out.println("[afw] clean shutdown (frames=" + AfwHost.getFrames() +
                                ", audio_bytes=" + AfwHost.getAudioBytes() + ")");
             return 0;

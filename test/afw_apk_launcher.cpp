@@ -32,6 +32,7 @@ struct AfwHostEvent {
 typedef int32_t (*fn_window_create)(const char *, int32_t, int32_t);
 typedef int32_t (*fn_present)(const uint32_t *, int32_t, int32_t);
 typedef int32_t (*fn_poll_event)(AfwHostEvent *);
+typedef int32_t (*fn_finish_screenshot)(void);
 typedef void    (*fn_get_size)(int32_t *, int32_t *);
 typedef int32_t (*fn_audio_open)(int32_t, int32_t, int32_t);
 typedef int32_t (*fn_audio_write)(int32_t, const void *, int32_t);
@@ -150,6 +151,7 @@ typedef int32_t (*fn_gfx_submit_frame)(const int32_t *, int32_t, const float *, 
 static fn_window_create g_win_create = nullptr;
 static fn_present       g_present    = nullptr;
 static fn_poll_event    g_poll_event = nullptr;
+static fn_finish_screenshot g_finish_screenshot = nullptr;
 static fn_get_size      g_get_size   = nullptr;
 static fn_audio_open    g_audio_open = nullptr;
 static fn_audio_write   g_audio_write = nullptr;
@@ -264,6 +266,7 @@ static bool resolve_host_shims() {
     g_sleep_ms    = reinterpret_cast<fn_sleep_ms>(dlsym(RTLD_DEFAULT, "__afw_host_sleep_ms"));
     g_wait_ns     = reinterpret_cast<fn_wait_ns>(dlsym(RTLD_DEFAULT, "__afw_host_wait_ns"));
     g_wait_events = reinterpret_cast<fn_wait_ns>(dlsym(RTLD_DEFAULT, "__afw_host_wait_events"));
+    g_finish_screenshot = reinterpret_cast<fn_finish_screenshot>(dlsym(RTLD_DEFAULT, "__afw_host_finish_screenshot"));
     g_wake_events = reinterpret_cast<fn_wake_events>(dlsym(RTLD_DEFAULT, "__afw_host_wake_events"));
     g_process_cpu_ns = reinterpret_cast<fn_process_cpu_ns>(dlsym(RTLD_DEFAULT, "__afw_host_process_cpu_ns"));
     g_get_stats   = reinterpret_cast<fn_get_stats>(dlsym(RTLD_DEFAULT, "__afw_host_get_stats"));
@@ -356,7 +359,7 @@ static bool resolve_host_shims() {
 
     return g_win_create && g_present && g_poll_event && g_get_size &&
            g_audio_open && g_audio_write && g_audio_close && g_sleep_ms && g_wait_ns &&
-           g_wait_events && g_wake_events && g_process_cpu_ns && g_get_stats;
+           g_wait_events && g_wake_events && g_process_cpu_ns && g_finish_screenshot && g_get_stats;
 }
 
 static jint JNICALL jni_window_create(JNIEnv *env, jclass, jstring jtitle, jint w, jint h) {
@@ -375,6 +378,10 @@ static jint JNICALL jni_present(JNIEnv *env, jclass, jintArray jpixels, jint w, 
     int32_t rc = g_present(reinterpret_cast<const uint32_t *>(ptr), w, h);
     env->ReleaseIntArrayElements(jpixels, ptr, JNI_ABORT);
     return rc;
+}
+
+static jint JNICALL jni_finish_screenshot(JNIEnv *, jclass) {
+    return g_finish_screenshot ? g_finish_screenshot() : -1;
 }
 
 static jint JNICALL jni_poll_event(JNIEnv *env, jclass, jintArray jout) {
@@ -2336,6 +2343,7 @@ int main(int argc, char **argv) {
         { const_cast<char *>("sleepMs"),        const_cast<char *>("(I)V"),                                      reinterpret_cast<void *>(jni_sleep_ms) },
         { const_cast<char *>("waitNanos"),      const_cast<char *>("(J)I"),                                      reinterpret_cast<void *>(jni_wait_ns) },
         { const_cast<char *>("waitEvents"),     const_cast<char *>("(J)I"), reinterpret_cast<void *>(jni_wait_events) },
+        { const_cast<char *>("finishScreenshot"), const_cast<char *>("()I"), reinterpret_cast<void *>(jni_finish_screenshot) },
         { const_cast<char *>("wakeEvents"),     const_cast<char *>("()I"), reinterpret_cast<void *>(jni_wake_events) },
         { const_cast<char *>("processCpuNanos"), const_cast<char *>("()J"), reinterpret_cast<void *>(jni_process_cpu_ns) },
         { const_cast<char *>("getFrames"),      const_cast<char *>("()I"),                                       reinterpret_cast<void *>(jni_get_frames) },

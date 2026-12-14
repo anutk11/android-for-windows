@@ -1409,10 +1409,6 @@ static int d2d_submit_frame(const int32_t *ops, int32_t nops,
                             const float *floats, int32_t nfloats,
                             const char *const *strings, int32_t nstrings,
                             int32_t width, int32_t height) {
-    const char *shot = afw_host_get_screenshot_path();
-    bool want_shot = (shot && shot[0] != '\0');
-    uint32_t *shot_pixels = nullptr;
-
     lock_gfx();
     /* Cache last frame for flicker-free WM_PAINT repaints in interactive HWND mode */
     if (!g_headless && g_hwnd) {
@@ -1445,14 +1441,13 @@ static int d2d_submit_frame(const int32_t *ops, int32_t nops,
     }
 
     int rc = execute_display_list_locked(ops, nops, floats, nfloats, strings, nstrings,
-                                         width, height, want_shot, &shot_pixels);
+                                         width, height, false, nullptr);
     int32_t cur_w = g_w, cur_h = g_h;
     unlock_gfx();
 
     if (rc == 0) {
-        afw_host_notify_gpu_frame(cur_w, cur_h, shot_pixels);
+        afw_host_notify_gpu_frame(cur_w, cur_h, nullptr);
     }
-    free(shot_pixels);
     return rc;
 }
 
@@ -1472,7 +1467,9 @@ static int d2d_read_pixels(uint32_t *out_argb, int32_t width, int32_t height) {
     UINT cb_buf = 0, stride = 0;
     BYTE *ptr = nullptr;
     int rc = -1;
-    if (SUCCEEDED(lock->GetStride(&stride)) && SUCCEEDED(lock->GetDataPointer(&cb_buf, &ptr)) && ptr) {
+    if (SUCCEEDED(lock->GetStride(&stride)) && SUCCEEDED(lock->GetDataPointer(&cb_buf, &ptr)) && ptr &&
+        (uint64_t)stride >= (uint64_t)g_w * 4u &&
+        (uint64_t)(g_h - 1) * stride + (uint64_t)g_w * 4u <= cb_buf) {
         for (int32_t y = 0; y < g_h; y++) {
             memcpy(out_argb + (size_t)y * (size_t)g_w, ptr + (size_t)y * stride, (size_t)g_w * 4);
         }

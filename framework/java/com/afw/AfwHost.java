@@ -33,6 +33,7 @@ public final class AfwHost {
     /** 0: high-resolution wait, 1: standard waitable timer fallback, negative: error. */
     public static native int waitNanos(long ns);
     public static native int waitEvents(long timeoutMs);
+    public static native int finishScreenshot();
     public static native int wakeEvents();
     public static native long processCpuNanos();
     public static native int getFrames();
