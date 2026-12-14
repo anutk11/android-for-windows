@@ -276,6 +276,35 @@ static void run_backend_suite(const char *mode, const char *expect_name, int is_
               px_r(px[30 * 100 + 30]) > 240 && px_b(px[30 * 100 + 30]) > 240 && px_g(px[30 * 100 + 30]) < 15);
     }
 
+    /* End-to-end final screenshot on both actual graphics backends. */
+    {
+        const char *shot = "afw_gfx_final_test.bmp";
+        int32_t clear[] = { AFW_OP_CLEAR, (int32_t)0xff123456u };
+        FILE *f;
+        uint32_t pixel = 0;
+        remove(shot);
+        afw_host_set_screenshot(shot);
+        check("A4 backend first frame succeeds", afw_gfx_submit_frame(clear, 2, NULL, 0, NULL, 0, 100, 80) == 0);
+        f = fopen(shot, "rb");
+        check("A4 backend has no per-frame BMP", f == NULL);
+        if (f) fclose(f);
+        clear[1] = (int32_t)0xffabcdefu;
+        check("A4 backend final frame succeeds", afw_gfx_submit_frame(clear, 2, NULL, 0, NULL, 0, 100, 80) == 0);
+        check("A4 backend final screenshot succeeds", afw_host_finish_screenshot() == 0);
+        f = fopen(shot, "rb");
+        check("A4 backend BMP contains final frame", f && fseek(f, 54, SEEK_SET) == 0 &&
+              fread(&pixel, sizeof pixel, 1, f) == 1 &&
+              (pixel & 0x00ffffffu) == 0x00abcdefu);
+        if (f) fclose(f);
+        remove(shot);
+        check("A4 backend request consumed", afw_host_finish_screenshot() == 0);
+        f = fopen(shot, "rb");
+        check("A4 backend does not rewrite consumed request", f == NULL);
+        if (f) fclose(f);
+        afw_host_set_screenshot(NULL);
+        remove(shot);
+    }
+
     afw_gfx_destroy_texture(7);
     afw_gfx_shutdown();
     free(px);

@@ -697,17 +697,13 @@ static ID2D1Layer *acquire_layer(size_t depth) {
     return g_layer_pool[depth];
 }
 
-/* Executes DisplayList under g_cs. If out_shot_pixels != nullptr and screenshot is requested in WIC mode,
- * copies tightly packed ARGB pixels for caller to pass to afw_host_notify_gpu_frame after unlocking. */
+/* Executes DisplayList under g_cs. Capture is independent of frame submission. */
 static int execute_display_list_locked(const int32_t *ops, int32_t nops,
                                        const float *floats, int32_t nfloats,
                                        const char *const *strings, int32_t nstrings,
-                                       int32_t width, int32_t height,
-                                       bool want_shot,
-                                       uint32_t **out_shot_pixels) {
+                                       int32_t width, int32_t height) {
     (void)nfloats;
     (void)nstrings;
-    if (out_shot_pixels) *out_shot_pixels = nullptr;
     if (!ensure_render_target(width, height)) return -1;
 
     enum UndoKind { UNDO_CLIP_RECT = 1, UNDO_LAYER = 2 };
@@ -1026,25 +1022,6 @@ static int execute_display_list_locked(const int32_t *ops, int32_t nops,
     }
     if (FAILED(hr)) return -1;
 
-    if (want_shot && out_shot_pixels && g_wic_bmp && g_w > 0 && g_h > 0) {
-        WICRect rect = { 0, 0, g_w, g_h };
-        IWICBitmapLock *lock = nullptr;
-        if (SUCCEEDED(g_wic_bmp->Lock(&rect, WICBitmapLockRead, &lock)) && lock) {
-            UINT cb_buf = 0, stride = 0;
-            BYTE *ptr = nullptr;
-            if (SUCCEEDED(lock->GetStride(&stride)) &&
-                SUCCEEDED(lock->GetDataPointer(&cb_buf, &ptr)) && ptr) {
-                uint32_t *copy = (uint32_t *)malloc((size_t)g_w * (size_t)g_h * sizeof(uint32_t));
-                if (copy) {
-                    for (int32_t y = 0; y < g_h; y++) {
-                        memcpy(copy + (size_t)y * (size_t)g_w, ptr + (size_t)y * stride, (size_t)g_w * 4);
-                    }
-                    *out_shot_pixels = copy;
-                }
-            }
-            lock->Release();
-        }
-    }
     return 0;
 }
 
@@ -1441,7 +1418,7 @@ static int d2d_submit_frame(const int32_t *ops, int32_t nops,
     }
 
     int rc = execute_display_list_locked(ops, nops, floats, nfloats, strings, nstrings,
-                                         width, height, false, nullptr);
+                                         width, height);
     int32_t cur_w = g_w, cur_h = g_h;
     unlock_gfx();
 
@@ -1486,7 +1463,7 @@ static void d2d_on_paint() {
         execute_display_list_locked(g_last_ops, g_last_nops,
                                     g_last_floats, g_last_nfloats,
                                     (const char *const *)g_last_strings, g_last_nstrings,
-                                    g_last_w, g_last_h, false, nullptr);
+                                    g_last_w, g_last_h);
     }
     unlock_gfx();
 }
