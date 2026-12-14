@@ -234,6 +234,8 @@ def load_config() -> dict:
         "height": 740,
         "lat": 32.0853,
         "lon": 34.7818,
+        "lang": "he",
+        "max_memory_mb": 2048,
     }
     if cfg_path.is_file():
         try:
@@ -265,6 +267,10 @@ def save_config(cfg: dict) -> None:
     cam_img = str(cfg.get("camera_image", "") or "").strip()
     if any(ord(c) < 32 for c in cam_img):
         raise ValueError("camera_image path contains invalid control characters")
+    lang = str(cfg.get("lang", "he") or "he").lower()
+    if lang not in ("he", "en"):
+        lang = "he"
+    max_mem_mb = max(512, min(int(cfg.get("max_memory_mb", 2048)), 8192))
     clean_cfg = {
         "width": w,
         "height": h,
@@ -272,6 +278,8 @@ def save_config(cfg: dict) -> None:
         "lon": lon,
         "camera_image": cam_img,
         "spoof_play_installer": bool(cfg.get("spoof_play_installer", False)),
+        "lang": lang,
+        "max_memory_mb": max_mem_mb,
     }
     _atomic_write_text(home / "config.json", json.dumps(clean_cfg, indent=2, allow_nan=False))
     # Write gps.txt read directly by src/win_host.c afw_host_get_location()
@@ -701,8 +709,51 @@ def set_app_permission(app_id: str, permission: str, granted: bool) -> dict:
     return pol
 
 
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_MAX_ICON_PNG_BYTES = 4 * 1024 * 1024
+_MAX_BACKUP_RESTORE_BYTES = 512 * 1024 * 1024
+_BACKUP_ALLOWED_PREFIXES = ("files/", "databases/", "shared_prefs/")
+_BACKUP_FORBIDDEN_NAMES = {
+    "keystore.key",
+    "keystore.key.dpapi",
+    "afw_keystore.key",
+    "afw_keystore.p12",
+}
+
+
+def _extract_pkg_from_manifest_bytes(raw: bytes) -> "str | None":
+    utf16_matches = re.findall(
+        rb"(?:[a-z]\x00(?:[a-z0-9_]\x00)+(?:\.\x00[a-z]\x00(?:[a-z0-9_]\x00)*){1,6})",
+        raw,
+    )
+    for m in utf16_matches:
+        cand = m.decode("utf-16le", errors="ignore")
+        if "." in cand and not cand.startswith("android.") and len(cand) >= 5:
+            return cand
+    utf8_matches = re.findall(rb"[a-z][a-z0-9_]+(?:\.[a-z][a-z0-9_]*){1,6}", raw)
+    for m in utf8_matches:
+        cand = m.decode("ascii", errors="ignore")
+        if "." in cand and not cand.startswith("android.") and len(cand) >= 5:
+            return cand
+    return None
+
+
+def _pick_inner_base_apk(zf: zipfile.ZipFile) -> "str | None":
+    apks = [n for n in zf.namelist() if n.lower().endswith(".apk")]
+    if not apks:
+        return None
+    for n in apks:
+        base = n.rsplit("/", 1)[-1].lower()
+        if base == "base.apk":
+            return n
+    # Prefer largest non-config split APK (usually the main package APK in .xapk)
+    non_cfg = [n for n in apks if "config." not in n.rsplit("/", 1)[-1].lower()]
+    candidates = non_cfg or apks
+    return max(candidates, key=lambda n: zf.getinfo(n).file_size)
+
+
 def inspect_apk_basic(apk_path: Path) -> dict:
-    """Validate ZIP structure and extract basic metadata without external tools."""
+    """Validate ZIP structure and extract metadata for .apk, .apks, and .xapk bundles."""
     stem = apk_path.stem
     info = {"id": sanitize_id(stem), "name": stem, "pkg": stem, "valid": False}
     try:
@@ -712,32 +763,324 @@ def inspect_apk_basic(apk_path: Path) -> dict:
             has_apks = any(n.lower().endswith(".apk") for n in names)
             if has_manifest or has_apks:
                 info["valid"] = True
-            # Best-effort package name extraction from AXML string pool (bounded read to prevent zip bombs)
             if has_manifest:
                 with zf.open("AndroidManifest.xml") as mf:
                     raw = mf.read(_MAX_MANIFEST_BYTES)
-                utf16_matches = re.findall(
-                    rb"(?:[a-z]\x00(?:[a-z0-9_]\x00)+(?:\.\x00[a-z]\x00(?:[a-z0-9_]\x00)*){1,6})",
-                    raw,
-                )
-                found = None
-                for m in utf16_matches:
-                    cand = m.decode("utf-16le", errors="ignore")
-                    if "." in cand and not cand.startswith("android.") and len(cand) >= 5:
-                        found = cand
-                        break
-                if not found:
-                    utf8_matches = re.findall(rb"[a-z][a-z0-9_]+(?:\.[a-z][a-z0-9_]*){1,6}", raw)
-                    for m in utf8_matches:
-                        cand = m.decode("ascii", errors="ignore")
-                        if "." in cand and not cand.startswith("android.") and len(cand) >= 5:
-                            found = cand
-                            break
+                found = _extract_pkg_from_manifest_bytes(raw)
                 if found:
                     info["pkg"] = found
+            elif has_apks:
+                # XAPK standard manifest.json metadata (package_name + name)
+                if "manifest.json" in names:
+                    try:
+                        with zf.open("manifest.json") as jm:
+                            mdata = json.loads(jm.read(256 * 1024).decode("utf-8", errors="replace"))
+                        if isinstance(mdata, dict):
+                            pkg_m = str(mdata.get("package_name") or "").strip()
+                            name_m = str(mdata.get("name") or "").strip()
+                            if pkg_m and "." in pkg_m:
+                                info["pkg"] = pkg_m
+                            if name_m:
+                                info["name"] = name_m
+                    except Exception:
+                        pass
+                # Fallback: inspect inner base.apk AndroidManifest.xml
+                if info["pkg"] == stem:
+                    inner_name = _pick_inner_base_apk(zf)
+                    if inner_name:
+                        try:
+                            import io
+                            inner_zi = zf.getinfo(inner_name)
+                            if inner_zi.file_size <= 256 * 1024 * 1024:
+                                with zf.open(inner_name) as inner_fh:
+                                    inner_bytes = inner_fh.read()
+                                with zipfile.ZipFile(io.BytesIO(inner_bytes), "r") as izf:
+                                    if "AndroidManifest.xml" in izf.namelist():
+                                        with izf.open("AndroidManifest.xml") as imf:
+                                            found = _extract_pkg_from_manifest_bytes(imf.read(_MAX_MANIFEST_BYTES))
+                                        if found:
+                                            info["pkg"] = found
+                        except Exception:
+                            pass
     except Exception:
         pass
     return info
+
+
+def _score_icon_entry(name: str) -> int:
+    low = name.lower()
+    if not low.endswith(".png"):
+        return -1
+    if low == "icon.png":
+        return 950  # XAPK top-level launcher icon
+    if not low.startswith("res/"):
+        return -1
+    base = low.rsplit("/", 1)[-1]
+    score = 0
+    if base in ("ic_launcher.png", "ic_launcher_round.png"):
+        score += 500
+    elif "ic_launcher" in base and not any(k in base for k in ("foreground", "background", "monochrome")):
+        score += 420
+    elif base in ("ic_app.png", "app_icon.png", "icon.png"):
+        score += 380
+    elif "launcher" in base and "background" not in base:
+        score += 300
+    else:
+        return -1
+    if "mipmap" in low:
+        score += 100
+    for idx, dpi in enumerate(("ldpi", "mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi")):
+        if dpi in low:
+            score += (idx + 1) * 30
+            break
+    return score
+
+
+def _extract_icon_png_from_zip(zf: zipfile.ZipFile) -> "bytes | None":
+    best_name = None
+    best_score = -1
+    for zi in zf.infolist():
+        if zi.file_size <= 0 or zi.file_size > _MAX_ICON_PNG_BYTES:
+            continue
+        sc = _score_icon_entry(zi.filename)
+        if sc > best_score:
+            best_score = sc
+            best_name = zi.filename
+    if best_name is None:
+        return None
+    raw = zf.read(best_name)
+    if len(raw) >= 24 and raw[:8] == _PNG_MAGIC and raw[12:16] == b"IHDR":
+        return raw
+    return None
+
+
+def extract_apk_icon_png(apk_path: Path) -> "bytes | None":
+    """Extract the highest-resolution PNG launcher icon from an .apk, .apks, or .xapk."""
+    try:
+        with zipfile.ZipFile(apk_path, "r") as zf:
+            png = _extract_icon_png_from_zip(zf)
+            if png:
+                return png
+            inner_name = _pick_inner_base_apk(zf)
+            if inner_name and zf.getinfo(inner_name).file_size <= 256 * 1024 * 1024:
+                import io
+                with zipfile.ZipFile(io.BytesIO(zf.read(inner_name)), "r") as izf:
+                    return _extract_icon_png_from_zip(izf)
+    except Exception:
+        pass
+    return None
+
+
+def png_bytes_to_ico_bytes(png_bytes: bytes) -> bytes:
+    """Wrap a valid PNG image into a standard Windows Vista+ PNG-in-ICO (.ico) container."""
+    if len(png_bytes) < 24 or png_bytes[:8] != _PNG_MAGIC or png_bytes[12:16] != b"IHDR":
+        raise ValueError("Input bytes are not a valid PNG image")
+    w, h = struct.unpack_from(">II", png_bytes, 16)
+    if w == 0 or h == 0 or w > 4096 or h > 4096:
+        raise ValueError(f"Unsupported PNG icon dimensions: {w}x{h}")
+    w_byte = 0 if w >= 256 else w
+    h_byte = 0 if h >= 256 else h
+    icondir = struct.pack("<HHH", 0, 1, 1)
+    entry = struct.pack("<BBBBHHII", w_byte, h_byte, 0, 0, 1, 32, len(png_bytes), 22)
+    return icondir + entry + png_bytes
+
+
+def save_app_icon(apk_path: Path, app_dir: Path) -> "Path | None":
+    png = extract_apk_icon_png(apk_path)
+    if not png:
+        return None
+    try:
+        ico = png_bytes_to_ico_bytes(png)
+        ico_path = app_dir / "icon.ico"
+        tmp = app_dir / f".icon.{os.getpid()}.tmp"
+        tmp.write_bytes(ico)
+        os.replace(tmp, ico_path)
+        return ico_path
+    except Exception:
+        return None
+
+
+def create_app_desktop_shortcut(app_id: str) -> tuple:
+    """Create a Windows Desktop .lnk shortcut with the app's extracted original icon."""
+    entry = next((a for a in load_registry() if a.get("id") == app_id or a.get("pkg") == app_id), None)
+    if not entry:
+        return False, f"App not found in registry: {app_id}"
+    if os.name != "nt":
+        return False, "Desktop shortcuts (.lnk) are only supported on Windows."
+    root = get_install_root()
+    loader = root / "afw-loader.exe"
+    if not loader.is_file():
+        return False, f"afw-loader.exe not found in {root}"
+    safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", str(entry.get("name") or entry["id"])).strip(". ") or entry["id"]
+    app_dir = get_afw_home() / "apps" / sanitize_id(entry["id"])
+    icon_path = entry.get("icon_path") or ""
+    if not icon_path or not Path(icon_path).is_file():
+        saved = save_app_icon(Path(entry["apk_path"]), app_dir)
+        icon_path = str(saved) if saved else ""
+    env = os.environ.copy()
+    env["AFW_SC_NAME"] = safe_name
+    env["AFW_SC_TARGET"] = str(loader)
+    env["AFW_SC_ARGS"] = f'--apk "{entry["apk_path"]}" --runtime-dir="{root}"'
+    env["AFW_SC_WORKDIR"] = str(root)
+    env["AFW_SC_ICON"] = f"{icon_path},0" if icon_path else ""
+    env["AFW_SC_DESC"] = f"{entry['name']} ({entry['pkg']}) - Android for Windows"
+    ps_script = (
+        "$ws = New-Object -ComObject WScript.Shell; "
+        "$desk = [Environment]::GetFolderPath('Desktop'); "
+        "$lnk = Join-Path $desk ($env:AFW_SC_NAME + '.lnk'); "
+        "$sc = $ws.CreateShortcut($lnk); "
+        "$sc.TargetPath = $env:AFW_SC_TARGET; "
+        "$sc.Arguments = $env:AFW_SC_ARGS; "
+        "$sc.WorkingDirectory = $env:AFW_SC_WORKDIR; "
+        "$sc.Description = $env:AFW_SC_DESC; "
+        "if ($env:AFW_SC_ICON) { $sc.IconLocation = $env:AFW_SC_ICON }; "
+        "$sc.Save(); Write-Output $lnk"
+    )
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if res.returncode == 0:
+            return True, f"Shortcut created: {res.stdout.strip()}"
+        return False, (res.stderr or res.stdout or "PowerShell shortcut creation failed").strip()
+    except Exception as e:
+        return False, str(e)
+
+
+def backup_app_data(app_id: str, out_zip: str) -> Path:
+    """Create a portable ZIP backup of an app's isolated user data & permissions (excludes DPAPI keystore secrets)."""
+    aid = sanitize_id(app_id)
+    app_dir = get_afw_home() / "apps" / aid
+    if not app_dir.is_dir():
+        raise FileNotFoundError(f"Installed app directory not found: {aid}")
+    out_path = Path(out_zip).resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp")
+    entry = next((a for a in load_registry() if a.get("id") == aid), {})
+    manifest = {
+        "format_version": 1,
+        "app_id": aid,
+        "pkg": entry.get("pkg") or aid,
+        "name": entry.get("name") or aid,
+    }
+    try:
+        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("backup_manifest.json", json.dumps(manifest, indent=2))
+            pfile = app_dir / "permissions.json"
+            if pfile.is_file():
+                zf.write(pfile, "permissions.json")
+            for sub in ("files", "databases", "shared_prefs"):
+                sub_dir = app_dir / sub
+                if not sub_dir.is_dir():
+                    continue
+                for f in sorted(sub_dir.rglob("*")):
+                    if not f.is_file():
+                        continue
+                    if f.name in _BACKUP_FORBIDDEN_NAMES:
+                        continue
+                    rel = f.relative_to(app_dir).as_posix()
+                    zf.write(f, rel)
+        os.replace(tmp_path, out_path)
+        return out_path
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        raise
+
+
+def restore_app_data(app_id: str, in_zip: str) -> int:
+    """Safely restore an app data backup archive with manifest verification, allowlist, and zip-slip protection."""
+    aid = sanitize_id(app_id)
+    app_dir = get_afw_home() / "apps" / aid
+    if not app_dir.is_dir():
+        raise FileNotFoundError(f"Installed app directory not found: {aid}")
+    src_zip = Path(in_zip).resolve()
+    if not src_zip.is_file():
+        raise FileNotFoundError(f"Backup archive not found: {src_zip}")
+    app_root_resolved = app_dir.resolve()
+    restored = 0
+    total_bytes = 0
+    with zipfile.ZipFile(src_zip, "r") as zf:
+        if "backup_manifest.json" not in zf.namelist():
+            raise ValueError("Invalid AFW backup archive: missing backup_manifest.json")
+        manifest = json.loads(zf.read("backup_manifest.json").decode("utf-8"))
+        if not isinstance(manifest, dict) or sanitize_id(str(manifest.get("app_id") or "")) != aid:
+            raise ValueError(
+                f"Backup app_id mismatch: archive is for '{manifest.get('app_id') if isinstance(manifest, dict) else '?'}', "
+                f"target is '{aid}'"
+            )
+        entries_to_extract = []
+        for zi in zf.infolist():
+            nm = zi.filename
+            if nm == "backup_manifest.json" or nm.endswith("/"):
+                continue
+            norm = nm.replace("\\", "/")
+            if norm.startswith("/") or ".." in norm.split("/") or (len(norm) >= 2 and norm[1] == ":"):
+                raise ValueError(f"Unsafe path in backup archive rejected: {nm!r}")
+            base = norm.rsplit("/", 1)[-1]
+            if base in _BACKUP_FORBIDDEN_NAMES:
+                raise ValueError(f"Forbidden keystore file in backup archive rejected: {nm!r}")
+            if norm != "permissions.json" and not norm.startswith(_BACKUP_ALLOWED_PREFIXES):
+                raise ValueError(f"Disallowed entry outside app data directories rejected: {nm!r}")
+            total_bytes += zi.file_size
+            if total_bytes > _MAX_BACKUP_RESTORE_BYTES:
+                raise ValueError("Backup archive exceeds maximum restore size limit")
+            dst = (app_dir / norm).resolve()
+            if app_root_resolved not in dst.parents:
+                raise ValueError(f"Backup target escapes app directory: {nm!r}")
+            entries_to_extract.append((zi, dst))
+        for zi, dst in entries_to_extract:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            data = zf.read(zi)
+            tmp = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
+            tmp.write_bytes(data)
+            os.replace(tmp, dst)
+            restored += 1
+    return restored
+
+
+def collect_diagnostics() -> dict:
+    """Gather runtime, GPU/ANGLE, security isolation, and recent launch log diagnostics."""
+    root = get_install_root()
+    home = get_afw_home()
+    apps = load_registry()
+    angle_dirs = [root / "angle", root]
+    env_angle = os.environ.get("AFW_ANGLE_DIR")
+    if env_angle:
+        angle_dirs.insert(0, Path(env_angle))
+    angle_found = False
+    for d in angle_dirs:
+        if (d / "libEGL.dll").is_file() and (d / "libGLESv2.dll").is_file():
+            angle_found = True
+            break
+    last_log = root / "last_launch.log"
+    log_tail = ""
+    if last_log.is_file():
+        try:
+            lines = last_log.read_text(encoding="utf-8", errors="replace").splitlines()
+            log_tail = "\n".join(lines[-40:])
+        except Exception:
+            pass
+    return {
+        "platform": sys.platform,
+        "python": sys.version.split()[0],
+        "install_root": str(root),
+        "afw_home": str(home),
+        "art_runtime_ready": (root / "runtime" / "libc.so").is_file(),
+        "loader_exe_ready": (root / "afw-loader.exe").is_file(),
+        "angle_gpu_gles_ready": angle_found,
+        "dpapi_keystore_enabled": os.name == "nt",
+        "win32_job_object_isolation": os.name == "nt",
+        "installed_apps_count": len(apps),
+        "signed_apps_count": sum(1 for a in apps if a.get("signed")),
+        "last_launch_log_tail": log_tail,
+    }
 
 
 def install_local_apk(apk_src: str, display_name: str = None, pkg_hint: str = None) -> dict:
@@ -792,11 +1135,13 @@ def install_local_apk(apk_src: str, display_name: str = None, pkg_hint: str = No
             os.replace(tmp_dst, dst)
 
         ensure_app_keystore_master_key(apps_dir)
+        ico_path = save_app_icon(dst, apps_dir)
         entry = {
             "id": app_id,
             "name": name,
             "pkg": pkg,
             "apk_path": str(dst),
+            "icon_path": str(ico_path) if ico_path else "",
             "signed": sig_info["signed"],
             "sig_schemes": sig_info["schemes"],
             "signer_sha256": sig_info["signer_sha256"],
@@ -1264,8 +1609,95 @@ def run_self_test() -> int:
                 assert h_job and h_job > 0
                 _close_windows_handle(h_job)
 
+            # 12. Phase 8b: XAPK inspection + PNG->ICO launcher icon extraction
+            import io
+            import zlib
+
+            def _make_png(w: int, h: int) -> bytes:
+                def _chunk(ctype: bytes, data: bytes) -> bytes:
+                    return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", zlib.crc32(ctype + data) & 0xFFFFFFFF)
+                ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+                raw_rows = b"".join(b"\x00" + (b"\x10\x80\xff\xff" * w) for _ in range(h))
+                return _PNG_MAGIC + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw_rows)) + _chunk(b"IEND", b"")
+
+            png_icon = _make_png(48, 48)
+            base_buf = io.BytesIO()
+            with zipfile.ZipFile(base_buf, "w") as bzf:
+                bzf.writestr("AndroidManifest.xml", b"\x00\x00" + "org.example.xapkapp".encode("utf-16le") + b"\x00\x00")
+                bzf.writestr("classes.dex", b"dex\n035\x00")
+                bzf.writestr("res/mipmap-xxhdpi/ic_launcher.png", png_icon)
+            xapk_path = Path(td) / "bundle_test.xapk"
+            with zipfile.ZipFile(xapk_path, "w") as xzf:
+                xzf.writestr("manifest.json", json.dumps({"package_name": "org.example.xapkapp", "name": "XAPK Test App"}))
+                xzf.writestr("base.apk", base_buf.getvalue())
+                xzf.writestr("icon.png", png_icon)
+            e_xapk = install_local_apk(str(xapk_path))
+            assert e_xapk["pkg"] == "org.example.xapkapp" and e_xapk["name"] == "XAPK Test App", f"bad xapk meta: {e_xapk}"
+            assert e_xapk["icon_path"] and Path(e_xapk["icon_path"]).is_file(), "icon.ico not extracted"
+            ico_raw = Path(e_xapk["icon_path"]).read_bytes()
+            assert ico_raw[:6] == struct.pack("<HHH", 0, 1, 1) and ico_raw[6] == 48 and ico_raw[7] == 48
+            assert ico_raw[22:30] == _PNG_MAGIC
+
+            # 13. Phase 8b: App data backup & safe restore + negative security tests
+            xdir = Path(td) / "apps" / "org.example.xapkapp"
+            (xdir / "files").mkdir(parents=True, exist_ok=True)
+            (xdir / "databases").mkdir(parents=True, exist_ok=True)
+            (xdir / "files" / "note.txt").write_text("hello-backup", encoding="utf-8")
+            (xdir / "databases" / "app.db").write_bytes(b"SQLite format 3\x00test")
+            set_app_permission("org.example.xapkapp", "android.permission.CAMERA", True)
+
+            bak_zip = Path(td) / "xapk_backup.zip"
+            backup_app_data("org.example.xapkapp", str(bak_zip))
+            with zipfile.ZipFile(bak_zip, "r") as bkf:
+                bnames = set(bkf.namelist())
+                assert "files/note.txt" in bnames and "databases/app.db" in bnames and "permissions.json" in bnames
+                # Keystore master keys & APK binary must NEVER be exported into portable backups
+                assert not any(n.endswith((".apk", ".xapk", ".dpapi", "keystore.key", "afw_keystore.p12")) for n in bnames)
+
+            # Wipe user data and restore cleanly
+            (xdir / "files" / "note.txt").unlink()
+            (xdir / "databases" / "app.db").unlink()
+            restored_n = restore_app_data("org.example.xapkapp", str(bak_zip))
+            assert restored_n == 3
+            assert (xdir / "files" / "note.txt").read_text(encoding="utf-8") == "hello-backup"
+            assert (xdir / "databases" / "app.db").read_bytes() == b"SQLite format 3\x00test"
+
+            # Negative: cross-app restore MUST be rejected
+            try:
+                restore_app_data("com.example.v2app", str(bak_zip))
+                raise AssertionError("Expected ValueError for cross-app restore")
+            except ValueError as ve:
+                assert "app_id mismatch" in str(ve)
+
+            # Negative: backup with path traversal MUST be rejected
+            evil_bak = Path(td) / "evil_trav.zip"
+            with zipfile.ZipFile(evil_bak, "w") as ezf:
+                ezf.writestr("backup_manifest.json", json.dumps({"format_version": 1, "app_id": "org.example.xapkapp"}))
+                ezf.writestr("files/../../escape.txt", b"pwn")
+            try:
+                restore_app_data("org.example.xapkapp", str(evil_bak))
+                raise AssertionError("Expected ValueError for zip-slip in backup restore")
+            except ValueError as ve:
+                assert "Unsafe path" in str(ve)
+
+            # Negative: backup trying to overwrite keystore secret MUST be rejected
+            ks_bak = Path(td) / "evil_ks.zip"
+            with zipfile.ZipFile(ks_bak, "w") as kzf:
+                kzf.writestr("backup_manifest.json", json.dumps({"format_version": 1, "app_id": "org.example.xapkapp"}))
+                kzf.writestr("files/keystore.key", b"forged-key")
+            try:
+                restore_app_data("org.example.xapkapp", str(ks_bak))
+                raise AssertionError("Expected ValueError for keystore overwrite in restore")
+            except ValueError as ve:
+                assert "Forbidden keystore file" in str(ve)
+
+            # 14. Phase 8b: Diagnostics snapshot
+            diag = collect_diagnostics()
+            assert diag["installed_apps_count"] == 3 and "angle_gpu_gles_ready" in diag
+
             assert uninstall_app("com.example.v1app") is True
             assert uninstall_app("com.example.v2app") is True
+            assert uninstall_app("org.example.xapkapp") is True
             assert len(load_registry()) == 0
     finally:
         if prev_home is None:
@@ -1276,19 +1708,119 @@ def run_self_test() -> int:
     print(
         "afw_manager self-test: PASS (config/GPS, UTF-16LE manifest, path-traversal reject, "
         "v1 MANIFEST digest + tamper reject, v2 signing block + signer continuity, DPAPI master key, "
-        "per-app permissions, Windows Job Object)"
+        "per-app permissions, Windows Job Object, XAPK+PNG->ICO, backup/restore + zip-slip/keystore guards, diagnostics)"
     )
     return 0
+
+
+_COMMON_PERMS_UI = [
+    ("android.permission.CAMERA", "מצלמה (Camera)", "Camera"),
+    ("android.permission.RECORD_AUDIO", "מיקרופון (Microphone)", "Microphone"),
+    ("android.permission.ACCESS_FINE_LOCATION", "מיקום GPS מדויק (Location)", "Precise Location (GPS)"),
+    ("android.permission.READ_EXTERNAL_STORAGE", "קריאת קבצים (Read Storage)", "Read Storage"),
+    ("android.permission.WRITE_EXTERNAL_STORAGE", "כתיבת קבצים (Write Storage)", "Write Storage"),
+    ("android.permission.READ_CONTACTS", "אנשי קשר (Contacts)", "Contacts"),
+    ("android.permission.POST_NOTIFICATIONS", "התראות (Notifications)", "Notifications"),
+    ("android.permission.INTERNET", "גישה לאינטרנט (Internet)", "Internet Access"),
+]
+
+_UI_STRINGS = {
+    "he": {
+        "title": "אנדרואיד לווינדוס — מנהל אפליקציות וחנות",
+        "header": "אנדרואיד לווינדוס (Android for Windows)",
+        "rt_ok": "מנוע Android 14 ART: מוכן ✓",
+        "rt_miss": "מנוע Android 14 ART: לא מותקן (לחץ התקנה בהגדרות)",
+        "ready": "מוכן — לחץ על 'חנות אפליקציות' להורדה או '+ התקן קובץ APK מהמחשב'",
+        "tab_apps": "אפליקציות מותקנות",
+        "tab_store": "חנות אפליקציות (Play / F-Droid)",
+        "tab_set": "הגדרות וחומרה",
+        "tab_diag": "אבחון ויומנים",
+        "apps_hint": "בחר אפליקציה מהלשונית 'חנות אפליקציות' או לחץ '+ התקן APK / XAPK', ולחץ פעמיים להפעלה.",
+        "col_name": "שם האפליקציה",
+        "col_pkg": "חבילה (Package)",
+        "col_sig": "חתימה",
+        "col_path": "מיקום קובץ",
+        "btn_install": "+ התקן APK / XAPK...",
+        "btn_launch": "▶ הפעל",
+        "btn_perms": "🔒 הרשאות ואבטחה",
+        "btn_shortcut": "★ קיצור דרך לשולחן העבודה",
+        "btn_backup": "💾 גיבוי",
+        "btn_restore": "↺ שחזור",
+        "btn_uninstall": "הסר",
+        "store_hint": "בחר אפליקציה ולחץ 'הורד והתקן' (אפשר להתקין את Aurora Store כדי להוריד ישירות מ-Google Play):",
+        "store_btn": "⬇ הורד והתקן אפליקציה נבחרת",
+        "col_app": "אפליקציה",
+        "col_cat": "קטגוריה",
+        "col_desc": "תיאור",
+        "lbl_size": "גודל חלון:",
+        "lbl_gps": "מיקום GPS (למפות / ניווט):",
+        "lbl_lang": "שפת ממשק (Language):",
+        "btn_save": "שמור הגדרות",
+        "btn_assoc": "שייך קובצי APK בווינדוס",
+        "btn_setup": "התקן / תקן מנוע Android 14",
+        "btn_refresh": "רענן אבחון",
+        "btn_export_diag": "ייצא דוח אבחון...",
+        "select_first": "בחר קודם אפליקציה מהרשימה.",
+    },
+    "en": {
+        "title": "Android for Windows — App Manager & Store",
+        "header": "Android for Windows (AFW)",
+        "rt_ok": "Android 14 ART Runtime: Ready ✓",
+        "rt_miss": "Android 14 ART Runtime: Not Installed (click Setup in Settings)",
+        "ready": "Ready — pick an app from App Store or click '+ Install APK / XAPK'",
+        "tab_apps": "Installed Apps",
+        "tab_store": "App Store (Play / F-Droid)",
+        "tab_set": "Hardware & Settings",
+        "tab_diag": "Diagnostics & Logs",
+        "apps_hint": "Install apps from the App Store tab or click '+ Install APK / XAPK', then double-click to launch.",
+        "col_name": "App Name",
+        "col_pkg": "Package",
+        "col_sig": "Signature",
+        "col_path": "Package Path",
+        "btn_install": "+ Install APK / XAPK...",
+        "btn_launch": "▶ Launch",
+        "btn_perms": "🔒 Permissions & Security",
+        "btn_shortcut": "★ Desktop Shortcut",
+        "btn_backup": "💾 Backup",
+        "btn_restore": "↺ Restore",
+        "btn_uninstall": "Uninstall",
+        "store_hint": "Select an app and click 'Download & Install' (install Aurora Store to browse Google Play):",
+        "store_btn": "⬇ Download & Install Selected",
+        "col_app": "App",
+        "col_cat": "Category",
+        "col_desc": "Description",
+        "lbl_size": "Window Size:",
+        "lbl_gps": "GPS Location (Maps / Navigation):",
+        "lbl_lang": "Interface Language:",
+        "btn_save": "Save Settings",
+        "btn_assoc": "Associate .apk Files in Windows",
+        "btn_setup": "Install / Repair Android 14 Runtime",
+        "btn_refresh": "Refresh Diagnostics",
+        "btn_export_diag": "Export Diagnostic Report...",
+        "select_first": "Select an app from the list first.",
+    },
+}
 
 
 def run_gui() -> int:
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
+    cfg = load_config()
+    lang = cfg.get("lang", "he")
+    if lang not in _UI_STRINGS:
+        lang = "he"
+    tr = _UI_STRINGS[lang]
+    is_rtl = (lang == "he")
+    pack_main = "right" if is_rtl else "left"
+    pack_opp = "left" if is_rtl else "right"
+    anchor_main = "e" if is_rtl else "w"
+    justify_main = "right" if is_rtl else "left"
+
     root = tk.Tk()
-    root.title("אנדרואיד לווינדוס — מנהל אפליקציות וחנות")
-    root.geometry("860x620")
-    root.minsize(740, 540)
+    root.title(tr["title"])
+    root.geometry("920x660")
+    root.minsize(780, 560)
 
     style = ttk.Style()
     try:
@@ -1296,21 +1828,21 @@ def run_gui() -> int:
     except Exception:
         pass
 
-    status_var = tk.StringVar(value="מוכן — לחץ על 'חנות אפליקציות' להורדה או '+ התקן קובץ APK מהמחשב'")
+    status_var = tk.StringVar(value=tr["ready"])
     install_root = get_install_root()
     rt_ok = (install_root / "runtime" / "libc.so").is_file()
 
     # Header bar
     hdr = ttk.Frame(root, padding=10)
     hdr.pack(fill="x")
-    ttk.Label(hdr, text="אנדרואיד לווינדוס (Android for Windows)", font=("Segoe UI", 15, "bold")).pack(side="right")
+    ttk.Label(hdr, text=tr["header"], font=("Segoe UI", 15, "bold")).pack(side=pack_main)
     rt_label = ttk.Label(
         hdr,
-        text="מנוע Android 14 ART: מוכן ✓" if rt_ok else "מנוע Android 14 ART: לא מותקן (לחץ התקנה בהגדרות)",
+        text=tr["rt_ok"] if rt_ok else tr["rt_miss"],
         foreground="#16A34A" if rt_ok else "#DC2626",
         font=("Segoe UI", 10, "bold"),
     )
-    rt_label.pack(side="left")
+    rt_label.pack(side=pack_opp)
 
     nb = ttk.Notebook(root)
     nb.pack(fill="both", expand=True, padx=10, pady=(0, 6))
@@ -1319,38 +1851,49 @@ def run_gui() -> int:
 
     # --- Tab 1: Installed Apps ---
     tab_apps = ttk.Frame(nb, padding=10)
-    nb.add(tab_apps, text="אפליקציות מותקנות")
+    nb.add(tab_apps, text=tr["tab_apps"])
 
     ttk.Label(
         tab_apps,
-        text="כדי להתחיל: בחר אפליקציה מהלשונית 'חנות אפליקציות' או לחץ '+ התקן קובץ APK מהמחשב', ולאחר מכן לחץ פעמיים על האפליקציה כדי להפעיל אותה.",
+        text=tr["apps_hint"],
         foreground="#334155",
-        wraplength=800,
-        justify="right",
-    ).pack(anchor="e", pady=(0, 8))
+        wraplength=860,
+        justify=justify_main,
+    ).pack(anchor=anchor_main, pady=(0, 8))
 
     btn_bar = ttk.Frame(tab_apps)
     btn_bar.pack(fill="x", pady=(0, 8))
 
-    apps_tree = ttk.Treeview(tab_apps, columns=("pkg", "path"), show="tree headings", height=15)
-    apps_tree.heading("#0", text="שם האפליקציה")
-    apps_tree.heading("pkg", text="חבילה (Package)")
-    apps_tree.heading("path", text="מיקום קובץ APK")
-    apps_tree.column("#0", width=220)
-    apps_tree.column("pkg", width=230)
-    apps_tree.column("path", width=340)
+    apps_tree = ttk.Treeview(tab_apps, columns=("pkg", "sig", "path"), show="tree headings", height=15)
+    apps_tree.heading("#0", text=tr["col_name"])
+    apps_tree.heading("pkg", text=tr["col_pkg"])
+    apps_tree.heading("sig", text=tr["col_sig"])
+    apps_tree.heading("path", text=tr["col_path"])
+    apps_tree.column("#0", width=210)
+    apps_tree.column("pkg", width=220)
+    apps_tree.column("sig", width=95)
+    apps_tree.column("path", width=330)
     apps_tree.pack(fill="both", expand=True)
 
     def refresh_apps():
         for row in apps_tree.get_children():
             apps_tree.delete(row)
         for a in load_registry():
-            apps_tree.insert("", "end", iid=a["id"], text=a["name"], values=(a["pkg"], a["apk_path"]))
+            sig_label = "+".join(a.get("sig_schemes") or []) or "unsigned"
+            apps_tree.insert("", "end", iid=a["id"], text=a["name"], values=(a["pkg"], sig_label, a["apk_path"]))
+
+    def _selected_app_entry():
+        sel = apps_tree.selection()
+        if not sel:
+            messagebox.showinfo(tr["tab_apps"], tr["select_first"])
+            return None
+        app_id = sel[0]
+        return next((a for a in load_registry() if a["id"] == app_id), None)
 
     def launch_and_watch(app_entry: dict):
         try:
             proc = launch_apk(app_entry["apk_path"], app_id=app_entry.get("id"))
-            status_var.set(f"מפעיל את {app_entry['name']}...")
+            status_var.set(f"Launching {app_entry['name']}..." if lang == "en" else f"מפעיל את {app_entry['name']}...")
             log_path = getattr(proc, "_afw_log_path", None)
 
             def _watch():
@@ -1374,20 +1917,20 @@ def run_gui() -> int:
                             tail = "\n".join(filtered[-18:] if filtered else raw_lines[-15:])
                         except Exception:
                             pass
-                    msg = f"האפליקציה {app_entry['name']} נסגרה עם שגיאה (קוד {rc})."
+                    msg = f"{app_entry['name']} exited with code {rc}." if lang == "en" else f"האפליקציה {app_entry['name']} נסגרה עם שגיאה (קוד {rc})."
                     if tail:
-                        msg += f"\n\nפרטי שגיאה (last_launch.log):\n{tail}"
-                    ui_queue.put(("status", f"שגיאה בהפעלת {app_entry['name']} (קוד {rc})"))
+                        msg += f"\n\nlast_launch.log:\n{tail}"
+                    ui_queue.put(("status", f"Launch error ({app_entry['name']}, code {rc})"))
                     ui_queue.put(("launch_error", msg))
 
             threading.Thread(target=_watch, daemon=True).start()
         except Exception as e:
-            messagebox.showerror("שגיאת הפעלה", str(e))
+            messagebox.showerror("Launch Error", str(e))
 
     def on_install_apk():
         p = filedialog.askopenfilename(
-            title="בחר קובץ APK / APKS / XAPK מהמחשב",
-            filetypes=[("חבילות אנדרואיד", "*.apk *.apks *.xapk"), ("כל הקבצים", "*.*")],
+            title="Select APK / APKS / XAPK" if lang == "en" else "בחר קובץ APK / APKS / XAPK מהמחשב",
+            filetypes=[("Android Packages", "*.apk *.apks *.xapk"), ("All Files", "*.*")],
         )
         if not p:
             return
@@ -1395,57 +1938,160 @@ def run_gui() -> int:
             entry = install_local_apk(p)
             refresh_apps()
             apps_tree.selection_set(entry["id"])
-            status_var.set(f"הותקן בהצלחה: {entry['name']} ({entry['pkg']})")
-            if messagebox.askyesno("ההתקנה הושלמה", f"האפליקציה {entry['name']} הותקנה בהצלחה!\nלהפעיל אותה עכשיו?"):
+            status_var.set(f"Installed: {entry['name']} ({entry['pkg']})")
+            q = f"{entry['name']} installed successfully!\nLaunch now?" if lang == "en" else f"האפליקציה {entry['name']} הותקנה בהצלחה!\nלהפעיל אותה עכשיו?"
+            if messagebox.askyesno(tr["tab_apps"], q):
                 launch_and_watch(entry)
         except Exception as e:
-            messagebox.showerror("ההתקנה נכשלה", str(e))
+            messagebox.showerror("Install Failed", str(e))
 
     def on_launch_selected():
-        sel = apps_tree.selection()
-        if not sel:
-            messagebox.showinfo("הפעלת אפליקציה", "בחר קודם אפליקציה מהרשימה (או התקן אפליקציה מהחנות).")
+        entry = _selected_app_entry()
+        if entry:
+            launch_and_watch(entry)
+
+    def on_permissions_selected():
+        entry = _selected_app_entry()
+        if not entry:
             return
-        app_id = sel[0]
-        for a in load_registry():
-            if a["id"] == app_id:
-                launch_and_watch(a)
-                return
+        app_id = entry["id"]
+        pol = load_app_permissions(app_id)
+        dlg = tk.Toplevel(root)
+        dlg.title(f"{tr['btn_perms']} — {entry['name']}")
+        dlg.geometry("500x430")
+        dlg.transient(root)
+        dlg.grab_set()
+
+        frm = ttk.Frame(dlg, padding=12)
+        frm.pack(fill="both", expand=True)
+        sig_desc = "+".join(entry.get("sig_schemes") or []) or "unsigned"
+        sha_short = (entry.get("signer_sha256") or "")[:16]
+        ttk.Label(
+            frm,
+            text=f"{entry['name']} ({entry['pkg']})\nSignature: {sig_desc}" + (f" | SHA-256: {sha_short}..." if sha_short else ""),
+            font=("Segoe UI", 9, "bold"),
+            justify=justify_main,
+        ).pack(anchor=anchor_main, pady=(0, 8))
+
+        strict_var = tk.BooleanVar(value=bool(pol.get("default_deny_dangerous", False)))
+        strict_txt = (
+            "Strict mode: deny dangerous permissions unless explicitly granted"
+            if lang == "en"
+            else "מצב מחמיר: חסום הרשאות מסוכנות (מצלמה/מיקרופון/מיקום) אלא אם אושרו במפורש"
+        )
+        ttk.Checkbutton(frm, text=strict_txt, variable=strict_var).pack(anchor=anchor_main, pady=(0, 10))
+
+        perm_vars = {}
+        existing_perms = pol.get("permissions") or {}
+        for perm_key, lbl_he, lbl_en in _COMMON_PERMS_UI:
+            default_checked = (existing_perms.get(perm_key) == "granted") if perm_key in existing_perms else (not strict_var.get())
+            var = tk.BooleanVar(value=default_checked)
+            perm_vars[perm_key] = var
+            ttk.Checkbutton(frm, text=(lbl_en if lang == "en" else lbl_he), variable=var).pack(anchor=anchor_main, pady=2)
+
+        def _save_perms():
+            new_pol = {
+                "default_deny_dangerous": bool(strict_var.get()),
+                "permissions": {k: ("granted" if v.get() else "denied") for k, v in perm_vars.items()},
+            }
+            save_app_permissions(app_id, new_pol)
+            status_var.set(f"Saved permissions for {entry['name']}")
+            dlg.destroy()
+
+        btn_f = ttk.Frame(frm)
+        btn_f.pack(fill="x", pady=(14, 0))
+        ttk.Button(btn_f, text=tr["btn_save"], command=_save_perms).pack(side=pack_main)
+        ttk.Button(btn_f, text="Cancel" if lang == "en" else "ביטול", command=dlg.destroy).pack(side=pack_opp)
+
+    def on_shortcut_selected():
+        entry = _selected_app_entry()
+        if not entry:
+            return
+        ok, msg = create_app_desktop_shortcut(entry["id"])
+        status_var.set(msg)
+        if not ok:
+            messagebox.showerror(tr["btn_shortcut"], msg)
+        else:
+            messagebox.showinfo(tr["btn_shortcut"], msg)
+
+    def on_backup_selected():
+        entry = _selected_app_entry()
+        if not entry:
+            return
+        out = filedialog.asksaveasfilename(
+            title=tr["btn_backup"],
+            initialfile=f"{entry['id']}_backup.zip",
+            defaultextension=".zip",
+            filetypes=[("AFW Backup ZIP", "*.zip")],
+        )
+        if not out:
+            return
+        try:
+            p = backup_app_data(entry["id"], out)
+            status_var.set(f"Backup saved: {p}")
+            messagebox.showinfo(tr["btn_backup"], f"Backup saved:\n{p}")
+        except Exception as e:
+            messagebox.showerror(tr["btn_backup"], str(e))
+
+    def on_restore_selected():
+        entry = _selected_app_entry()
+        if not entry:
+            return
+        src = filedialog.askopenfilename(
+            title=tr["btn_restore"],
+            filetypes=[("AFW Backup ZIP", "*.zip"), ("All Files", "*.*")],
+        )
+        if not src:
+            return
+        try:
+            n = restore_app_data(entry["id"], src)
+            status_var.set(f"Restored {n} files for {entry['name']}")
+            messagebox.showinfo(tr["btn_restore"], f"Restored {n} data files for {entry['name']}.")
+        except Exception as e:
+            messagebox.showerror(tr["btn_restore"], str(e))
 
     def on_uninstall_selected():
-        sel = apps_tree.selection()
-        if not sel:
+        entry = _selected_app_entry()
+        if not entry:
             return
-        app_id = sel[0]
-        if messagebox.askyesno("הסרת התקנה", f"להסיר את {app_id} מהמחשב?"):
+        app_id = entry["id"]
+        q = f"Uninstall {entry['name']} ({app_id})?" if lang == "en" else f"להסיר את {entry['name']} ({app_id}) מהמחשב?"
+        if messagebox.askyesno(tr["btn_uninstall"], q):
             uninstall_app(app_id)
             refresh_apps()
-            status_var.set(f"הוסר: {app_id}")
+            status_var.set(f"Uninstalled: {app_id}")
 
-    ttk.Button(btn_bar, text="+ התקן קובץ APK מהמחשב...", command=on_install_apk).pack(side="right", padx=(6, 0))
-    ttk.Button(btn_bar, text="▶ הפעל אפליקציה", command=on_launch_selected).pack(side="right", padx=(6, 0))
-    ttk.Button(btn_bar, text="הסר התקנה", command=on_uninstall_selected).pack(side="right")
+    for lbl, cmd in (
+        (tr["btn_install"], on_install_apk),
+        (tr["btn_launch"], on_launch_selected),
+        (tr["btn_perms"], on_permissions_selected),
+        (tr["btn_shortcut"], on_shortcut_selected),
+        (tr["btn_backup"], on_backup_selected),
+        (tr["btn_restore"], on_restore_selected),
+        (tr["btn_uninstall"], on_uninstall_selected),
+    ):
+        ttk.Button(btn_bar, text=lbl, command=cmd).pack(side=pack_main, padx=3)
     apps_tree.bind("<Double-1>", lambda _e: on_launch_selected())
     refresh_apps()
 
     # --- Tab 2: Open App Store (Aurora Store / F-Droid) ---
     tab_store = ttk.Frame(nb, padding=10)
-    nb.add(tab_store, text="חנות אפליקציות (Play / F-Droid)")
+    nb.add(tab_store, text=tr["tab_store"])
 
     ttk.Label(
         tab_store,
-        text="בחר אפליקציה מהרשימה ולחץ 'הורד והתקן' (אפשר להתקין את Aurora Store כדי להוריד אפליקציות ישירות מ-Google Play):",
-        wraplength=800,
-        justify="right",
-    ).pack(anchor="e", pady=(0, 8))
+        text=tr["store_hint"],
+        wraplength=860,
+        justify=justify_main,
+    ).pack(anchor=anchor_main, pady=(0, 8))
 
     store_tree = ttk.Treeview(tab_store, columns=("cat", "desc"), show="tree headings", height=15)
-    store_tree.heading("#0", text="אפליקציה")
-    store_tree.heading("cat", text="קטגוריה")
-    store_tree.heading("desc", text="תיאור")
+    store_tree.heading("#0", text=tr["col_app"])
+    store_tree.heading("cat", text=tr["col_cat"])
+    store_tree.heading("desc", text=tr["col_desc"])
     store_tree.column("#0", width=220)
     store_tree.column("cat", width=110)
-    store_tree.column("desc", width=460)
+    store_tree.column("desc", width=500)
     store_tree.pack(fill="both", expand=True)
 
     for item in STORE_CATALOG:
@@ -1460,9 +2106,9 @@ def run_gui() -> int:
                 elif kind == "refresh":
                     refresh_apps()
                 elif kind == "error":
-                    messagebox.showerror("ההורדה מהחנות נכשלה", payload)
+                    messagebox.showerror(tr["tab_store"], payload)
                 elif kind == "launch_error":
-                    messagebox.showerror("שגיאה בהפעלת אפליקציה", payload)
+                    messagebox.showerror(tr["tab_apps"], payload)
         except queue.Empty:
             pass
         if root.winfo_exists():
@@ -1473,13 +2119,13 @@ def run_gui() -> int:
     def on_store_install():
         sel = store_tree.selection()
         if not sel:
-            messagebox.showinfo("חנות אפליקציות", "בחר אפליקציה מהרשימה כדי להוריד ולהתקין.")
+            messagebox.showinfo(tr["tab_store"], tr["select_first"])
             return
         item = next((i for i in STORE_CATALOG if i["id"] == sel[0]), None)
         if not item:
             return
         if item["id"] in _ACTIVE_DOWNLOADS:
-            status_var.set(f"{item['name']} כבר בתהליך הורדה...")
+            status_var.set(f"{item['name']} download already in progress...")
             return
         _ACTIVE_DOWNLOADS.add(item["id"])
 
@@ -1487,9 +2133,9 @@ def run_gui() -> int:
             try:
                 entry = install_from_store(item, progress_cb=lambda m: ui_queue.put(("status", m)))
                 ui_queue.put(("refresh", None))
-                ui_queue.put(("status", f"הותקן {entry['name']}! עבור ללשונית 'אפליקציות מותקנות' כדי להפעיל."))
+                ui_queue.put(("status", f"Installed {entry['name']}!"))
             except Exception as e:
-                ui_queue.put(("status", f"ההורדה נכשלה: {e}"))
+                ui_queue.put(("status", f"Download failed: {e}"))
                 ui_queue.put(("error", str(e)))
             finally:
                 _ACTIVE_DOWNLOADS.discard(item["id"])
@@ -1498,15 +2144,14 @@ def run_gui() -> int:
 
     store_btns = ttk.Frame(tab_store)
     store_btns.pack(fill="x", pady=(8, 0))
-    ttk.Button(store_btns, text="⬇ הורד והתקן אפליקציה נבחרת", command=on_store_install).pack(side="right")
+    ttk.Button(store_btns, text=tr["store_btn"], command=on_store_install).pack(side=pack_main)
     store_tree.bind("<Double-1>", lambda _e: on_store_install())
 
     # --- Tab 3: Hardware & Settings ---
     tab_set = ttk.Frame(nb, padding=12)
-    nb.add(tab_set, text="הגדרות וחומרה")
-    cfg = load_config()
+    nb.add(tab_set, text=tr["tab_set"])
 
-    ttk.Label(tab_set, text="גודל חלון:", font=("Segoe UI", 10, "bold")).grid(row=0, column=0, sticky="w", pady=4)
+    ttk.Label(tab_set, text=tr["lbl_size"], font=("Segoe UI", 10, "bold")).grid(row=0, column=0, sticky="w", pady=4)
     size_var = tk.StringVar(value="Phone (420x740)")
     for k, (pw, ph) in WINDOW_PRESETS.items():
         if pw == cfg.get("width") and ph == cfg.get("height"):
@@ -1515,7 +2160,7 @@ def run_gui() -> int:
         row=0, column=1, sticky="w", padx=8, pady=4
     )
 
-    ttk.Label(tab_set, text="מיקום GPS (למפות / וויז):", font=("Segoe UI", 10, "bold")).grid(
+    ttk.Label(tab_set, text=tr["lbl_gps"], font=("Segoe UI", 10, "bold")).grid(
         row=1, column=0, sticky="w", pady=4
     )
     gps_var = tk.StringVar(value="Custom")
@@ -1539,25 +2184,37 @@ def run_gui() -> int:
     ttk.Label(coord_fr, text="Lon:").pack(side="left")
     ttk.Entry(coord_fr, textvariable=lon_var, width=12).pack(side="left", padx=4)
 
+    ttk.Label(tab_set, text=tr["lbl_lang"], font=("Segoe UI", 10, "bold")).grid(row=3, column=0, sticky="w", pady=4)
+    lang_map = {"עברית (RTL)": "he", "English (LTR)": "en"}
+    lang_var = tk.StringVar(value="עברית (RTL)" if lang == "he" else "English (LTR)")
+    ttk.Combobox(tab_set, textvariable=lang_var, values=list(lang_map.keys()), state="readonly", width=30).grid(
+        row=3, column=1, sticky="w", padx=8, pady=4
+    )
+
     def on_save_settings():
         try:
             w, h = WINDOW_PRESETS.get(size_var.get(), (420, 740))
             new_cfg = load_config()
+            new_lang = lang_map.get(lang_var.get(), "he")
             new_cfg.update({
                 "width": w,
                 "height": h,
                 "lat": float(lat_var.get()),
                 "lon": float(lon_var.get()),
+                "lang": new_lang,
             })
             save_config(new_cfg)
-            status_var.set(f"ההגדרות נשמרו ({w}x{h}, GPS {new_cfg['lat']:.4f}, {new_cfg['lon']:.4f})")
+            msg = f"Saved ({w}x{h}, GPS {new_cfg['lat']:.4f}, {new_cfg['lon']:.4f}, lang={new_lang})"
+            if new_lang != lang:
+                msg += " — restart manager to apply language."
+            status_var.set(msg)
         except Exception as e:
-            messagebox.showerror("הגדרות שגויות", str(e))
+            messagebox.showerror(tr["tab_set"], str(e))
 
     def on_setup_runtime():
         if getattr(sys, "frozen", False):
             subprocess.Popen([sys.executable, "--setup-runtime"], cwd=str(install_root))
-            status_var.set("מפעיל התקנת/תיקון מנוע Android 14 ברקע...")
+            status_var.set("Running Android 14 runtime setup in background...")
             return
         fetch_py = install_root / "tools" / "fetch_bionic.py"
         if fetch_py.is_file():
@@ -1565,36 +2222,77 @@ def run_gui() -> int:
             if os.name == "nt" and hasattr(subprocess, "CREATE_NEW_CONSOLE"):
                 kwargs["creationflags"] = subprocess.CREATE_NEW_CONSOLE
             subprocess.Popen([sys.executable, "-I", str(fetch_py), "runtime", "--art-full"], **kwargs)
-            status_var.set("נפתח חלון התקנת מנוע Android 14...")
+            status_var.set("Opened Android 14 runtime setup window...")
         else:
-            messagebox.showinfo("התקנה", "הרץ: afw-manager.exe --setup-runtime")
+            messagebox.showinfo(tr["btn_setup"], "Run: afw-manager.exe --setup-runtime")
 
     def on_associate():
         ok, msg = register_apk_association()
-        status_var.set("שויכו קובצי .apk / .apks / .xapk בהצלחה" if ok else msg)
+        status_var.set(msg)
         if not ok:
-            messagebox.showerror("שיוך קבצים", msg)
+            messagebox.showerror(tr["btn_assoc"], msg)
 
     act_fr = ttk.Frame(tab_set)
-    act_fr.grid(row=3, column=0, columnspan=2, sticky="w", pady=12)
-    ttk.Button(act_fr, text="שמור הגדרות", command=on_save_settings).pack(side="left", padx=(0, 8))
-    ttk.Button(act_fr, text="שייך קובצי APK בווינדוס", command=on_associate).pack(side="left", padx=(0, 8))
-    ttk.Button(act_fr, text="התקן / תקן מנוע Android 14", command=on_setup_runtime).pack(side="left")
+    act_fr.grid(row=4, column=0, columnspan=2, sticky="w", pady=12)
+    ttk.Button(act_fr, text=tr["btn_save"], command=on_save_settings).pack(side="left", padx=(0, 8))
+    ttk.Button(act_fr, text=tr["btn_assoc"], command=on_associate).pack(side="left", padx=(0, 8))
+    ttk.Button(act_fr, text=tr["btn_setup"], command=on_setup_runtime).pack(side="left")
 
     hw_info = (
         "רכיבי מחשב פעילים:\n"
-        "  • שמע ומיקרופון: WinMM / Media Foundation\n"
-        "  • מגע, עכבר, גלגלת ומקלדת עברית/אנגלית מלאה (קליק ימני = חזרה)\n"
-        "  • דפדפן מובנה: Microsoft Edge WebView2 (Chromium)\n"
-        "  • קבצים, לוח העתקה ומצלמה וירטואלית לצ'קים ומסמכים\n"
-        "  • מנוע האצת ARM64 → x86-64 JIT (2MB RAM בלבד)"
+        "  • גרפיקה: Direct2D + DirectWrite GPU (עם Lazy ANGLE ל-OpenGL ES 2/3)\n"
+        "  • שמע ומיקרופון: WinMM / Media Foundation ב-Streaming\n"
+        "  • אבטחה ובידוד: DPAPI Keystore, מדיניות הרשאות לכל אפליקציה, Win32 Job Object\n"
+        "  • דפדפן מובנה: Microsoft Edge WebView2 (Chromium) עם Cookies מבודדים\n"
+        "  • מנוע ARM64 → x86-64 + SQLite 3 אמיתי"
+        if lang == "he"
+        else
+        "Active Host Subsystems:\n"
+        "  • Graphics: Direct2D + DirectWrite GPU (plus Lazy ANGLE for OpenGL ES 2/3)\n"
+        "  • Audio & Mic: WinMM / Streaming Media Foundation\n"
+        "  • Security & Isolation: DPAPI Keystore, per-app permissions, Win32 Job Object caps\n"
+        "  • WebView: Microsoft Edge WebView2 (Chromium) with per-app cookies\n"
+        "  • Native & Storage: Real SQLite 3 + ARM64 -> x86-64 emulator/JIT"
     )
-    ttk.Label(tab_set, text=hw_info, justify="right", foreground="#475569").grid(
-        row=4, column=0, columnspan=2, sticky="e", pady=(12, 0)
+    ttk.Label(tab_set, text=hw_info, justify=justify_main, foreground="#475569").grid(
+        row=5, column=0, columnspan=2, sticky=anchor_main, pady=(12, 0)
     )
 
+    # --- Tab 4: Diagnostics & Crash Logs ---
+    tab_diag = ttk.Frame(nb, padding=10)
+    nb.add(tab_diag, text=tr["tab_diag"])
+    diag_btns = ttk.Frame(tab_diag)
+    diag_btns.pack(fill="x", pady=(0, 8))
+    diag_txt = tk.Text(tab_diag, wrap="word", font=("Consolas", 9), height=22)
+    diag_txt.pack(fill="both", expand=True)
+
+    def refresh_diag():
+        d = collect_diagnostics()
+        summary = json.dumps({k: v for k, v in d.items() if k != "last_launch_log_tail"}, indent=2)
+        body = f"=== AFW System & Security Diagnostics ===\n{summary}\n\n=== Recent Launch Log (last_launch.log) ===\n{d['last_launch_log_tail'] or '(no log yet)'}\n"
+        diag_txt.configure(state="normal")
+        diag_txt.delete("1.0", "end")
+        diag_txt.insert("1.0", body)
+        diag_txt.configure(state="disabled")
+
+    def export_diag():
+        out = filedialog.asksaveasfilename(
+            title=tr["btn_export_diag"],
+            initialfile="afw_diagnostics.json",
+            defaultextension=".json",
+            filetypes=[("JSON Diagnostic Report", "*.json")],
+        )
+        if not out:
+            return
+        Path(out).write_text(json.dumps(collect_diagnostics(), indent=2), encoding="utf-8")
+        status_var.set(f"Diagnostics exported: {out}")
+
+    ttk.Button(diag_btns, text=tr["btn_refresh"], command=refresh_diag).pack(side=pack_main, padx=3)
+    ttk.Button(diag_btns, text=tr["btn_export_diag"], command=export_diag).pack(side=pack_main, padx=3)
+    refresh_diag()
+
     # Status bar
-    ttk.Label(root, textvariable=status_var, relief="sunken", anchor="e", padding=(8, 4)).pack(fill="x", side="bottom")
+    ttk.Label(root, textvariable=status_var, relief="sunken", anchor=anchor_main, padding=(8, 4)).pack(fill="x", side="bottom")
     root.mainloop()
     return 0
 
@@ -1648,7 +2346,8 @@ def main() -> int:
     if "-h" in args or "--help" in args:
         print(
             "Usage: afw_manager.py [--install <app.apk>] [--list] [--associate] [--setup-runtime] [--self-test]\n"
-            "                      [--perms <pkg>] [--grant <pkg> <perm>] [--revoke <pkg> <perm>] [--strict-perms <pkg> on|off]"
+            "                      [--perms <pkg>] [--grant <pkg> <perm>] [--revoke <pkg> <perm>] [--strict-perms <pkg> on|off]\n"
+            "                      [--shortcut <pkg>] [--backup <pkg> <out.zip>] [--restore <pkg> <in.zip>] [--diagnostics]"
         )
         return 0
     if "--self-test" in args:
@@ -1701,6 +2400,41 @@ def main() -> int:
         pol["default_deny_dangerous"] = args[idx + 2].lower() in ("on", "true", "1")
         save_app_permissions(args[idx + 1], pol)
         print(json.dumps(pol, indent=2))
+        return 0
+    if "--shortcut" in args:
+        idx = args.index("--shortcut")
+        if idx + 1 >= len(args):
+            print("Usage: afw_manager.py --shortcut <pkg>", file=sys.stderr)
+            return 2
+        ok, msg = create_app_desktop_shortcut(args[idx + 1])
+        print(msg)
+        return 0 if ok else 1
+    if "--backup" in args:
+        idx = args.index("--backup")
+        if idx + 2 >= len(args):
+            print("Usage: afw_manager.py --backup <pkg> <out.zip>", file=sys.stderr)
+            return 2
+        try:
+            p = backup_app_data(args[idx + 1], args[idx + 2])
+            print(f"Backup written: {p}")
+            return 0
+        except Exception as e:
+            print(f"Backup failed: {e}", file=sys.stderr)
+            return 1
+    if "--restore" in args:
+        idx = args.index("--restore")
+        if idx + 2 >= len(args):
+            print("Usage: afw_manager.py --restore <pkg> <in.zip>", file=sys.stderr)
+            return 2
+        try:
+            n = restore_app_data(args[idx + 1], args[idx + 2])
+            print(f"Restored {n} files.")
+            return 0
+        except Exception as e:
+            print(f"Restore failed: {e}", file=sys.stderr)
+            return 1
+    if "--diagnostics" in args:
+        print(json.dumps(collect_diagnostics(), indent=2))
         return 0
     if "--associate" in args:
         ensure_windows_cacerts(get_install_root())

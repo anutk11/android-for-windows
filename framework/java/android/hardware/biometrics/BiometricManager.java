@@ -34,7 +34,23 @@ public class BiometricManager {
         public CharSequence getSettingName() { return mSettingName; }
     }
 
+    private static volatile Boolean sHostWindowsHelloOverride = null;
+
     public BiometricManager() {}
+
+    /** Test/host hook to simulate Windows Hello availability deterministically. */
+    public static void setHostWindowsHelloAvailableForTesting(Boolean available) {
+        sHostWindowsHelloOverride = available;
+    }
+
+    public static boolean isHostWindowsHelloAvailable() {
+        Boolean ov = sHostWindowsHelloOverride;
+        if (ov != null) return ov.booleanValue();
+        String v = System.getenv("AFW_WINDOWS_HELLO_AVAILABLE");
+        if ("1".equals(v) || "true".equalsIgnoreCase(v)) return true;
+        String allow = System.getenv("AFW_BIOMETRIC_ALLOW");
+        return "1".equals(allow) || "true".equalsIgnoreCase(allow);
+    }
 
     @Deprecated
     public int canAuthenticate() {
@@ -42,6 +58,10 @@ public class BiometricManager {
     }
 
     public int canAuthenticate(int authenticators) {
+        // Never falsely claim biometric hardware when real Windows Hello is unavailable.
+        if (!isHostWindowsHelloAvailable()) {
+            return BIOMETRIC_ERROR_NO_HARDWARE;
+        }
         if ((authenticators & Authenticators.DEVICE_CREDENTIAL) != 0) {
             return BIOMETRIC_SUCCESS;
         }

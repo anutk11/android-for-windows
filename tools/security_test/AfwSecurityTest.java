@@ -159,9 +159,39 @@ public final class AfwSecurityTest {
         }
     }
 
+    private static void testBiometricHonesty() {
+        android.hardware.biometrics.BiometricManager bm = new android.hardware.biometrics.BiometricManager();
+        try {
+            // Default without real Windows Hello: MUST honestly report NO_HARDWARE (never spoof)
+            android.hardware.biometrics.BiometricManager.setHostWindowsHelloAvailableForTesting(Boolean.FALSE);
+            check("biometric STRONG reports NO_HARDWARE without Windows Hello",
+                bm.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                    == android.hardware.biometrics.BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE);
+            check("biometric WEAK reports NO_HARDWARE without Windows Hello",
+                bm.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                    == android.hardware.biometrics.BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE);
+            check("biometric DEVICE_CREDENTIAL reports NO_HARDWARE without Windows Hello",
+                bm.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                    == android.hardware.biometrics.BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE);
+
+            // When host confirms Windows Hello is available: WEAK & DEVICE_CREDENTIAL succeed, STRONG-only stays NO_HARDWARE
+            android.hardware.biometrics.BiometricManager.setHostWindowsHelloAvailableForTesting(Boolean.TRUE);
+            check("biometric WEAK & DEVICE_CREDENTIAL succeed when Windows Hello available, STRONG-only stays NO_HARDWARE",
+                bm.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                    == android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS
+                && bm.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                    == android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS
+                && bm.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                    == android.hardware.biometrics.BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE);
+        } finally {
+            android.hardware.biometrics.BiometricManager.setHostWindowsHelloAvailableForTesting(null);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testPermissionPolicy();
         testKeystorePerAppMasterKeyAndLegacyMigration();
+        testBiometricHonesty();
         System.out.println("AfwSecurityTest: " + sPass + " passed, " + sFail + " failed");
         if (sFail != 0) System.exit(1);
     }
