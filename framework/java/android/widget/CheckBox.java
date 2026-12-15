@@ -5,36 +5,34 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.util.AttributeSet;
 
-public class CheckBox extends TextView {
+/**
+ * Clean-room AOSP-conformant android.widget.CheckBox extending CompoundButton.
+ */
+public class CheckBox extends CompoundButton {
+    /**
+     * @deprecated Prefer {@link CompoundButton.OnCheckedChangeListener}.
+     */
+    @Deprecated
     public interface OnCheckedChangeListener {
         void onCheckedChanged(CheckBox buttonView, boolean isChecked);
     }
 
-    private boolean mChecked = false;
-    private OnCheckedChangeListener mListener;
+    private OnCheckedChangeListener mLegacyListener;
     private final Paint mBoxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-    public CheckBox(Context ctx) {
-        super(ctx);
-        mClickable = true;
-        setPadding(34, 8, 8, 8);
-        setMinimumHeight(36);
+    public CheckBox(Context ctx) { super(ctx); }
+    public CheckBox(Context ctx, AttributeSet attrs) { super(ctx, attrs); }
+    public CheckBox(Context ctx, AttributeSet attrs, int defStyleAttr) { super(ctx, attrs, defStyleAttr); }
+    public CheckBox(Context ctx, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
+        super(ctx, attrs, defStyleAttr, defStyleRes);
     }
-    public CheckBox(Context ctx, AttributeSet attrs) { this(ctx); }
 
-    public boolean isChecked() { return mChecked; }
-    public void setChecked(boolean c) {
-        if (mChecked != c) {
-            mChecked = c;
-            if (mListener != null) mListener.onCheckedChanged(this, mChecked);
-        }
-    }
-    public void setOnCheckedChangeListener(OnCheckedChangeListener l) { mListener = l; }
+    @Deprecated
+    public void setOnCheckedChangeListener(OnCheckedChangeListener l) { mLegacyListener = l; }
 
     @Override
-    public boolean performClick() {
-        setChecked(!mChecked);
-        return super.performClick();
+    protected void onCheckedChangedInternal(boolean checked) {
+        if (mLegacyListener != null) mLegacyListener.onCheckedChanged(this, checked);
     }
 
     @Override
@@ -50,5 +48,10 @@ public class CheckBox extends TextView {
             canvas.drawLine(15, cy + 5, 22, cy - 5, mBoxPaint);
         }
         super.onDraw(canvas);
+    }
+
+    @Override
+    public CharSequence getAccessibilityClassName() {
+        return CheckBox.class.getName();
     }
 }

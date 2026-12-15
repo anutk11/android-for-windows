@@ -1,13 +1,15 @@
 package android.media;
 
+import android.os.Handler;
 import com.afw.AfwHost;
 import java.nio.ByteBuffer;
+import java.util.concurrent.Executor;
 
 /**
  * Pure-Java android.media.AudioRecord backed by Windows WinMM waveIn microphone capture
  * via AfwHost.audioRecOpen/Read/Close (graceful silence fallback in headless mode).
  */
-public class AudioRecord {
+public class AudioRecord implements AudioRouting, AudioRecordingMonitor, MicrophoneDirection {
     public static final int STATE_UNINITIALIZED = 0;
     public static final int STATE_INITIALIZED   = 1;
     public static final int RECORDSTATE_STOPPED   = 1;
@@ -24,6 +26,7 @@ public class AudioRecord {
     private int mState = STATE_INITIALIZED;
     private int mRecordState = RECORDSTATE_STOPPED;
     private int mHandle = -1;
+    private AudioDeviceInfo mPreferredDevice;
 
     public AudioRecord(int audioSource, int sampleRateInHz, int channelConfig,
                        int audioFormat, int bufferSizeInBytes) {
@@ -109,6 +112,17 @@ public class AudioRecord {
         if (n > 0) audioBuffer.put(tmp, 0, n);
         return n;
     }
+
+    @Override public boolean setPreferredDevice(AudioDeviceInfo deviceInfo) { mPreferredDevice = deviceInfo; return true; }
+    @Override public AudioDeviceInfo getPreferredDevice() { return mPreferredDevice; }
+    @Override public AudioDeviceInfo getRoutedDevice() { return mPreferredDevice; }
+    @Override public void addOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener listener, Handler handler) {}
+    @Override public void removeOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener listener) {}
+    @Override public void registerAudioRecordingCallback(Executor executor, AudioManager.AudioRecordingCallback cb) {}
+    @Override public void unregisterAudioRecordingCallback(AudioManager.AudioRecordingCallback cb) {}
+    @Override public AudioRecordingConfiguration getActiveRecordingConfiguration() { return null; }
+    @Override public boolean setPreferredMicrophoneDirection(int direction) { return true; }
+    @Override public boolean setPreferredMicrophoneFieldDimension(float zoom) { return true; }
 
     public static class Builder {
         private int mSource = 1;

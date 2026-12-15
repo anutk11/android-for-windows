@@ -81,6 +81,16 @@ public final class NetworkCapabilities implements Parcelable {
     public int getLinkDownstreamBandwidthKbps() { return 100000; }
     public int getLinkUpstreamBandwidthKbps() { return 50000; }
     public int getSignalStrength() { return -45; }
+    public TransportInfo getTransportInfo() { return null; }
+    public NetworkSpecifier getNetworkSpecifier() { return null; }
+    public int getOwnerUid() { return -1; }
+    public int[] getEnterpriseIds() { return new int[0]; }
+    public boolean hasEnterpriseId(int enterpriseId) { return false; }
+    public java.util.Set<Integer> getSubscriptionIds() { return java.util.Collections.emptySet(); }
+
+    @Override public boolean equals(Object o) { return o instanceof NetworkCapabilities; }
+    @Override public int hashCode() { return 0x414657; }
+    @Override public String toString() { return "[ Transports: WIFI Capabilities: INTERNET&NOT_METERED&VALIDATED ]"; }
 
     @Override public int describeContents() { return 0; }
     @Override public void writeToParcel(Parcel dest, int flags) {}

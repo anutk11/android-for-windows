@@ -213,6 +213,80 @@ public final class AfwLauncher {
         }
     }
 
+    private static final class ServiceBinding {
+        final String className;
+        final android.content.ComponentName component;
+        final Intent intent;
+        final android.app.Service service;
+        ServiceBinding(String cls, android.content.ComponentName comp, Intent i, android.app.Service s) {
+            className = cls; component = comp; intent = i; service = s;
+        }
+    }
+
+    private static final java.util.Map<android.content.ServiceConnection, ServiceBinding> sServiceBindings =
+            new java.util.IdentityHashMap<>();
+
+    public static boolean bindService(final android.content.Context from, final Intent intent,
+                                      final android.content.ServiceConnection conn, final int flags) {
+        if (intent == null || conn == null) return false;
+        String clsName = intent.getClassName();
+        if (clsName == null && intent.getComponent() != null) clsName = intent.getComponent().getClassName();
+        if (clsName == null || clsName.isEmpty()) return false;
+        final String targetCls = clsName;
+        final String pkg = (sManifest != null && sManifest.packageName != null) ? sManifest.packageName : "com.afw.app";
+        final android.content.ComponentName comp = new android.content.ComponentName(pkg, targetCls);
+
+        Runnable doBind = new Runnable() {
+            @Override public void run() {
+                try {
+                    android.app.Service svc;
+                    boolean created = false;
+                    synchronized (sRunningServices) {
+                        svc = sRunningServices.get(targetCls);
+                        if (svc == null && (flags & android.content.Context.BIND_AUTO_CREATE) != 0) {
+                            ClassLoader cl = getAppClassLoader();
+                            Class<?> cls = (cl != null)
+                                    ? Class.forName(targetCls, true, cl)
+                                    : Class.forName(targetCls);
+                            svc = (android.app.Service) cls.getDeclaredConstructor().newInstance();
+                            svc.attachInternal(sApplication != null ? sApplication : from, sApplication);
+                            sRunningServices.put(targetCls, svc);
+                            created = true;
+                        }
+                    }
+                    if (svc == null) return;
+                    if (created) svc.onCreate();
+                    android.os.IBinder binder = svc.onBind(intent);
+                    synchronized (sServiceBindings) {
+                        sServiceBindings.put(conn, new ServiceBinding(targetCls, comp, intent, svc));
+                    }
+                    conn.onServiceConnected(comp, binder);
+                } catch (Throwable t) {
+                    System.err.println("[afw] bindService(" + targetCls + ") error: " + t);
+                }
+            }
+        };
+        Looper ml = Looper.getMainLooper();
+        if (ml != null) {
+            new android.os.Handler(ml).post(doBind);
+        } else {
+            doBind.run();
+        }
+        return true;
+    }
+
+    public static void unbindService(final android.content.ServiceConnection conn) {
+        if (conn == null) return;
+        final ServiceBinding b;
+        synchronized (sServiceBindings) {
+            b = sServiceBindings.remove(conn);
+        }
+        if (b != null) {
+            try { b.service.onUnbind(b.intent); } catch (Throwable ignored) {}
+            try { conn.onServiceDisconnected(b.component); } catch (Throwable ignored) {}
+        }
+    }
+
     private static final class ReceiverEntry {
         final android.content.BroadcastReceiver receiver;
         final android.content.IntentFilter filter;
@@ -266,12 +340,13 @@ public final class AfwLauncher {
                     }
                 }
             };
+            Looper ml = Looper.getMainLooper();
             if (e.scheduler != null) {
                 e.scheduler.post(r);
-            } else if (Thread.currentThread() == Looper.getMainLooper().getThread()) {
+            } else if (ml == null || !ml.getThread().isAlive() || Thread.currentThread() == ml.getThread()) {
                 r.run();
             } else {
-                new android.os.Handler(Looper.getMainLooper()).post(r);
+                new android.os.Handler(ml).post(r);
             }
         }
     }

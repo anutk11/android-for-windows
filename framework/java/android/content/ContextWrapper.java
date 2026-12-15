@@ -73,4 +73,13 @@ public class ContextWrapper extends Context {
     @Override public String[] databaseList() {
         return mBase != null ? mBase.databaseList() : super.databaseList();
     }
+    @Override public int getDeviceId() {
+        return mBase != null ? mBase.getDeviceId() : super.getDeviceId();
+    }
+    @Override public Context createDeviceContext(int deviceId) {
+        return mBase != null ? mBase.createDeviceContext(deviceId) : this;
+    }
+    @Override public Context createAttributionContext(String attributionTag) {
+        return mBase != null ? mBase.createAttributionContext(attributionTag) : this;
+    }
 }

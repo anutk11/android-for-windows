@@ -175,7 +175,7 @@ jobs:
           echo "Using ANDROID_JAR: $ANDROID_JAR"
           javac --release 8 -Xlint:-options -cp "$ANDROID_JAR" -d out/fw_cls $(find framework/java/com/afw framework/java/com/android framework/java/android framework/java/javax framework/java/org -name '*.java')
           mkdir -p out/res_stubs_cls out/res_test_cls
-          javac --release 8 -Xlint:-options -d out/res_stubs_cls $(find tools/res_test/stubs -name '*.java')
+          javac --release 8 -Xlint:-options -cp "out/fw_cls:$ANDROID_JAR" -d out/res_stubs_cls $(find tools/res_test/stubs -name '*.java')
           javac --release 8 -Xlint:-options -cp "out/res_stubs_cls:out/fw_cls:$ANDROID_JAR" -d out/res_test_cls tools/res_test/ResourcePipelineTest.java
           java -cp "out/res_test_cls:out/res_stubs_cls:out/fw_cls:$ANDROID_JAR" ResourcePipelineTest
           mkdir -p out/dash_test_cls

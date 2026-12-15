@@ -153,6 +153,157 @@ int main(void) {
         check("get_metrics cur_rss_kb > 0", m[4] > 0);
     }
 
+    /* Phase 5: Streaming WAV/RIFF decoder (no whole-file cap), seek, virtual paths,
+     * isolated WebView2 profile, and notification bridge */
+    {
+        const char *wav_file = "afw_stream_test.wav";
+        const int32_t rate = 22050;
+        const int32_t channels = 2;
+        const int32_t frames_total = 33075; /* exact 1500 ms */
+        const int32_t samples_total = frames_total * channels;
+        const uint32_t data_bytes = (uint32_t)(samples_total * 2);
+        unsigned char whdr[44];
+        FILE *wf;
+        int32_t i;
+
+        remove(wav_file);
+        memset(whdr, 0, sizeof whdr);
+        memcpy(whdr + 0, "RIFF", 4);
+        {
+            uint32_t riff_sz = 36u + data_bytes;
+            whdr[4] = (unsigned char)(riff_sz & 0xFFu);
+            whdr[5] = (unsigned char)((riff_sz >> 8) & 0xFFu);
+            whdr[6] = (unsigned char)((riff_sz >> 16) & 0xFFu);
+            whdr[7] = (unsigned char)((riff_sz >> 24) & 0xFFu);
+        }
+        memcpy(whdr + 8, "WAVEfmt ", 8);
+        whdr[16] = 16; /* fmt chunk size */
+        whdr[20] = 1;  /* PCM */
+        whdr[22] = (unsigned char)channels;
+        whdr[24] = (unsigned char)(rate & 0xFF);
+        whdr[25] = (unsigned char)((rate >> 8) & 0xFF);
+        {
+            uint32_t byte_rate = (uint32_t)(rate * channels * 2);
+            whdr[28] = (unsigned char)(byte_rate & 0xFFu);
+            whdr[29] = (unsigned char)((byte_rate >> 8) & 0xFFu);
+            whdr[30] = (unsigned char)((byte_rate >> 16) & 0xFFu);
+            whdr[31] = (unsigned char)((byte_rate >> 24) & 0xFFu);
+        }
+        whdr[32] = (unsigned char)(channels * 2); /* block align */
+        whdr[34] = 16; /* bits per sample */
+        memcpy(whdr + 36, "data", 4);
+        whdr[40] = (unsigned char)(data_bytes & 0xFFu);
+        whdr[41] = (unsigned char)((data_bytes >> 8) & 0xFFu);
+        whdr[42] = (unsigned char)((data_bytes >> 16) & 0xFFu);
+        whdr[43] = (unsigned char)((data_bytes >> 24) & 0xFFu);
+
+        wf = fopen(wav_file, "wb");
+        check("streaming test WAV created", wf != NULL);
+        if (wf) {
+            fwrite(whdr, 1, sizeof whdr, wf);
+            for (i = 0; i < frames_total; i++) {
+                int16_t lr[2];
+                lr[0] = (int16_t)((i % 10000) - 5000);
+                lr[1] = (int16_t)(5000 - (i % 10000));
+                fwrite(lr, 2, 2, wf);
+            }
+            fclose(wf);
+        }
+
+        afw_host_set_app_data_dir("/__afw_apk__", ".", "afw_test_profile");
+
+        {
+            int32_t meta[4] = { 0, 0, 0, 0 };
+            int32_t mh = afw_host_media_open("/__afw_apk__/afw_stream_test.wav", meta);
+            int16_t chunk[4096];
+            int32_t total_read = 0, sample_ok = 1;
+            int32_t n;
+
+            check("media_open resolves /__afw_apk__ virtual path", mh > 0);
+            check("media_open sample_rate == 22050", meta[0] == 22050);
+            check("media_open channels == 2", meta[1] == 2);
+            check("media_open duration_ms == 1500", meta[2] == 1500);
+            check("media_open bits == 16", meta[3] == 16);
+
+            while ((n = afw_host_media_read(mh, chunk, 4096)) > 0) {
+                for (i = 0; i < n; i++) {
+                    int32_t idx = total_read + i;
+                    int32_t fr = idx / 2;
+                    int16_t exp = (idx % 2 == 0)
+                        ? (int16_t)((fr % 10000) - 5000)
+                        : (int16_t)(5000 - (fr % 10000));
+                    if (chunk[i] != exp) sample_ok = 0;
+                }
+                total_read += n;
+            }
+            check("media_read streams exact total samples", total_read == samples_total);
+            check("media_read sample values match PCM ramp", sample_ok);
+            check("media_read at EOF returns 0", afw_host_media_read(mh, chunk, 128) == 0);
+
+            /* Seek forward to 500 ms (frame 11025) and verify exact PCM */
+            check("media_seek to 500ms succeeds", afw_host_media_seek(mh, 500) == 0);
+            n = afw_host_media_read(mh, chunk, 4);
+            check("media_read after 500ms seek returns 4 samples", n == 4);
+            check("media_read after 500ms seek matches frame 11025",
+                  chunk[0] == (int16_t)((11025 % 10000) - 5000) &&
+                  chunk[1] == (int16_t)(5000 - (11025 % 10000)));
+
+            /* Seek backward to 0 ms and verify frame 0 */
+            check("media_seek backward to 0ms succeeds", afw_host_media_seek(mh, 0) == 0);
+            n = afw_host_media_read(mh, chunk, 2);
+            check("media_read after rewind matches frame 0",
+                  n == 2 && chunk[0] == -5000 && chunk[1] == 5000);
+
+            check("media_close succeeds", afw_host_media_close(mh) == 0);
+            check("media_read after close returns -1", afw_host_media_read(mh, chunk, 2) < 0);
+            check("media_open rejects nonexistent path",
+                  afw_host_media_open("afw_does_not_exist_12345.wav", meta) < 0);
+        }
+
+        /* Legacy whole-file wrapper reuses streaming path */
+        {
+            int32_t ns = 0, sr = 0, ch = 0;
+            int16_t *all = afw_host_media_decode_alloc(wav_file, &ns, &sr, &ch);
+            check("media_decode_alloc succeeds via streaming backend",
+                  all != NULL && ns == samples_total && sr == 22050 && ch == 2);
+            if (all) {
+                check("media_decode_alloc first & last frames match",
+                      all[0] == -5000 && all[1] == 5000 &&
+                      all[samples_total - 2] == (int16_t)(((frames_total - 1) % 10000) - 5000));
+                afw_host_free_buf(all);
+            }
+        }
+
+        /* Per-app isolated WebView2 profile & invalid handle/JS checks */
+        {
+            char dir_buf[256] = { 0 };
+            char js_buf[64] = { 0 };
+            char url_buf[64] = { 0 };
+            int32_t dlen = afw_host_webview_get_user_data_dir(dir_buf, (int32_t)sizeof dir_buf);
+            check("webview_get_user_data_dir returns isolated app subdir",
+                  dlen > 0 && strstr(dir_buf, "afw_test_profile") != NULL &&
+                  strstr(dir_buf, "webview2") != NULL);
+            check("webview_poll_js rejects invalid eval_id 0",
+                  afw_host_webview_poll_js(0, js_buf, (int32_t)sizeof js_buf) < 0);
+            check("webview_poll_js rejects unknown eval_id 99",
+                  afw_host_webview_poll_js(99, js_buf, (int32_t)sizeof js_buf) < 0);
+            check("webview_get_url rejects invalid handle 0",
+                  afw_host_webview_get_url(0, url_buf, (int32_t)sizeof url_buf) < 0);
+            check("webview_get_url rejects out-of-range handle 17",
+                  afw_host_webview_get_url(17, url_buf, (int32_t)sizeof url_buf) < 0);
+        }
+
+        /* Notification host bridge */
+        {
+            check("notify_show succeeds in headless mode",
+                  afw_host_notify_show(42, "AFW Alert", "Alarm fired") == 0);
+            check("notify_cancel succeeds in headless mode",
+                  afw_host_notify_cancel(42) == 0);
+        }
+
+        remove(wav_file);
+    }
+
     printf("win_host_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

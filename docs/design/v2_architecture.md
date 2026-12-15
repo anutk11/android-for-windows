@@ -107,3 +107,21 @@ Designing isolation up front prevents rewrites in later phases:
   2. `W^X` / `VirtualProtect` page transition safety and crash-handler stack unwinding.
   3. GC safepoints, JNI transitions, and multi-threaded stress without corruption.
   4. Zero weakening of existing static patching / attestation gates (Rule 6).
+
+---
+
+## 7. ARM64 Native & NDK System Library Bridge Boundary Policy
+
+To avoid unbounded per-app C-library bridging while scaling to arbitrary unmodified APKs:
+
+1. **Host-Bridged Set (Strictly Bounded):** Host C/ABI bridges (such as LP64 ↔ LLP64 shims) are permitted **ONLY** for Android's fixed public NDK system libraries:
+   - `libc.so` (Bionic ABI / pthreads / FDs / syscalls)
+   - `libm.so` (C99/POSIX math)
+   - `libz.so` (`zlib` NDK system library)
+   - `libdl.so` (dynamic loader)
+   - `liblog.so`, `libandroid.so`, `libjnigraphics.so` (Android NDK framework shims)
+   - `libEGL.so`, `libGLESv2.so`, `libGLESv3.so` (routed to Lazy ANGLE / GLES host)
+   - `libOpenSLES.so`, `libaaudio.so`, `libmediandk.so` (routed to host audio/Media Foundation)
+2. **Unmodified ARM64 Execution for Everything Else:** All third-party and app-bundled native libraries (`libconscrypt_jni.so`, `libmupdf_java.so`, OpenSSL, Skia, libpng, SQLCipher, game engines, etc.) **MUST** execute directly as unmodified `aarch64` ELF binaries through the ARM64 engine and generic JNI bridge rather than adding app-specific C shims.
+3. **Production Module Placement:** Once Stage 6 ARM64 JNI integration lands on `g3-art-runtime`, operational JNI bridge code currently hosted in `test/afw_apk_launcher.cpp` will be extracted into dedicated `src/` modules prior to merging `g3-art-runtime` into `main`.
+

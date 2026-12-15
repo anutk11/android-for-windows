@@ -48,6 +48,7 @@
 #pragma comment(lib, "mfreadwrite.lib")
 #pragma comment(lib, "mfuuid.lib")
 #else
+#include <pthread.h>
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
@@ -60,6 +61,9 @@ static int   g_headless = 0;
 static int   g_cfg_w = 420;
 static int   g_cfg_h = 760;
 static char  g_screenshot_path[512];
+static char  g_app_guest_prefix[128];
+static char  g_app_host_apk_dir[1024];
+static char  g_app_host_data_dir[1024];
 static int   g_inject_x[MAX_INJECT_CLICKS];
 static int   g_inject_y[MAX_INJECT_CLICKS];
 static int   g_inject_x2[MAX_INJECT_CLICKS];
@@ -81,6 +85,65 @@ static int64_t   g_audio_bytes = 0;
 static uint64_t  g_proc_start_ms = 0;
 static uint64_t  g_start_ms = 0;
 static uint64_t  g_first_frame_ms = 0;
+
+void afw_host_set_app_data_dir(const char *guest_prefix, const char *host_apk_dir,
+                               const char *host_data_dir) {
+    size_t n;
+    g_app_guest_prefix[0] = '\0';
+    g_app_host_apk_dir[0] = '\0';
+    g_app_host_data_dir[0] = '\0';
+    if (guest_prefix && guest_prefix[0]) {
+        n = strlen(guest_prefix);
+        while (n > 1 && guest_prefix[n - 1] == '/') n--;
+        if (n >= sizeof g_app_guest_prefix) n = sizeof g_app_guest_prefix - 1;
+        memcpy(g_app_guest_prefix, guest_prefix, n);
+        g_app_guest_prefix[n] = '\0';
+    }
+    if (host_apk_dir && host_apk_dir[0]) {
+        n = strlen(host_apk_dir);
+        while (n > 1 && (host_apk_dir[n - 1] == '/' || host_apk_dir[n - 1] == '\\')) {
+            if (n == 3 && host_apk_dir[1] == ':') break;
+            n--;
+        }
+        if (n >= sizeof g_app_host_apk_dir) n = sizeof g_app_host_apk_dir - 1;
+        memcpy(g_app_host_apk_dir, host_apk_dir, n);
+        g_app_host_apk_dir[n] = '\0';
+    }
+    if (host_data_dir && host_data_dir[0]) {
+        n = strlen(host_data_dir);
+        while (n > 1 && (host_data_dir[n - 1] == '/' || host_data_dir[n - 1] == '\\')) {
+            if (n == 3 && host_data_dir[1] == ':') break;
+            n--;
+        }
+        if (n >= sizeof g_app_host_data_dir) n = sizeof g_app_host_data_dir - 1;
+        memcpy(g_app_host_data_dir, host_data_dir, n);
+        g_app_host_data_dir[n] = '\0';
+    }
+}
+
+static int resolve_host_path_utf8(const char *path, char *out, size_t cap) {
+    size_t plen;
+    if (!path || !path[0] || !out || cap < 2) return 0;
+    plen = strlen(g_app_guest_prefix);
+    if (plen > 0 && g_app_host_apk_dir[0] &&
+        strncmp(path, g_app_guest_prefix, plen) == 0 &&
+        (path[plen] == '/' || path[plen] == '\0')) {
+        int n = snprintf(out, cap, "%s%s", g_app_host_apk_dir, path + plen);
+        return (n > 0 && (size_t)n < cap) ? 1 : 0;
+    }
+    if (strncmp(path, "/__afw_drv__/", 13) == 0 &&
+        ((path[13] >= 'A' && path[13] <= 'Z') || (path[13] >= 'a' && path[13] <= 'z')) &&
+        (path[14] == '/' || path[14] == '\0')) {
+        int n = snprintf(out, cap, "%c:%s", path[13], path[14] ? path + 14 : "/");
+        return (n > 0 && (size_t)n < cap) ? 1 : 0;
+    }
+    {
+        size_t n = strlen(path);
+        if (n >= cap) return 0;
+        memcpy(out, path, n + 1);
+        return 1;
+    }
+}
 
 static uint64_t now_ms(void) {
 #if defined(_WIN32)
@@ -796,13 +859,8 @@ static int utf8_path_to_wide_win(const char *path, wchar_t *out, int cap) {
     char tmp[1024];
     int n, i;
     if (!path || !out || cap <= 0) return 0;
-    if (strncmp(path, "/__afw_drv__/", 13) == 0 &&
-        ((path[13] >= 'A' && path[13] <= 'Z') || (path[13] >= 'a' && path[13] <= 'z')) &&
-        (path[14] == '/' || path[14] == '\0')) {
-        snprintf(tmp, sizeof tmp, "%c:%s", path[13], path[14] ? path + 14 : "/");
-        path = tmp;
-    }
-    n = MultiByteToWideChar(CP_UTF8, 0, path, -1, out, cap);
+    if (!resolve_host_path_utf8(path, tmp, sizeof tmp)) return 0;
+    n = MultiByteToWideChar(CP_UTF8, 0, tmp, -1, out, cap);
     if (n <= 0) return 0;
     for (i = 0; out[i]; i++) if (out[i] == L'/') out[i] = L'\\';
     return n;
@@ -871,96 +929,507 @@ SYSV uint32_t *afw_host_decode_image_alloc(const uint8_t *data, int32_t len,
 #endif
 }
 
-SYSV int16_t *afw_host_media_decode_alloc(const char *path, int32_t *out_samples,
-                                          int32_t *out_rate, int32_t *out_channels) {
-    if (out_samples)  *out_samples  = 0;
-    if (out_rate)     *out_rate     = 44100;
-    if (out_channels) *out_channels = 2;
-    if (!path || !path[0]) return NULL;
+/* ---- V2 Phase 5: Streaming Media Foundation + WAV/RIFF Audio Decoder ---- */
+#define AFW_MAX_MEDIA_STREAMS 16
+
+typedef struct {
+    int      active;
+    int      kind; /* 0 = portable PCM WAV FILE*, 1 = Windows Media Foundation IMFSourceReader */
+    int32_t  sample_rate;
+    int32_t  channels;
+    int32_t  bits_per_sample;
+    int64_t  duration_ms;
+    /* Portable WAV streaming state */
+    FILE    *fp;
+    uint64_t data_offset;
+    uint64_t data_bytes;
+    uint64_t pos_bytes;
+    uint16_t raw_bits;
 #if defined(_WIN32)
-    ensure_com_init();
+    /* Windows Media Foundation streaming state */
+    IMFSourceReader *reader;
+    int16_t *pending;
+    size_t   pend_pos;
+    size_t   pend_len;
+    size_t   pend_cap;
+    int      eof;
+#endif
+} AfwMediaStream;
+
+static AfwMediaStream g_media_streams[AFW_MAX_MEDIA_STREAMS];
+#if defined(_WIN32)
+static SRWLOCK g_media_lock = SRWLOCK_INIT;
+#define MEDIA_LOCK()   AcquireSRWLockExclusive(&g_media_lock)
+#define MEDIA_UNLOCK() ReleaseSRWLockExclusive(&g_media_lock)
+#else
+static pthread_mutex_t g_media_lock = PTHREAD_MUTEX_INITIALIZER;
+#define MEDIA_LOCK()   pthread_mutex_lock(&g_media_lock)
+#define MEDIA_UNLOCK() pthread_mutex_unlock(&g_media_lock)
+#endif
+
+static uint16_t media_rd16(const uint8_t *p) {
+    return (uint16_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8));
+}
+
+static uint32_t media_rd32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static int media_fseek64(FILE *fp, uint64_t off) {
+#if defined(_WIN32)
+    return _fseeki64(fp, (__int64)off, SEEK_SET);
+#else
+    return fseeko(fp, (off_t)off, SEEK_SET);
+#endif
+}
+
+static uint64_t media_ftell64(FILE *fp) {
+#if defined(_WIN32)
+    __int64 p = _ftelli64(fp);
+    return p < 0 ? 0ULL : (uint64_t)p;
+#else
+    off_t p = ftello(fp);
+    return p < 0 ? 0ULL : (uint64_t)p;
+#endif
+}
+
+static int open_wav_stream(const char *host_path, AfwMediaStream *st) {
+    FILE *fp = NULL;
+    uint8_t hdr[12];
+    int got_fmt = 0, got_data = 0;
+    uint16_t fmt_tag = 0, ch = 0, bits = 0;
+    uint32_t rate = 0;
+    uint64_t data_off = 0, data_sz = 0, file_sz = 0;
+
+    if (!host_path || !host_path[0]) return -1;
+#if defined(_WIN32)
     {
-        static int mf_started = 0;
         wchar_t wpath[1024];
-        IMFSourceReader *reader = NULL;
-        IMFMediaType *req = NULL, *actual = NULL;
-        UINT32 rate = 44100, ch = 2;
-        uint8_t *buf = NULL;
-        size_t used = 0, cap = 0;
-        const size_t max_bytes = 32u * 1024u * 1024u;
-        HRESULT hr;
+        if (!utf8_path_to_wide_win(host_path, wpath, (int)(sizeof wpath / sizeof wpath[0])))
+            return -1;
+        fp = _wfopen(wpath, L"rb");
+    }
+#else
+    fp = fopen(host_path, "rb");
+#endif
+    if (!fp) return -1;
 
-        if (!mf_started) {
-            if (SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET)))
-                mf_started = 1;
-            else
-                return NULL;
+    if (fseek(fp, 0, SEEK_END) == 0) {
+        file_sz = media_ftell64(fp);
+        fseek(fp, 0, SEEK_SET);
+    }
+    if (fread(hdr, 1, 12, fp) != 12 ||
+        memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0) {
+        fclose(fp);
+        return -1;
+    }
+
+    for (;;) {
+        uint8_t chdr[8];
+        uint32_t csz;
+        uint64_t chunk_data_off;
+        if (fread(chdr, 1, 8, fp) != 8) break;
+        csz = media_rd32(chdr + 4);
+        chunk_data_off = media_ftell64(fp);
+        if (memcmp(chdr, "fmt ", 4) == 0 && csz >= 16) {
+            uint8_t fbuf[16];
+            if (fread(fbuf, 1, 16, fp) != 16) break;
+            fmt_tag = media_rd16(fbuf + 0);
+            ch      = media_rd16(fbuf + 2);
+            rate    = media_rd32(fbuf + 4);
+            bits    = media_rd16(fbuf + 14);
+            got_fmt = 1;
+        } else if (memcmp(chdr, "data", 4) == 0) {
+            data_off = chunk_data_off;
+            data_sz  = csz;
+            if (file_sz > data_off && data_sz > file_sz - data_off) {
+                data_sz = file_sz - data_off;
+            }
+            got_data = 1;
+            if (got_fmt) break;
         }
-        if (!utf8_path_to_wide_win(path, wpath, (int)(sizeof wpath / sizeof wpath[0])))
-            return NULL;
-
-        hr = MFCreateSourceReaderFromURL(wpath, NULL, &reader);
-        if (FAILED(hr) || !reader) goto mf_done;
-        hr = MFCreateMediaType(&req);
-        if (FAILED(hr) || !req) goto mf_done;
-        IMFMediaType_SetGUID(req, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
-        IMFMediaType_SetGUID(req, &MF_MT_SUBTYPE, &MFAudioFormat_PCM);
-        IMFMediaType_SetUINT32(req, &MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
-        hr = IMFSourceReader_SetCurrentMediaType(reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, NULL, req);
-        if (FAILED(hr)) goto mf_done;
-        hr = IMFSourceReader_GetCurrentMediaType(reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, &actual);
-        if (SUCCEEDED(hr) && actual) {
-            (void)IMFMediaType_GetUINT32(actual, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate);
-            (void)IMFMediaType_GetUINT32(actual, &MF_MT_AUDIO_NUM_CHANNELS, &ch);
+        {
+            uint64_t next_off = chunk_data_off + (uint64_t)csz + ((uint64_t)csz & 1ULL);
+            if (next_off <= chunk_data_off || (file_sz > 0 && next_off > file_sz)) break;
+            if (media_fseek64(fp, next_off) != 0) break;
         }
+    }
 
-        for (;;) {
+    if (!got_fmt || !got_data || fmt_tag != 1 || ch == 0 || ch > 8 ||
+        rate < 4000 || rate > 384000 || (bits != 16 && bits != 8)) {
+        fclose(fp);
+        return -1;
+    }
+    if (media_fseek64(fp, data_off) != 0) {
+        fclose(fp);
+        return -1;
+    }
+    st->kind            = 0;
+    st->fp              = fp;
+    st->sample_rate     = (int32_t)rate;
+    st->channels        = (int32_t)ch;
+    st->bits_per_sample = 16;
+    st->raw_bits        = bits;
+    st->data_offset     = data_off;
+    st->data_bytes      = data_sz;
+    st->pos_bytes       = 0;
+    {
+        uint64_t bps = (uint64_t)rate * (uint64_t)ch * (uint64_t)(bits / 8u);
+        st->duration_ms = bps > 0 ? (int64_t)((data_sz * 1000ULL) / bps) : 0;
+    }
+    return 0;
+}
+
+#if defined(_WIN32)
+static int open_mf_stream(const char *path, AfwMediaStream *st) {
+    static int mf_started = 0;
+    wchar_t wpath[1024];
+    IMFSourceReader *reader = NULL;
+    IMFMediaType *req = NULL, *actual = NULL;
+    UINT32 rate = 44100, ch = 2;
+    int64_t duration_ms = 0;
+    PROPVARIANT dur_var;
+    HRESULT hr;
+
+    ensure_com_init();
+    if (!mf_started) {
+        if (SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET)))
+            mf_started = 1;
+        else
+            return -1;
+    }
+    if (!utf8_path_to_wide_win(path, wpath, (int)(sizeof wpath / sizeof wpath[0])))
+        return -1;
+
+    hr = MFCreateSourceReaderFromURL(wpath, NULL, &reader);
+    if (FAILED(hr) || !reader) goto fail;
+    hr = MFCreateMediaType(&req);
+    if (FAILED(hr) || !req) goto fail;
+    IMFMediaType_SetGUID(req, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
+    IMFMediaType_SetGUID(req, &MF_MT_SUBTYPE, &MFAudioFormat_PCM);
+    IMFMediaType_SetUINT32(req, &MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+    hr = IMFSourceReader_SetCurrentMediaType(reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, NULL, req);
+    if (FAILED(hr)) goto fail;
+    hr = IMFSourceReader_GetCurrentMediaType(reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, &actual);
+    if (SUCCEEDED(hr) && actual) {
+        (void)IMFMediaType_GetUINT32(actual, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate);
+        (void)IMFMediaType_GetUINT32(actual, &MF_MT_AUDIO_NUM_CHANNELS, &ch);
+    }
+    memset(&dur_var, 0, sizeof dur_var);
+    if (SUCCEEDED(IMFSourceReader_GetPresentationAttribute(
+            reader, (DWORD)MF_SOURCE_READER_MEDIASOURCE, &MF_PD_DURATION, &dur_var))) {
+        if (dur_var.vt == VT_UI8) duration_ms = (int64_t)(dur_var.uhVal.QuadPart / 10000ULL);
+        else if (dur_var.vt == VT_I8 && dur_var.hVal.QuadPart > 0)
+            duration_ms = (int64_t)(dur_var.hVal.QuadPart / 10000LL);
+        PropVariantClear(&dur_var);
+    }
+    if (actual) IMFMediaType_Release(actual);
+    if (req)    IMFMediaType_Release(req);
+
+    st->kind            = 1;
+    st->reader          = reader;
+    st->sample_rate     = (int32_t)(rate ? rate : 44100u);
+    st->channels        = (int32_t)(ch ? ch : 2u);
+    st->bits_per_sample = 16;
+    st->duration_ms     = duration_ms;
+    st->pending         = NULL;
+    st->pend_pos        = 0;
+    st->pend_len        = 0;
+    st->pend_cap        = 0;
+    st->eof             = 0;
+    return 0;
+
+fail:
+    if (actual) IMFMediaType_Release(actual);
+    if (req)    IMFMediaType_Release(req);
+    if (reader) IMFSourceReader_Release(reader);
+    return -1;
+}
+#endif
+
+SYSV int32_t afw_host_media_open(const char *path, int32_t out_meta4[4]) {
+    char resolved[1024];
+    AfwMediaStream tmp;
+    int slot = -1, i;
+
+    if (out_meta4) {
+        out_meta4[0] = 44100;
+        out_meta4[1] = 2;
+        out_meta4[2] = 0;
+        out_meta4[3] = 16;
+    }
+    if (!path || !path[0]) return -1;
+    if (!resolve_host_path_utf8(path, resolved, sizeof resolved)) return -1;
+    memset(&tmp, 0, sizeof tmp);
+
+#if defined(_WIN32)
+    if (open_mf_stream(path, &tmp) != 0) {
+        if (open_wav_stream(path, &tmp) != 0) return -1;
+    }
+#else
+    if (open_wav_stream(resolved, &tmp) != 0) return -1;
+#endif
+
+    MEDIA_LOCK();
+    for (i = 0; i < AFW_MAX_MEDIA_STREAMS; i++) {
+        if (!g_media_streams[i].active) {
+            slot = i;
+            g_media_streams[i] = tmp;
+            g_media_streams[i].active = 1;
+            break;
+        }
+    }
+    MEDIA_UNLOCK();
+
+    if (slot < 0) {
+        if (tmp.fp) fclose(tmp.fp);
+#if defined(_WIN32)
+        if (tmp.reader) IMFSourceReader_Release(tmp.reader);
+        free(tmp.pending);
+#endif
+        return -1;
+    }
+
+    if (out_meta4) {
+        out_meta4[0] = tmp.sample_rate;
+        out_meta4[1] = tmp.channels;
+        out_meta4[2] = (tmp.duration_ms > 0x7fffffffLL) ? 0x7fffffff : (int32_t)tmp.duration_ms;
+        out_meta4[3] = tmp.bits_per_sample;
+    }
+    return slot + 1;
+}
+
+SYSV int32_t afw_host_media_read(int32_t handle, int16_t *pcm_out, int32_t max_samples) {
+    AfwMediaStream *st;
+    int32_t written = 0;
+    if (handle < 1 || handle > AFW_MAX_MEDIA_STREAMS || !pcm_out || max_samples <= 0)
+        return -1;
+
+    MEDIA_LOCK();
+    st = &g_media_streams[handle - 1];
+    if (!st->active) {
+        MEDIA_UNLOCK();
+        return -1;
+    }
+
+    if (st->kind == 0) {
+        /* Streaming WAV/RIFF read */
+        uint64_t rem_bytes = (st->pos_bytes < st->data_bytes) ? (st->data_bytes - st->pos_bytes) : 0;
+        if (rem_bytes > 0 && st->fp) {
+            if (st->raw_bits == 16) {
+                uint64_t want_bytes = (uint64_t)max_samples * 2ULL;
+                size_t got, nsamples, k;
+                uint8_t chunk[8192];
+                if (want_bytes > rem_bytes) want_bytes = rem_bytes;
+                while (written < max_samples && want_bytes >= 2) {
+                    size_t to_read = (want_bytes > sizeof chunk) ? sizeof chunk : (size_t)want_bytes;
+                    to_read &= ~(size_t)1u;
+                    if (to_read == 0) break;
+                    got = fread(chunk, 1, to_read, st->fp);
+                    if (got < 2) break;
+                    got &= ~(size_t)1u;
+                    nsamples = got / 2u;
+                    for (k = 0; k < nsamples; k++) {
+                        pcm_out[written++] = (int16_t)media_rd16(chunk + k * 2u);
+                    }
+                    st->pos_bytes += got;
+                    want_bytes -= got;
+                }
+            } else if (st->raw_bits == 8) {
+                uint64_t want_bytes = (uint64_t)max_samples;
+                uint8_t chunk[4096];
+                size_t got, k;
+                if (want_bytes > rem_bytes) want_bytes = rem_bytes;
+                while (written < max_samples && want_bytes > 0) {
+                    size_t to_read = (want_bytes > sizeof chunk) ? sizeof chunk : (size_t)want_bytes;
+                    got = fread(chunk, 1, to_read, st->fp);
+                    if (got == 0) break;
+                    for (k = 0; k < got; k++) {
+                        pcm_out[written++] = (int16_t)(((int)chunk[k] - 128) << 8);
+                    }
+                    st->pos_bytes += got;
+                    want_bytes -= got;
+                }
+            }
+        }
+    }
+#if defined(_WIN32)
+    else if (st->kind == 1 && st->reader) {
+        /* 1. Drain any buffered samples left over from the previous IMFSample */
+        if (st->pend_pos < st->pend_len) {
+            size_t avail = st->pend_len - st->pend_pos;
+            size_t take = ((size_t)max_samples < avail) ? (size_t)max_samples : avail;
+            memcpy(pcm_out, st->pending + st->pend_pos, take * sizeof(int16_t));
+            st->pend_pos += take;
+            written += (int32_t)take;
+            if (st->pend_pos >= st->pend_len) {
+                st->pend_pos = 0;
+                st->pend_len = 0;
+            }
+        }
+        /* 2. Pull incremental Media Foundation samples until pcm_out is filled or EOF */
+        while (written < max_samples && !st->eof) {
             DWORD flags = 0;
             IMFSample *sample = NULL;
             IMFMediaBuffer *mb = NULL;
             BYTE *ptr = NULL;
             DWORD cur = 0;
-            hr = IMFSourceReader_ReadSample(reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM,
-                                            0, NULL, &flags, NULL, &sample);
+            HRESULT hr = IMFSourceReader_ReadSample(
+                st->reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM,
+                0, NULL, &flags, NULL, &sample);
             if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) {
                 if (sample) IMFSample_Release(sample);
+                st->eof = 1;
                 break;
             }
             if (!sample) continue;
             if (SUCCEEDED(IMFSample_ConvertToContiguousBuffer(sample, &mb)) && mb) {
-                if (SUCCEEDED(IMFMediaBuffer_Lock(mb, &ptr, NULL, &cur)) && ptr && cur > 0) {
-                    if (used + cur > max_bytes) cur = (DWORD)(max_bytes - used);
-                    if (used + cur > cap) {
-                        size_t ncap = cap ? cap * 2u : 65536u;
-                        while (ncap < used + cur) ncap *= 2u;
-                        uint8_t *nb = (uint8_t *)realloc(buf, ncap);
-                        if (nb) { buf = nb; cap = ncap; }
-                        else cur = 0;
-                    }
-                    if (cur > 0) {
-                        memcpy(buf + used, ptr, cur);
-                        used += cur;
+                if (SUCCEEDED(IMFMediaBuffer_Lock(mb, &ptr, NULL, &cur)) && ptr && cur >= 2) {
+                    size_t nsamp = (size_t)(cur / 2u);
+                    size_t space = (size_t)(max_samples - written);
+                    size_t direct = (nsamp < space) ? nsamp : space;
+                    memcpy(pcm_out + written, ptr, direct * sizeof(int16_t));
+                    written += (int32_t)direct;
+                    if (nsamp > direct) {
+                        size_t extra = nsamp - direct;
+                        if (extra > st->pend_cap) {
+                            int16_t *nb = (int16_t *)realloc(st->pending, extra * sizeof(int16_t));
+                            if (nb) { st->pending = nb; st->pend_cap = extra; }
+                        }
+                        if (st->pending && extra <= st->pend_cap) {
+                            memcpy(st->pending, ptr + direct * 2u, extra * sizeof(int16_t));
+                            st->pend_pos = 0;
+                            st->pend_len = extra;
+                        }
                     }
                     IMFMediaBuffer_Unlock(mb);
                 }
                 IMFMediaBuffer_Release(mb);
             }
             IMFSample_Release(sample);
-            if (used >= max_bytes) break;
         }
-    mf_done:
-        if (actual) IMFMediaType_Release(actual);
-        if (req)    IMFMediaType_Release(req);
-        if (reader) IMFSourceReader_Release(reader);
-        if (!buf || used < 2) { free(buf); return NULL; }
-        if (out_samples)  *out_samples  = (int32_t)(used / 2u);
-        if (out_rate)     *out_rate     = (int32_t)rate;
-        if (out_channels) *out_channels = (int32_t)ch;
-        return (int16_t *)buf;
     }
-#else
-    return NULL;
 #endif
+
+    MEDIA_UNLOCK();
+    return written;
+}
+
+SYSV int32_t afw_host_media_seek(int32_t handle, int64_t pos_ms) {
+    AfwMediaStream *st;
+    int32_t rc = -1;
+    if (handle < 1 || handle > AFW_MAX_MEDIA_STREAMS) return -1;
+    if (pos_ms < 0) pos_ms = 0;
+
+    MEDIA_LOCK();
+    st = &g_media_streams[handle - 1];
+    if (!st->active) {
+        MEDIA_UNLOCK();
+        return -1;
+    }
+
+    if (st->kind == 0 && st->fp) {
+        uint64_t frame_bytes = (uint64_t)st->channels * (uint64_t)(st->raw_bits / 8u);
+        uint64_t target_frame = ((uint64_t)pos_ms * (uint64_t)st->sample_rate) / 1000ULL;
+        uint64_t target_bytes = target_frame * frame_bytes;
+        if (target_bytes > st->data_bytes) {
+            target_bytes = frame_bytes > 0 ? (st->data_bytes - (st->data_bytes % frame_bytes)) : st->data_bytes;
+        }
+        if (media_fseek64(st->fp, st->data_offset + target_bytes) == 0) {
+            st->pos_bytes = target_bytes;
+            rc = 0;
+        }
+    }
+#if defined(_WIN32)
+    else if (st->kind == 1 && st->reader) {
+        static const GUID afw_guid_null = { 0, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0 } };
+        PROPVARIANT pos_var;
+        HRESULT hr;
+        memset(&pos_var, 0, sizeof pos_var);
+        pos_var.vt = VT_I8;
+        pos_var.hVal.QuadPart = (LONGLONG)(pos_ms * 10000LL);
+        hr = IMFSourceReader_SetCurrentPosition(st->reader, &afw_guid_null, &pos_var);
+        if (SUCCEEDED(hr)) {
+            st->pend_pos = 0;
+            st->pend_len = 0;
+            st->eof = 0;
+            rc = 0;
+        }
+    }
+#endif
+
+    MEDIA_UNLOCK();
+    return rc;
+}
+
+SYSV int32_t afw_host_media_close(int32_t handle) {
+    AfwMediaStream *st;
+    if (handle < 1 || handle > AFW_MAX_MEDIA_STREAMS) return -1;
+    MEDIA_LOCK();
+    st = &g_media_streams[handle - 1];
+    if (!st->active) {
+        MEDIA_UNLOCK();
+        return 0;
+    }
+    if (st->fp) fclose(st->fp);
+#if defined(_WIN32)
+    if (st->reader) IMFSourceReader_Release(st->reader);
+    free(st->pending);
+#endif
+    memset(st, 0, sizeof *st);
+    MEDIA_UNLOCK();
+    return 0;
+}
+
+SYSV int16_t *afw_host_media_decode_alloc(const char *path, int32_t *out_samples,
+                                          int32_t *out_rate, int32_t *out_channels) {
+    int32_t meta[4] = { 44100, 2, 0, 16 };
+    int32_t h;
+    int16_t *buf = NULL;
+    size_t used = 0, cap = 0;
+    const size_t legacy_max_samples = 32u * 1024u * 1024u; /* 64 MiB safety cap for legacy whole-file API; streaming uses media_open/read */
+
+    if (out_samples)  *out_samples  = 0;
+    if (out_rate)     *out_rate     = 44100;
+    if (out_channels) *out_channels = 2;
+    if (!path || !path[0]) return NULL;
+
+    h = afw_host_media_open(path, meta);
+    if (h <= 0) return NULL;
+
+    for (;;) {
+        int16_t chunk[8192];
+        int32_t n = afw_host_media_read(h, chunk, 8192);
+        if (n <= 0) break;
+        if (used + (size_t)n > legacy_max_samples) {
+            n = (int32_t)(legacy_max_samples - used);
+        }
+        if (n <= 0) break;
+        if (used + (size_t)n > cap) {
+            size_t ncap = cap ? cap * 2u : 32768u;
+            while (ncap < used + (size_t)n) ncap *= 2u;
+            {
+                int16_t *nb = (int16_t *)realloc(buf, ncap * sizeof(int16_t));
+                if (!nb) break;
+                buf = nb;
+                cap = ncap;
+            }
+        }
+        memcpy(buf + used, chunk, (size_t)n * sizeof(int16_t));
+        used += (size_t)n;
+        if (used >= legacy_max_samples) break;
+    }
+    afw_host_media_close(h);
+
+    if (!buf || used == 0) {
+        free(buf);
+        return NULL;
+    }
+    if (out_samples)  *out_samples  = (int32_t)used;
+    if (out_rate)     *out_rate     = meta[0];
+    if (out_channels) *out_channels = meta[1];
+    return buf;
 }
 
 SYSV float afw_host_measure_text_ttf(const char *utf8_text, float px_size, int32_t bold) {
@@ -1559,7 +2028,88 @@ SYSV int32_t afw_host_verify_user(const char *title, const char *subtitle) {
 #endif
 }
 
-/* ---- Track 2: Microsoft Edge WebView2 Native Chromium Bridge (Win32 COM) ---- */
+/* ---- V2 Phase 5: Native Windows Notification Toast/Balloon Bridge ---- */
+#define AFW_MAX_NOTIFS 64
+static struct {
+    int     used;
+    int32_t id;
+} g_notifs[AFW_MAX_NOTIFS];
+#if defined(_WIN32)
+static int g_tray_added = 0;
+#endif
+
+SYSV int32_t afw_host_notify_show(int32_t id, const char *title, const char *text) {
+    int i, slot = -1;
+    const char *t = (title && title[0]) ? title : "Android for Windows";
+    const char *b = (text && text[0]) ? text : "";
+    for (i = 0; i < AFW_MAX_NOTIFS; i++) {
+        if (g_notifs[i].used && g_notifs[i].id == id) { slot = i; break; }
+        if (!g_notifs[i].used && slot < 0) slot = i;
+    }
+    if (slot >= 0) {
+        g_notifs[slot].used = 1;
+        g_notifs[slot].id = id;
+    }
+    if (g_headless) return 0;
+#if defined(_WIN32)
+    if (g_hwnd) {
+        NOTIFYICONDATAW nid;
+        memset(&nid, 0, sizeof nid);
+        nid.cbSize = sizeof nid;
+        nid.hWnd = g_hwnd;
+        nid.uID = 1u;
+        nid.uFlags = NIF_ICON | NIF_TIP | NIF_INFO;
+        nid.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+        nid.dwInfoFlags = NIIF_INFO;
+        MultiByteToWideChar(CP_UTF8, 0, t, -1, nid.szInfoTitle,
+                            (int)(sizeof nid.szInfoTitle / sizeof nid.szInfoTitle[0]));
+        MultiByteToWideChar(CP_UTF8, 0, b[0] ? b : t, -1, nid.szInfo,
+                            (int)(sizeof nid.szInfo / sizeof nid.szInfo[0]));
+        MultiByteToWideChar(CP_UTF8, 0, t, -1, nid.szTip,
+                            (int)(sizeof nid.szTip / sizeof nid.szTip[0]));
+        nid.szInfoTitle[(sizeof nid.szInfoTitle / sizeof nid.szInfoTitle[0]) - 1] = L'\0';
+        nid.szInfo[(sizeof nid.szInfo / sizeof nid.szInfo[0]) - 1] = L'\0';
+        nid.szTip[(sizeof nid.szTip / sizeof nid.szTip[0]) - 1] = L'\0';
+        if (!g_tray_added) {
+            if (Shell_NotifyIconW(NIM_ADD, &nid)) g_tray_added = 1;
+        } else {
+            Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+    }
+#else
+    (void)t; (void)b;
+#endif
+    return 0;
+}
+
+SYSV int32_t afw_host_notify_cancel(int32_t id) {
+    int i, any_left = 0;
+    for (i = 0; i < AFW_MAX_NOTIFS; i++) {
+        if (g_notifs[i].used && (id < 0 || g_notifs[i].id == id)) {
+            g_notifs[i].used = 0;
+        }
+        if (g_notifs[i].used) any_left = 1;
+    }
+#if defined(_WIN32)
+    if (!any_left && g_tray_added && g_hwnd) {
+        NOTIFYICONDATAW nid;
+        memset(&nid, 0, sizeof nid);
+        nid.cbSize = sizeof nid;
+        nid.hWnd = g_hwnd;
+        nid.uID = 1u;
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+        g_tray_added = 0;
+    }
+#else
+    (void)any_left;
+#endif
+    return 0;
+}
+
+/* ---- V2 Phase 5: Multi-Instance Microsoft Edge WebView2 Chromium Bridge ---- */
+#define AFW_MAX_WEBVIEWS   16
+#define AFW_MAX_JS_RESULTS 64
+
 static int webview_url_allowed(const char *url) {
     if (!url || !url[0]) return 0;
     if (strncmp(url, "https://", 8) == 0) return 1;
@@ -1569,12 +2119,121 @@ static int webview_url_allowed(const char *url) {
     return 0;
 }
 
+typedef struct {
+    int32_t id;
+    int     state; /* 0=unused, 1=pending, 2=ready */
+    char   *json;
+} AfwWv2JsResult;
+
+static AfwWv2JsResult g_wv2_js[AFW_MAX_JS_RESULTS];
+static int32_t g_wv2_next_eval_id = 1;
+
+#if defined(_WIN32)
+static SRWLOCK g_wv2_js_lock = SRWLOCK_INIT;
+#define WV2_JS_LOCK()   AcquireSRWLockExclusive(&g_wv2_js_lock)
+#define WV2_JS_UNLOCK() ReleaseSRWLockExclusive(&g_wv2_js_lock)
+#else
+static pthread_mutex_t g_wv2_js_lock = PTHREAD_MUTEX_INITIALIZER;
+#define WV2_JS_LOCK()   pthread_mutex_lock(&g_wv2_js_lock)
+#define WV2_JS_UNLOCK() pthread_mutex_unlock(&g_wv2_js_lock)
+#endif
+
+static int32_t wv2_js_alloc_slot(void) {
+    int i, slot = -1;
+    int32_t id;
+    WV2_JS_LOCK();
+    id = g_wv2_next_eval_id++;
+    if (g_wv2_next_eval_id <= 0) g_wv2_next_eval_id = 1;
+    for (i = 0; i < AFW_MAX_JS_RESULTS; i++) {
+        if (g_wv2_js[i].state == 0) { slot = i; break; }
+    }
+    if (slot < 0) {
+        /* Evict oldest completed slot first, else slot 0 */
+        slot = 0;
+        for (i = 0; i < AFW_MAX_JS_RESULTS; i++) {
+            if (g_wv2_js[i].state == 2) { slot = i; break; }
+        }
+        free(g_wv2_js[slot].json);
+        g_wv2_js[slot].json = NULL;
+    }
+    g_wv2_js[slot].id = id;
+    g_wv2_js[slot].state = 1;
+    g_wv2_js[slot].json = NULL;
+    WV2_JS_UNLOCK();
+    return id;
+}
+
+static void wv2_js_complete_slot(int32_t eval_id, const char *json_utf8) {
+    int i;
+    char *copy = NULL;
+    const char *src = json_utf8 ? json_utf8 : "null";
+    size_t len = strlen(src);
+    copy = (char *)malloc(len + 1u);
+    if (copy) memcpy(copy, src, len + 1u);
+    WV2_JS_LOCK();
+    for (i = 0; i < AFW_MAX_JS_RESULTS; i++) {
+        if (g_wv2_js[i].state == 1 && g_wv2_js[i].id == eval_id) {
+            free(g_wv2_js[i].json);
+            g_wv2_js[i].json = copy;
+            g_wv2_js[i].state = 2;
+            copy = NULL;
+            break;
+        }
+    }
+    WV2_JS_UNLOCK();
+    free(copy);
+}
+
+SYSV int32_t afw_host_webview_get_user_data_dir(char *out_buf, int32_t out_cap) {
+    int n;
+    if (!out_buf || out_cap <= 1) return -1;
+    out_buf[0] = '\0';
+    if (!g_app_host_data_dir[0]) return 0;
+#if defined(_WIN32)
+    n = snprintf(out_buf, (size_t)out_cap, "%s\\webview2", g_app_host_data_dir);
+#else
+    n = snprintf(out_buf, (size_t)out_cap, "%s/webview2", g_app_host_data_dir);
+#endif
+    if (n <= 0 || n >= out_cap) { out_buf[0] = '\0'; return -1; }
+    return n;
+}
+
+SYSV int32_t afw_host_webview_poll_js(int32_t eval_id, char *out_buf, int32_t out_cap) {
+    int i;
+    int32_t rc = -1;
+    if (eval_id <= 0 || !out_buf || out_cap <= 1) return -1;
+    out_buf[0] = '\0';
+    WV2_JS_LOCK();
+    for (i = 0; i < AFW_MAX_JS_RESULTS; i++) {
+        if (g_wv2_js[i].state != 0 && g_wv2_js[i].id == eval_id) {
+            if (g_wv2_js[i].state == 1) {
+                rc = 0; /* still pending */
+            } else {
+                const char *src = g_wv2_js[i].json ? g_wv2_js[i].json : "null";
+                size_t len = strlen(src);
+                if (len >= (size_t)out_cap) len = (size_t)out_cap - 1u;
+                memcpy(out_buf, src, len);
+                out_buf[len] = '\0';
+                free(g_wv2_js[i].json);
+                g_wv2_js[i].json = NULL;
+                g_wv2_js[i].state = 0;
+                g_wv2_js[i].id = 0;
+                rc = 1; /* ready */
+            }
+            break;
+        }
+    }
+    WV2_JS_UNLOCK();
+    return rc;
+}
+
 #if defined(_WIN32)
 typedef struct AfwWv2Env AfwWv2Env;
 typedef struct AfwWv2Ctrl AfwWv2Ctrl;
 typedef struct AfwWv2View AfwWv2View;
 typedef struct AfwWv2EnvCb AfwWv2EnvCb;
 typedef struct AfwWv2CtrlCb AfwWv2CtrlCb;
+typedef struct AfwWv2JsCb AfwWv2JsCb;
 
 typedef struct {
     HRESULT (STDMETHODCALLTYPE *QueryInterface)(AfwWv2EnvCb *, REFIID, void **);
@@ -1589,6 +2248,13 @@ typedef struct {
     ULONG   (STDMETHODCALLTYPE *Release)(AfwWv2CtrlCb *);
     HRESULT (STDMETHODCALLTYPE *Invoke)(AfwWv2CtrlCb *, HRESULT, AfwWv2Ctrl *);
 } AfwWv2CtrlCbVtbl;
+
+typedef struct {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(AfwWv2JsCb *, REFIID, void **);
+    ULONG   (STDMETHODCALLTYPE *AddRef)(AfwWv2JsCb *);
+    ULONG   (STDMETHODCALLTYPE *Release)(AfwWv2JsCb *);
+    HRESULT (STDMETHODCALLTYPE *Invoke)(AfwWv2JsCb *, HRESULT, LPCWSTR);
+} AfwWv2JsCbVtbl;
 
 typedef struct {
     HRESULT (STDMETHODCALLTYPE *QueryInterface)(AfwWv2Env *, REFIID, void **);
@@ -1616,21 +2282,23 @@ typedef struct {
     HRESULT (STDMETHODCALLTYPE *QueryInterface)(AfwWv2View *, REFIID, void **);
     ULONG   (STDMETHODCALLTYPE *AddRef)(AfwWv2View *);
     ULONG   (STDMETHODCALLTYPE *Release)(AfwWv2View *);
-    void *pad0[2]; /* slots 3..4 */
-    HRESULT (STDMETHODCALLTYPE *Navigate)(AfwWv2View *, LPCWSTR);
-    HRESULT (STDMETHODCALLTYPE *NavigateToString)(AfwWv2View *, LPCWSTR);
+    void *pad_settings; /* slot 3: get_Settings */
+    HRESULT (STDMETHODCALLTYPE *get_Source)(AfwWv2View *, LPWSTR *); /* slot 4 */
+    HRESULT (STDMETHODCALLTYPE *Navigate)(AfwWv2View *, LPCWSTR);    /* slot 5 */
+    HRESULT (STDMETHODCALLTYPE *NavigateToString)(AfwWv2View *, LPCWSTR); /* slot 6 */
     void *pad1[22]; /* slots 7..28 */
-    HRESULT (STDMETHODCALLTYPE *ExecuteScript)(AfwWv2View *, LPCWSTR, void *);
+    HRESULT (STDMETHODCALLTYPE *ExecuteScript)(AfwWv2View *, LPCWSTR, AfwWv2JsCb *); /* slot 29 */
     void *pad2[1]; /* slot 30 */
-    HRESULT (STDMETHODCALLTYPE *Reload)(AfwWv2View *);
+    HRESULT (STDMETHODCALLTYPE *Reload)(AfwWv2View *); /* slot 31 */
     void *pad3[8]; /* slots 32..39 */
-    HRESULT (STDMETHODCALLTYPE *GoBack)(AfwWv2View *);
-    HRESULT (STDMETHODCALLTYPE *GoForward)(AfwWv2View *);
+    HRESULT (STDMETHODCALLTYPE *GoBack)(AfwWv2View *); /* slot 40 */
+    HRESULT (STDMETHODCALLTYPE *GoForward)(AfwWv2View *); /* slot 41 */
 } AfwWv2ViewVtbl;
 struct AfwWv2View { const AfwWv2ViewVtbl *lpVtbl; };
 
-struct AfwWv2EnvCb { const AfwWv2EnvCbVtbl *lpVtbl; LONG ref; uint32_t gen; };
-struct AfwWv2CtrlCb { const AfwWv2CtrlCbVtbl *lpVtbl; LONG ref; uint32_t gen; };
+struct AfwWv2EnvCb  { const AfwWv2EnvCbVtbl  *lpVtbl; LONG ref; };
+struct AfwWv2CtrlCb { const AfwWv2CtrlCbVtbl *lpVtbl; LONG ref; int slot_idx; uint32_t gen; };
+struct AfwWv2JsCb   { const AfwWv2JsCbVtbl   *lpVtbl; LONG ref; int32_t eval_id; };
 
 typedef HRESULT (STDAPICALLTYPE *PFN_CreateCoreWebView2EnvironmentWithOptions)(
     LPCWSTR browserExecutableFolder, LPCWSTR userDataFolder,
@@ -1639,17 +2307,25 @@ typedef HRESULT (STDAPICALLTYPE *PFN_CreateCoreWebView2EnvironmentWithOptions)(
 static HMODULE g_wv2_mod = NULL;
 static PFN_CreateCoreWebView2EnvironmentWithOptions g_wv2_create_env = NULL;
 static int g_wv2_probed = 0;
+static AfwWv2Env *g_wv2_env = NULL;
+static int g_wv2_env_creating = 0;
 
-static struct {
-    int active;
-    uint32_t gen;
+typedef struct {
+    int         active;
+    int         ctrl_requested;
+    uint32_t    gen;
     AfwWv2Ctrl *ctrl;
     AfwWv2View *view;
-    RECT bounds;
-    int visible;
-    wchar_t *pending_url;
-    wchar_t *pending_html;
-} g_wv2;
+    RECT        bounds;
+    int         visible;
+    wchar_t    *pending_url;
+    wchar_t    *pending_html;
+    wchar_t    *pending_js;
+    int32_t     pending_js_id;
+    char        last_url[2048];
+} AfwWv2Slot;
+
+static AfwWv2Slot g_wv2_slots[AFW_MAX_WEBVIEWS];
 
 static wchar_t *wv2_utf8_to_wide(const char *utf8) {
     int n;
@@ -1666,12 +2342,78 @@ static wchar_t *wv2_utf8_to_wide(const char *utf8) {
     return w;
 }
 
+static char *wv2_wide_to_utf8(LPCWSTR w) {
+    int n;
+    char *u;
+    if (!w) return NULL;
+    n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    if (n <= 0) return NULL;
+    u = (char *)malloc((size_t)n);
+    if (!u) return NULL;
+    if (WideCharToMultiByte(CP_UTF8, 0, w, -1, u, n, NULL, NULL) <= 0) {
+        free(u);
+        return NULL;
+    }
+    return u;
+}
+
 static const GUID AFW_IID_IUnknown =
     { 0x00000000, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
 static const GUID AFW_IID_Wv2EnvCb =
     { 0x4e8a3389, 0xc9d8, 0x4bd2, { 0xb6, 0xb5, 0x12, 0x4f, 0xee, 0x6c, 0xc1, 0x4d } };
 static const GUID AFW_IID_Wv2CtrlCb =
     { 0x6c4819f3, 0xc9b7, 0x4260, { 0x81, 0x27, 0xc9, 0xf5, 0xbd, 0xe7, 0xf6, 0x8c } };
+/* IID_ICoreWebView2ExecuteScriptCompletedHandler = {49511172-CC67-4BCA-9923-137112F4C4CC} */
+static const GUID AFW_IID_Wv2JsCb =
+    { 0x49511172, 0xcc67, 0x4bca, { 0x99, 0x23, 0x13, 0x71, 0x12, 0xf4, 0xc4, 0xcc } };
+
+static HRESULT STDMETHODCALLTYPE wv2_js_cb_qi(AfwWv2JsCb *self, REFIID riid, void **ppv) {
+    if (!ppv) return E_POINTER;
+    if (riid && (memcmp(riid, &AFW_IID_IUnknown, sizeof(GUID)) == 0 ||
+                 memcmp(riid, &AFW_IID_Wv2JsCb, sizeof(GUID)) == 0)) {
+        *ppv = self;
+        InterlockedIncrement(&self->ref);
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE wv2_js_cb_addref(AfwWv2JsCb *self) {
+    return (ULONG)InterlockedIncrement(&self->ref);
+}
+static ULONG STDMETHODCALLTYPE wv2_js_cb_release(AfwWv2JsCb *self) {
+    ULONG r = (ULONG)InterlockedDecrement(&self->ref);
+    if (r == 0) free(self);
+    return r;
+}
+static HRESULT STDMETHODCALLTYPE wv2_js_cb_invoke(AfwWv2JsCb *self, HRESULT hr, LPCWSTR result_json) {
+    if (SUCCEEDED(hr) && result_json) {
+        char *u = wv2_wide_to_utf8(result_json);
+        wv2_js_complete_slot(self->eval_id, u ? u : "null");
+        free(u);
+    } else {
+        wv2_js_complete_slot(self->eval_id, "null");
+    }
+    return S_OK;
+}
+static const AfwWv2JsCbVtbl g_wv2_js_cb_vtbl = {
+    wv2_js_cb_qi, wv2_js_cb_addref, wv2_js_cb_release, wv2_js_cb_invoke
+};
+
+static void wv2_dispatch_js_on_view(AfwWv2View *view, LPCWSTR wscript, int32_t eval_id) {
+    AfwWv2JsCb *cb = (AfwWv2JsCb *)calloc(1, sizeof *cb);
+    if (!cb) {
+        wv2_js_complete_slot(eval_id, "null");
+        return;
+    }
+    cb->lpVtbl = &g_wv2_js_cb_vtbl;
+    cb->ref = 1;
+    cb->eval_id = eval_id;
+    if (FAILED(view->lpVtbl->ExecuteScript(view, wscript, cb))) {
+        wv2_js_complete_slot(eval_id, "null");
+    }
+    cb->lpVtbl->Release(cb);
+}
 
 static HRESULT STDMETHODCALLTYPE wv2_ctrl_cb_qi(AfwWv2CtrlCb *self, REFIID riid, void **ppv) {
     if (!ppv) return E_POINTER;
@@ -1693,25 +2435,37 @@ static ULONG STDMETHODCALLTYPE wv2_ctrl_cb_release(AfwWv2CtrlCb *self) {
     return r;
 }
 static HRESULT STDMETHODCALLTYPE wv2_ctrl_cb_invoke(AfwWv2CtrlCb *self, HRESULT hr, AfwWv2Ctrl *ctrl) {
-    if (FAILED(hr) || !ctrl || !g_wv2.active || self->gen != g_wv2.gen) {
-        if (ctrl && (!g_wv2.active || self->gen != g_wv2.gen)) {
+    AfwWv2Slot *s;
+    if (self->slot_idx < 0 || self->slot_idx >= AFW_MAX_WEBVIEWS) {
+        if (ctrl) ctrl->lpVtbl->Close(ctrl);
+        return S_OK;
+    }
+    s = &g_wv2_slots[self->slot_idx];
+    if (FAILED(hr) || !ctrl || !s->active || self->gen != s->gen) {
+        if (ctrl && (!s->active || self->gen != s->gen)) {
             ctrl->lpVtbl->Close(ctrl);
         }
         return S_OK;
     }
     ctrl->lpVtbl->AddRef(ctrl);
-    g_wv2.ctrl = ctrl;
-    if (SUCCEEDED(ctrl->lpVtbl->get_CoreWebView2(ctrl, &g_wv2.view)) && g_wv2.view) {
-        ctrl->lpVtbl->put_Bounds(ctrl, g_wv2.bounds);
-        ctrl->lpVtbl->put_IsVisible(ctrl, g_wv2.visible ? TRUE : FALSE);
-        if (g_wv2.pending_url) {
-            g_wv2.view->lpVtbl->Navigate(g_wv2.view, g_wv2.pending_url);
-            free(g_wv2.pending_url);
-            g_wv2.pending_url = NULL;
-        } else if (g_wv2.pending_html) {
-            g_wv2.view->lpVtbl->NavigateToString(g_wv2.view, g_wv2.pending_html);
-            free(g_wv2.pending_html);
-            g_wv2.pending_html = NULL;
+    s->ctrl = ctrl;
+    if (SUCCEEDED(ctrl->lpVtbl->get_CoreWebView2(ctrl, &s->view)) && s->view) {
+        ctrl->lpVtbl->put_Bounds(ctrl, s->bounds);
+        ctrl->lpVtbl->put_IsVisible(ctrl, s->visible ? TRUE : FALSE);
+        if (s->pending_url) {
+            s->view->lpVtbl->Navigate(s->view, s->pending_url);
+            free(s->pending_url);
+            s->pending_url = NULL;
+        } else if (s->pending_html) {
+            s->view->lpVtbl->NavigateToString(s->view, s->pending_html);
+            free(s->pending_html);
+            s->pending_html = NULL;
+        }
+        if (s->pending_js) {
+            wv2_dispatch_js_on_view(s->view, s->pending_js, s->pending_js_id);
+            free(s->pending_js);
+            s->pending_js = NULL;
+            s->pending_js_id = 0;
         }
     }
     return S_OK;
@@ -1719,6 +2473,23 @@ static HRESULT STDMETHODCALLTYPE wv2_ctrl_cb_invoke(AfwWv2CtrlCb *self, HRESULT 
 static const AfwWv2CtrlCbVtbl g_wv2_ctrl_cb_vtbl = {
     wv2_ctrl_cb_qi, wv2_ctrl_cb_addref, wv2_ctrl_cb_release, wv2_ctrl_cb_invoke
 };
+
+static void wv2_request_controller_for_slot(int idx) {
+    AfwWv2Slot *s;
+    AfwWv2CtrlCb *cb;
+    if (!g_wv2_env || !g_hwnd || idx < 0 || idx >= AFW_MAX_WEBVIEWS) return;
+    s = &g_wv2_slots[idx];
+    if (!s->active || s->ctrl_requested) return;
+    cb = (AfwWv2CtrlCb *)calloc(1, sizeof *cb);
+    if (!cb) return;
+    cb->lpVtbl = &g_wv2_ctrl_cb_vtbl;
+    cb->ref = 1;
+    cb->slot_idx = idx;
+    cb->gen = s->gen;
+    s->ctrl_requested = 1;
+    g_wv2_env->lpVtbl->CreateCoreWebView2Controller(g_wv2_env, g_hwnd, cb);
+    cb->lpVtbl->Release(cb);
+}
 
 static HRESULT STDMETHODCALLTYPE wv2_env_cb_qi(AfwWv2EnvCb *self, REFIID riid, void **ppv) {
     if (!ppv) return E_POINTER;
@@ -1740,15 +2511,19 @@ static ULONG STDMETHODCALLTYPE wv2_env_cb_release(AfwWv2EnvCb *self) {
     return r;
 }
 static HRESULT STDMETHODCALLTYPE wv2_env_cb_invoke(AfwWv2EnvCb *self, HRESULT hr, AfwWv2Env *env) {
-    AfwWv2CtrlCb *cb;
-    if (FAILED(hr) || !env || !g_wv2.active || !g_hwnd || self->gen != g_wv2.gen) return S_OK;
-    cb = (AfwWv2CtrlCb *)calloc(1, sizeof(*cb));
-    if (!cb) return S_OK;
-    cb->lpVtbl = &g_wv2_ctrl_cb_vtbl;
-    cb->ref = 1;
-    cb->gen = self->gen;
-    env->lpVtbl->CreateCoreWebView2Controller(env, g_hwnd, cb);
-    cb->lpVtbl->Release(cb);
+    int i;
+    (void)self;
+    g_wv2_env_creating = 0;
+    if (FAILED(hr) || !env || !g_hwnd) return S_OK;
+    if (!g_wv2_env) {
+        env->lpVtbl->AddRef(env);
+        g_wv2_env = env;
+    }
+    for (i = 0; i < AFW_MAX_WEBVIEWS; i++) {
+        if (g_wv2_slots[i].active && !g_wv2_slots[i].ctrl_requested) {
+            wv2_request_controller_for_slot(i);
+        }
+    }
     return S_OK;
 }
 static const AfwWv2EnvCbVtbl g_wv2_env_cb_vtbl = {
@@ -1765,43 +2540,62 @@ static int ensure_webview2_loader(void) {
     }
     return g_wv2_create_env != NULL;
 }
+
+static AfwWv2Slot *wv2_get_slot(int32_t handle) {
+    if (handle < 1 || handle > AFW_MAX_WEBVIEWS) return NULL;
+    return g_wv2_slots[handle - 1].active ? &g_wv2_slots[handle - 1] : NULL;
+}
 #endif
 
 SYSV int32_t afw_host_webview_create(int32_t x, int32_t y, int32_t w, int32_t h) {
     if (g_headless) return 0;
 #if defined(_WIN32)
     if (!g_hwnd || !ensure_webview2_loader()) return 0;
-    if (g_wv2.active) {
-        afw_host_webview_set_bounds(1, x, y, w, h, 1);
-        return 1;
-    }
     ensure_com_init();
     {
-        uint32_t next_gen = g_wv2.gen + 1;
-        memset(&g_wv2, 0, sizeof(g_wv2));
-        g_wv2.gen = next_gen;
-        g_wv2.active = 1;
-        g_wv2.visible = 1;
-        g_wv2.bounds.left = x;
-        g_wv2.bounds.top = y;
-        g_wv2.bounds.right = x + (w > 0 ? w : 420);
-        g_wv2.bounds.bottom = y + (h > 0 ? h : 740);
-        {
-            AfwWv2EnvCb *cb = (AfwWv2EnvCb *)calloc(1, sizeof(*cb));
+        int i, idx = -1;
+        AfwWv2Slot *s;
+        uint32_t next_gen;
+        for (i = 0; i < AFW_MAX_WEBVIEWS; i++) {
+            if (!g_wv2_slots[i].active) { idx = i; break; }
+        }
+        if (idx < 0) return 0;
+        s = &g_wv2_slots[idx];
+        next_gen = s->gen + 1u;
+        memset(s, 0, sizeof *s);
+        s->gen = next_gen;
+        s->active = 1;
+        s->visible = 1;
+        s->bounds.left = x;
+        s->bounds.top = y;
+        s->bounds.right = x + (w > 0 ? w : 420);
+        s->bounds.bottom = y + (h > 0 ? h : 740);
+
+        if (g_wv2_env) {
+            wv2_request_controller_for_slot(idx);
+        } else if (!g_wv2_env_creating) {
+            AfwWv2EnvCb *cb = (AfwWv2EnvCb *)calloc(1, sizeof *cb);
+            char udir[1024];
+            wchar_t *wudir = NULL;
             HRESULT hr;
-            if (!cb) { g_wv2.active = 0; return 0; }
+            if (!cb) { s->active = 0; return 0; }
             cb->lpVtbl = &g_wv2_env_cb_vtbl;
             cb->ref = 1;
-            cb->gen = next_gen;
-            hr = g_wv2_create_env(NULL, NULL, NULL, cb);
+            if (afw_host_webview_get_user_data_dir(udir, (int32_t)sizeof udir) > 0) {
+                wudir = wv2_utf8_to_wide(udir);
+            }
+            g_wv2_env_creating = 1;
+            hr = g_wv2_create_env(NULL, wudir, NULL, cb);
+            free(wudir);
             cb->lpVtbl->Release(cb);
             if (FAILED(hr)) {
-                g_wv2.active = 0;
+                g_wv2_env_creating = 0;
+                s->active = 0;
                 return 0;
             }
         }
+        return idx + 1;
     }
-    return 1;
 #else
     (void)x; (void)y; (void)w; (void)h;
     return 0;
@@ -1809,62 +2603,111 @@ SYSV int32_t afw_host_webview_create(int32_t x, int32_t y, int32_t w, int32_t h)
 }
 
 SYSV int32_t afw_host_webview_navigate(int32_t handle, const char *url) {
-    if (handle != 1 || !webview_url_allowed(url)) return -1;
+    if (handle < 1 || handle > AFW_MAX_WEBVIEWS || !webview_url_allowed(url)) return -1;
 #if defined(_WIN32)
-    if (!g_wv2.active) return -1;
     {
-        wchar_t *wurl = wv2_utf8_to_wide(url);
+        AfwWv2Slot *s = wv2_get_slot(handle);
+        wchar_t *wurl;
+        if (!s) return -1;
+        snprintf(s->last_url, sizeof s->last_url, "%s", url);
+        wurl = wv2_utf8_to_wide(url);
         if (!wurl) return -1;
-        if (g_wv2.view) {
-            g_wv2.view->lpVtbl->Navigate(g_wv2.view, wurl);
+        if (s->view) {
+            s->view->lpVtbl->Navigate(s->view, wurl);
             free(wurl);
         } else {
-            free(g_wv2.pending_html);
-            g_wv2.pending_html = NULL;
-            free(g_wv2.pending_url);
-            g_wv2.pending_url = wurl;
+            free(s->pending_html);
+            s->pending_html = NULL;
+            free(s->pending_url);
+            s->pending_url = wurl;
         }
+        return 0;
     }
-    return 0;
 #else
     return -1;
 #endif
 }
 
 SYSV int32_t afw_host_webview_load_html(int32_t handle, const char *html) {
-    if (handle != 1 || !html) return -1;
+    if (handle < 1 || handle > AFW_MAX_WEBVIEWS || !html) return -1;
 #if defined(_WIN32)
-    if (!g_wv2.active) return -1;
     {
-        wchar_t *whtml = wv2_utf8_to_wide(html);
+        AfwWv2Slot *s = wv2_get_slot(handle);
+        wchar_t *whtml;
+        if (!s) return -1;
+        whtml = wv2_utf8_to_wide(html);
         if (!whtml) return -1;
-        if (g_wv2.view) {
-            g_wv2.view->lpVtbl->NavigateToString(g_wv2.view, whtml);
+        if (s->view) {
+            s->view->lpVtbl->NavigateToString(s->view, whtml);
             free(whtml);
         } else {
-            free(g_wv2.pending_url);
-            g_wv2.pending_url = NULL;
-            free(g_wv2.pending_html);
-            g_wv2.pending_html = whtml;
+            free(s->pending_url);
+            s->pending_url = NULL;
+            free(s->pending_html);
+            s->pending_html = whtml;
         }
+        return 0;
     }
-    return 0;
 #else
     return -1;
 #endif
 }
 
 SYSV int32_t afw_host_webview_eval_js(int32_t handle, const char *script) {
-    if (handle != 1 || !script) return -1;
+    if (handle < 1 || handle > AFW_MAX_WEBVIEWS || !script) return -1;
 #if defined(_WIN32)
-    if (!g_wv2.active || !g_wv2.view) return -1;
     {
-        wchar_t *ws = wv2_utf8_to_wide(script);
+        AfwWv2Slot *s = wv2_get_slot(handle);
+        wchar_t *ws;
+        int32_t eval_id;
+        if (!s) return -1;
+        ws = wv2_utf8_to_wide(script);
         if (!ws) return -1;
-        g_wv2.view->lpVtbl->ExecuteScript(g_wv2.view, ws, NULL);
-        free(ws);
+        eval_id = wv2_js_alloc_slot();
+        if (s->view) {
+            wv2_dispatch_js_on_view(s->view, ws, eval_id);
+            free(ws);
+        } else {
+            if (s->pending_js) {
+                wv2_js_complete_slot(s->pending_js_id, "null");
+                free(s->pending_js);
+            }
+            s->pending_js = ws;
+            s->pending_js_id = eval_id;
+        }
+        return eval_id;
     }
-    return 0;
+#else
+    (void)wv2_js_alloc_slot;
+    (void)wv2_js_complete_slot;
+    return -1;
+#endif
+}
+
+SYSV int32_t afw_host_webview_get_url(int32_t handle, char *out_buf, int32_t out_cap) {
+    if (handle < 1 || handle > AFW_MAX_WEBVIEWS || !out_buf || out_cap <= 1) return -1;
+    out_buf[0] = '\0';
+#if defined(_WIN32)
+    {
+        AfwWv2Slot *s = wv2_get_slot(handle);
+        LPWSTR wsrc = NULL;
+        if (!s) return -1;
+        if (s->view && SUCCEEDED(s->view->lpVtbl->get_Source(s->view, &wsrc)) && wsrc) {
+            char *u = wv2_wide_to_utf8(wsrc);
+            CoTaskMemFree(wsrc);
+            if (u) {
+                int n = snprintf(out_buf, (size_t)out_cap, "%s", u);
+                snprintf(s->last_url, sizeof s->last_url, "%s", u);
+                free(u);
+                return (n > 0 && n < out_cap) ? n : 0;
+            }
+        }
+        if (s->last_url[0]) {
+            int n = snprintf(out_buf, (size_t)out_cap, "%s", s->last_url);
+            return (n > 0 && n < out_cap) ? n : 0;
+        }
+        return 0;
+    }
 #else
     return -1;
 #endif
@@ -1872,19 +2715,22 @@ SYSV int32_t afw_host_webview_eval_js(int32_t handle, const char *script) {
 
 SYSV int32_t afw_host_webview_set_bounds(int32_t handle, int32_t x, int32_t y,
                                          int32_t w, int32_t h, int32_t visible) {
-    if (handle != 1) return -1;
+    if (handle < 1 || handle > AFW_MAX_WEBVIEWS) return -1;
 #if defined(_WIN32)
-    if (!g_wv2.active) return -1;
-    g_wv2.bounds.left = x;
-    g_wv2.bounds.top = y;
-    g_wv2.bounds.right = x + (w > 0 ? w : 1);
-    g_wv2.bounds.bottom = y + (h > 0 ? h : 1);
-    g_wv2.visible = visible ? 1 : 0;
-    if (g_wv2.ctrl) {
-        g_wv2.ctrl->lpVtbl->put_Bounds(g_wv2.ctrl, g_wv2.bounds);
-        g_wv2.ctrl->lpVtbl->put_IsVisible(g_wv2.ctrl, g_wv2.visible ? TRUE : FALSE);
+    {
+        AfwWv2Slot *s = wv2_get_slot(handle);
+        if (!s) return -1;
+        s->bounds.left = x;
+        s->bounds.top = y;
+        s->bounds.right = x + (w > 0 ? w : 1);
+        s->bounds.bottom = y + (h > 0 ? h : 1);
+        s->visible = visible ? 1 : 0;
+        if (s->ctrl) {
+            s->ctrl->lpVtbl->put_Bounds(s->ctrl, s->bounds);
+            s->ctrl->lpVtbl->put_IsVisible(s->ctrl, s->visible ? TRUE : FALSE);
+        }
+        return 0;
     }
-    return 0;
 #else
     (void)x; (void)y; (void)w; (void)h; (void)visible;
     return -1;
@@ -1892,51 +2738,71 @@ SYSV int32_t afw_host_webview_set_bounds(int32_t handle, int32_t x, int32_t y,
 }
 
 SYSV int32_t afw_host_webview_go_back(int32_t handle) {
-    if (handle != 1) return -1;
+    if (handle < 1 || handle > AFW_MAX_WEBVIEWS) return -1;
 #if defined(_WIN32)
-    if (!g_wv2.active || !g_wv2.view) return -1;
-    return SUCCEEDED(g_wv2.view->lpVtbl->GoBack(g_wv2.view)) ? 0 : -1;
+    {
+        AfwWv2Slot *s = wv2_get_slot(handle);
+        if (!s || !s->view) return -1;
+        return SUCCEEDED(s->view->lpVtbl->GoBack(s->view)) ? 0 : -1;
+    }
 #else
     return -1;
 #endif
 }
 
 SYSV int32_t afw_host_webview_go_forward(int32_t handle) {
-    if (handle != 1) return -1;
+    if (handle < 1 || handle > AFW_MAX_WEBVIEWS) return -1;
 #if defined(_WIN32)
-    if (!g_wv2.active || !g_wv2.view) return -1;
-    return SUCCEEDED(g_wv2.view->lpVtbl->GoForward(g_wv2.view)) ? 0 : -1;
+    {
+        AfwWv2Slot *s = wv2_get_slot(handle);
+        if (!s || !s->view) return -1;
+        return SUCCEEDED(s->view->lpVtbl->GoForward(s->view)) ? 0 : -1;
+    }
 #else
     return -1;
 #endif
 }
 
 SYSV int32_t afw_host_webview_reload(int32_t handle) {
-    if (handle != 1) return -1;
+    if (handle < 1 || handle > AFW_MAX_WEBVIEWS) return -1;
 #if defined(_WIN32)
-    if (!g_wv2.active || !g_wv2.view) return -1;
-    return SUCCEEDED(g_wv2.view->lpVtbl->Reload(g_wv2.view)) ? 0 : -1;
+    {
+        AfwWv2Slot *s = wv2_get_slot(handle);
+        if (!s || !s->view) return -1;
+        return SUCCEEDED(s->view->lpVtbl->Reload(s->view)) ? 0 : -1;
+    }
 #else
     return -1;
 #endif
 }
 
 SYSV int32_t afw_host_webview_destroy(int32_t handle) {
-    if (handle != 1) return -1;
+    if (handle < 1 || handle > AFW_MAX_WEBVIEWS) return -1;
 #if defined(_WIN32)
-    if (!g_wv2.active) return 0;
-    g_wv2.active = 0;
-    free(g_wv2.pending_url);
-    free(g_wv2.pending_html);
-    g_wv2.pending_url = NULL;
-    g_wv2.pending_html = NULL;
-    if (g_wv2.view) { g_wv2.view->lpVtbl->Release(g_wv2.view); g_wv2.view = NULL; }
-    if (g_wv2.ctrl) {
-        g_wv2.ctrl->lpVtbl->Close(g_wv2.ctrl);
-        g_wv2.ctrl->lpVtbl->Release(g_wv2.ctrl);
-        g_wv2.ctrl = NULL;
+    {
+        AfwWv2Slot *s = &g_wv2_slots[handle - 1];
+        if (!s->active) return 0;
+        s->active = 0;
+        s->ctrl_requested = 0;
+        free(s->pending_url);
+        free(s->pending_html);
+        if (s->pending_js) {
+            wv2_js_complete_slot(s->pending_js_id, "null");
+            free(s->pending_js);
+        }
+        s->pending_url = NULL;
+        s->pending_html = NULL;
+        s->pending_js = NULL;
+        s->pending_js_id = 0;
+        s->last_url[0] = '\0';
+        if (s->view) { s->view->lpVtbl->Release(s->view); s->view = NULL; }
+        if (s->ctrl) {
+            s->ctrl->lpVtbl->Close(s->ctrl);
+            s->ctrl->lpVtbl->Release(s->ctrl);
+            s->ctrl = NULL;
+        }
+        return 0;
     }
-    return 0;
 #else
     return 0;
 #endif

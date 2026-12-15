@@ -366,14 +366,38 @@ public class Resources {
         if (config != null) mConfig.setTo(config);
     }
 
+    private static String lookupSystemString(int id) {
+        if ((id >>> 16) != 0x0104) return null;
+        switch (id) {
+            case 0x01040000: return "Cancel";
+            case 0x01040001: return "Copy";
+            case 0x01040002: return "Copy URL";
+            case 0x01040003: return "Cut";
+            case 0x01040006: return "";
+            case 0x01040009: return "Cancel";
+            case 0x0104000a: return "OK";
+            case 0x0104000b: return "Paste";
+            case 0x0104000c: return "Search";
+            case 0x0104000d: return "Select all";
+            case 0x0104000e: return "(Unknown)";
+            case 0x0104000f: return "<Untitled>";
+            case 0x01040013: return "OK";
+            case 0x01040337: return "%1$d:%2$02d:%3$02d"; // elapsed_time_short_format_h_mm_ss (API 34)
+            case 0x01040338: return "%1$02d:%2$02d";      // elapsed_time_short_format_mm_ss (API 34)
+            default: return null;
+        }
+    }
+
     public CharSequence getText(int id) { return getString(id); }
     public CharSequence getText(int id, CharSequence def) {
         String s = mStrings.get(id);
+        if (s == null) s = lookupSystemString(id);
         return s != null ? s : def;
     }
 
     public String getString(int id) {
         String s = mStrings.get(id);
+        if (s == null) s = lookupSystemString(id);
         return s != null ? s : ("@0x" + Integer.toHexString(id));
     }
 

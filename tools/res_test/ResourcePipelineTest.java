@@ -545,11 +545,488 @@ public final class ResourcePipelineTest {
             fm.ascent <= -72f * 0.90f && fm.descent >= 72f * 0.20f);
     }
 
+    private static void testPhase5ServicesMediaAndWebView() throws Exception {
+        // 1. AOSP ABI interface compliance (prevents ART invoke-interface null-ArtMethod crashes)
+        check("PendingIntent implements Parcelable",
+            android.os.Parcelable.class.isAssignableFrom(android.app.PendingIntent.class));
+        check("IntentSender implements Parcelable",
+            android.os.Parcelable.class.isAssignableFrom(android.content.IntentSender.class));
+        check("Service implements ComponentCallbacks2",
+            android.content.ComponentCallbacks2.class.isAssignableFrom(android.app.Service.class));
+        check("MediaPlayer implements AudioRouting & VolumeAutomation",
+            android.media.AudioRouting.class.isAssignableFrom(MediaPlayer.class)
+            && android.media.VolumeAutomation.class.isAssignableFrom(MediaPlayer.class));
+        check("AudioTrack implements AudioRouting & VolumeAutomation",
+            android.media.AudioRouting.class.isAssignableFrom(android.media.AudioTrack.class)
+            && android.media.VolumeAutomation.class.isAssignableFrom(android.media.AudioTrack.class));
+        check("BaseAdapter implements ListAdapter & SpinnerAdapter",
+            android.widget.ListAdapter.class.isAssignableFrom(android.widget.BaseAdapter.class)
+            && android.widget.SpinnerAdapter.class.isAssignableFrom(android.widget.BaseAdapter.class));
+        check("Message implements Parcelable",
+            android.os.Parcelable.class.isAssignableFrom(android.os.Message.class));
+
+        // 2. AlarmManager + PendingIntent real delayed broadcast firing & cancellation
+        final java.util.concurrent.CountDownLatch alarmLatch = new java.util.concurrent.CountDownLatch(1);
+        final String[] receivedExtra = new String[1];
+        final int[] canceledFireCount = new int[1];
+        android.content.BroadcastReceiver alarmRx = new android.content.BroadcastReceiver() {
+            @Override
+            public void onReceive(android.content.Context c, android.content.Intent intent) {
+                if ("com.afw.TEST_ALARM_FIRE".equals(intent.getAction())) {
+                    receivedExtra[0] = intent.getStringExtra("payload");
+                    alarmLatch.countDown();
+                } else if ("com.afw.TEST_ALARM_CANCEL".equals(intent.getAction())) {
+                    canceledFireCount[0]++;
+                }
+            }
+        };
+        android.content.IntentFilter alarmFilter = new android.content.IntentFilter();
+        alarmFilter.addAction("com.afw.TEST_ALARM_FIRE");
+        alarmFilter.addAction("com.afw.TEST_ALARM_CANCEL");
+        com.afw.AfwLauncher.registerReceiver(alarmRx, alarmFilter, null);
+
+        android.app.AlarmManager am = new android.app.AlarmManager();
+        android.content.Intent fireIntent = new android.content.Intent("com.afw.TEST_ALARM_FIRE");
+        fireIntent.putExtra("payload", "alarm-ok-42");
+        android.app.PendingIntent firePi = android.app.PendingIntent.getBroadcast(
+            null, 101, fireIntent, android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+
+        android.content.Intent cancelIntent = new android.content.Intent("com.afw.TEST_ALARM_CANCEL");
+        android.app.PendingIntent cancelPi = android.app.PendingIntent.getBroadcast(
+            null, 102, cancelIntent, android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+
+        am.setExact(android.app.AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 30L, firePi);
+        am.setExact(android.app.AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 35L, cancelPi);
+        am.cancel(cancelPi);
+
+        final java.util.concurrent.CountDownLatch listenerLatch = new java.util.concurrent.CountDownLatch(1);
+        am.setWindow(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP,
+            android.os.SystemClock.elapsedRealtime() + 25L, 10L, "test",
+            new java.util.concurrent.Executor() {
+                @Override public void execute(Runnable r) { r.run(); }
+            },
+            new android.app.AlarmManager.OnAlarmListener() {
+                @Override public void onAlarm() { listenerLatch.countDown(); }
+            });
+
+        boolean fired = alarmLatch.await(2000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+        boolean listenerFired = listenerLatch.await(2000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+        Thread.sleep(60L);
+        com.afw.AfwLauncher.unregisterReceiver(alarmRx);
+
+        check("AlarmManager fires PendingIntent broadcast on schedule with extras",
+            fired && "alarm-ok-42".equals(receivedExtra[0]));
+        check("AlarmManager.cancel prevents canceled alarm from firing", canceledFireCount[0] == 0);
+        check("AlarmManager fires OnAlarmListener on ELAPSED_REALTIME schedule", listenerFired);
+
+        // PendingIntent FLAG_ONE_SHOT & FLAG_NO_CREATE semantics
+        check("PendingIntent FLAG_NO_CREATE returns null when absent",
+            android.app.PendingIntent.getBroadcast(null, 9999,
+                new android.content.Intent("com.afw.NONEXISTENT"),
+                android.app.PendingIntent.FLAG_NO_CREATE) == null);
+        android.app.PendingIntent oneShot = android.app.PendingIntent.getBroadcast(
+            null, 103, new android.content.Intent("com.afw.ONESHOT"),
+            android.app.PendingIntent.FLAG_ONE_SHOT);
+        oneShot.send();
+        boolean oneShotCanceled = false;
+        try {
+            oneShot.send();
+        } catch (android.app.PendingIntent.CanceledException expected) {
+            oneShotCanceled = true;
+        }
+        check("PendingIntent FLAG_ONE_SHOT rejects second send with CanceledException", oneShotCanceled);
+
+        // 3. NotificationManager active tracking & cancel/cancelAll
+        android.app.NotificationManager nm = new android.app.NotificationManager();
+        nm.notify(11, (Object) "First alert");
+        nm.notify("music", 12, (Object) "Now playing");
+        check("NotificationManager tracks 2 active notifications",
+            nm.getActiveNotificationCountInternal() == 2);
+        nm.cancel(11);
+        check("NotificationManager.cancel(id) removes exact notification",
+            nm.getActiveNotificationCountInternal() == 1);
+        nm.cancelAll();
+        check("NotificationManager.cancelAll clears all active notifications",
+            nm.getActiveNotificationCountInternal() == 0);
+
+        // 4. PackageInstaller real APK staging, ZIP+AndroidManifest validation, SessionCallback & IntentSender
+        android.content.pm.PackageInstaller pi = new android.content.pm.PackageInstaller();
+        final int[] cbEvents = new int[4]; // created, progress, finishedOk, finishedFail
+        pi.registerSessionCallback(new android.content.pm.PackageInstaller.SessionCallback() {
+            @Override public void onCreated(int sessionId) { cbEvents[0]++; }
+            @Override public void onBadgingChanged(int sessionId) {}
+            @Override public void onActiveChanged(int sessionId, boolean active) {}
+            @Override public void onProgressChanged(int sessionId, float progress) { if (progress > 0.5f) cbEvents[1]++; }
+            @Override public void onFinished(int sessionId, boolean success) { if (success) cbEvents[2]++; else cbEvents[3]++; }
+        });
+
+        final int[] installStatuses = new int[] { -999, -999 };
+        final String[] installPkg = new String[1];
+        android.content.BroadcastReceiver pkgRx = new android.content.BroadcastReceiver() {
+            @Override public void onReceive(android.content.Context c, android.content.Intent intent) {
+                int st = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS, -999);
+                if ("com.afw.PKG_OK".equals(intent.getAction())) {
+                    installStatuses[0] = st;
+                    installPkg[0] = intent.getStringExtra(android.content.pm.PackageInstaller.EXTRA_PACKAGE_NAME);
+                } else if ("com.afw.PKG_BAD".equals(intent.getAction())) {
+                    installStatuses[1] = st;
+                }
+            }
+        };
+        android.content.IntentFilter pkgFilter = new android.content.IntentFilter();
+        pkgFilter.addAction("com.afw.PKG_OK");
+        pkgFilter.addAction("com.afw.PKG_BAD");
+        com.afw.AfwLauncher.registerReceiver(pkgRx, pkgFilter, null);
+
+        // 4a. Valid APK commit -> STATUS_SUCCESS
+        android.content.pm.PackageInstaller.SessionParams okParams =
+            new android.content.pm.PackageInstaller.SessionParams(android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        okParams.setAppPackageName("com.example.staged");
+        int okSid = pi.createSession(okParams);
+        android.content.pm.PackageInstaller.Session okSess = pi.openSession(okSid);
+        try (java.io.OutputStream out = okSess.openWrite("base", 0, -1);
+             ZipOutputStream zos = new ZipOutputStream(out)) {
+            zos.putNextEntry(new ZipEntry("AndroidManifest.xml"));
+            zos.write(new byte[] { 3, 0, 8, 0, 8, 0, 0, 0 });
+            zos.closeEntry();
+            zos.finish();
+            okSess.fsync(out);
+        }
+        okSess.setStagingProgress(0.8f);
+        android.app.PendingIntent okStatusPi = android.app.PendingIntent.getBroadcast(
+            null, 201, new android.content.Intent("com.afw.PKG_OK"), android.app.PendingIntent.FLAG_MUTABLE);
+        okSess.commit(okStatusPi.getIntentSender());
+        okSess.close();
+
+        // 4b. Corrupt non-ZIP APK commit -> STATUS_FAILURE_INVALID
+        int badSid = pi.createSession(new android.content.pm.PackageInstaller.SessionParams(
+            android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL));
+        android.content.pm.PackageInstaller.Session badSess = pi.openSession(badSid);
+        boolean traversalBlocked = false;
+        try {
+            badSess.openWrite("../escape", 0, -1);
+        } catch (java.io.IOException expected) {
+            traversalBlocked = true;
+        }
+        try (java.io.OutputStream out = badSess.openWrite("corrupt", 0, -1)) {
+            out.write("not a valid zip archive at all!!".getBytes(StandardCharsets.UTF_8));
+            badSess.fsync(out);
+        }
+        android.app.PendingIntent badStatusPi = android.app.PendingIntent.getBroadcast(
+            null, 202, new android.content.Intent("com.afw.PKG_BAD"), android.app.PendingIntent.FLAG_MUTABLE);
+        badSess.commit(badStatusPi.getIntentSender());
+        badSess.close();
+        com.afw.AfwLauncher.unregisterReceiver(pkgRx);
+
+        check("PackageInstaller valid APK stages, validates manifest, and commits STATUS_SUCCESS",
+            installStatuses[0] == android.content.pm.PackageInstaller.STATUS_SUCCESS
+            && "com.example.staged".equals(installPkg[0]));
+        check("PackageInstaller corrupt APK rejected with STATUS_FAILURE_INVALID",
+            installStatuses[1] == android.content.pm.PackageInstaller.STATUS_FAILURE_INVALID);
+        check("PackageInstaller blocks path traversal in split name", traversalBlocked);
+        check("PackageInstaller fires SessionCallback onCreated/onProgress/onFinished",
+            cbEvents[0] == 2 && cbEvents[1] == 1 && cbEvents[2] == 1 && cbEvents[3] == 1);
+
+        // 5. ContentResolver: real ContentObserver dispatch (exact + descendant) & COUNT(*) query
+        ContentResolver cr = new ContentResolver();
+        final java.util.List<String> observedUris = new java.util.ArrayList<>();
+        android.database.ContentObserver exactObs = new android.database.ContentObserver(null) {
+            @Override public void onChange(boolean selfChange, android.net.Uri uri) {
+                observedUris.add("exact:" + (uri != null ? uri.toString() : "null"));
+            }
+        };
+        android.database.ContentObserver descObs = new android.database.ContentObserver(null) {
+            @Override public void onChange(boolean selfChange, android.net.Uri uri) {
+                observedUris.add("desc:" + (uri != null ? uri.toString() : "null"));
+            }
+        };
+        android.net.Uri rootUri = android.net.Uri.parse("content://media/external/audio/media");
+        android.net.Uri childUri = android.net.Uri.parse("content://media/external/audio/media/42");
+        cr.registerContentObserver(rootUri, false, exactObs);
+        cr.registerContentObserver(rootUri, true, descObs);
+        cr.notifyChange(childUri, null);
+        check("ContentResolver notifies descendant observer only for child URI",
+            observedUris.size() == 1 && observedUris.get(0).equals("desc:content://media/external/audio/media/42"));
+        cr.notifyChange(rootUri, null);
+        check("ContentResolver notifies both exact and descendant observers for root URI",
+            observedUris.size() == 3);
+        cr.unregisterContentObserver(exactObs);
+        cr.unregisterContentObserver(descObs);
+        observedUris.clear();
+        cr.notifyChange(rootUri, null);
+        check("ContentResolver.unregisterContentObserver stops notifications", observedUris.isEmpty());
+
+        android.database.Cursor cntCur = cr.query(rootUri, new String[] { "COUNT(*)" }, null, null, null);
+        check("ContentResolver COUNT(*) query returns 1-row cursor with non-negative count",
+            cntCur != null && cntCur.moveToFirst() && cntCur.getInt(0) >= 0);
+
+        // 6. WebView async callback timing (FOSS Browser NPE regression) & real JS evaluation
+        if (android.os.Looper.getMainLooper() == null) {
+            android.os.Looper.prepareMainLooper();
+        }
+        final android.webkit.WebView[] holder = new android.webkit.WebView[1];
+        final boolean[] clientState = new boolean[3]; // started, finished, sawNonNullHolder
+        android.webkit.WebView wv = new android.webkit.WebView(null);
+        wv.setWebViewClient(new android.webkit.WebViewClient() {
+            @Override public void onPageStarted(android.webkit.WebView view, String url, Bitmap favicon) {
+                clientState[0] = true;
+                if (holder[0] != null && url.equals(holder[0].getUrl())) clientState[2] = true;
+            }
+            @Override public void onPageFinished(android.webkit.WebView view, String url) {
+                clientState[1] = true;
+            }
+        });
+        wv.loadDataWithBaseURL("https://example.org/docs", "<title>AFW Docs</title><p>Hi</p>",
+            "text/html", "UTF-8", null);
+        // Must NOT fire synchronously before caller finishes assigning holder[0]
+        boolean firedBeforeReturn = clientState[0] || clientState[1];
+        holder[0] = wv;
+        android.os.Looper.getMainLooper().drainDueMessages();
+        check("WebView loadDataWithBaseURL delivers callbacks asynchronously (fixes FOSS Browser NPE)",
+            !firedBeforeReturn && clientState[0] && clientState[1] && clientState[2]);
+
+        final String[] jsResults = new String[3];
+        wv.evaluateJavascript("document.title", new android.webkit.ValueCallback<String>() {
+            @Override public void onReceiveValue(String v) { jsResults[0] = v; }
+        });
+        wv.evaluateJavascript("6 * 7", new android.webkit.ValueCallback<String>() {
+            @Override public void onReceiveValue(String v) { jsResults[1] = v; }
+        });
+        wv.evaluateJavascript("window.location.href", new android.webkit.ValueCallback<String>() {
+            @Override public void onReceiveValue(String v) { jsResults[2] = v; }
+        });
+        android.os.Looper.getMainLooper().drainDueMessages();
+        check("WebView.evaluateJavascript returns real document.title", "\"AFW Docs\"".equals(jsResults[0]));
+        check("WebView.evaluateJavascript evaluates arithmetic expression", "42".equals(jsResults[1]));
+        check("WebView.evaluateJavascript returns window.location.href", "\"https://example.org/docs\"".equals(jsResults[2]));
+
+        // 7. CookieManager host-scoped parsing, subdomain match, Max-Age expiry, and async clear
+        android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
+        cm.removeAllCookie();
+        cm.setCookie("https://sub.example.com/login", "session=xyz123; Domain=.example.com; Path=/; HttpOnly");
+        cm.setCookie("https://sub.example.com/login", "theme=dark; Path=/");
+        String gotSub = cm.getCookie("https://sub.example.com/dashboard");
+        String gotOtherSub = cm.getCookie("https://api.example.com/v1");
+        String gotOtherHost = cm.getCookie("https://evil.org/");
+        check("CookieManager shares host cookies across paths & domain cookies across subdomains",
+            gotSub != null && gotSub.contains("session=xyz123") && gotSub.contains("theme=dark")
+            && "session=xyz123".equals(gotOtherSub) && gotOtherHost == null && cm.hasCookies());
+        cm.setCookie("https://sub.example.com/logout", "theme=deleted; Max-Age=0");
+        String afterExpire = cm.getCookie("https://sub.example.com/dashboard");
+        check("CookieManager Max-Age=0 expires specific cookie",
+            afterExpire != null && !afterExpire.contains("theme=") && afterExpire.contains("session=xyz123"));
+        final Boolean[] clearedCb = new Boolean[1];
+        cm.removeAllCookies(new android.webkit.ValueCallback<Boolean>() {
+            @Override public void onReceiveValue(Boolean v) { clearedCb[0] = v; }
+        });
+        check("CookieManager.removeAllCookies clears jar and invokes callback",
+            Boolean.TRUE.equals(clearedCb[0]) && !cm.hasCookies());
+
+        // 8. SQLiteOpenHelper WorkManager virtual absolute path basename normalization
+        android.database.sqlite.SQLiteOpenHelper wmHelper = new android.database.sqlite.SQLiteOpenHelper(
+            null, "/__afw_apk__/.afw_data/files/androidx.work.workdb", null, 1) {
+            @Override public void onCreate(android.database.sqlite.SQLiteDatabase db) {}
+            @Override public void onUpgrade(android.database.sqlite.SQLiteDatabase db, int o, int n) {}
+        };
+        check("SQLiteOpenHelper.getDatabaseName strips virtual prefix for WorkManager ProcessLock",
+            "androidx.work.workdb".equals(wmHelper.getDatabaseName()));
+
+        // 9. bindService / unbindService real Service lifecycle & ServiceConnection IPC
+        final boolean[] bindEvents = new boolean[3]; // connected, binderMatch, disconnected
+        android.content.ServiceConnection conn = new android.content.ServiceConnection() {
+            @Override public void onServiceConnected(android.content.ComponentName name, android.os.IBinder service) {
+                bindEvents[0] = (name != null && TestBindService.class.getName().equals(name.getClassName()));
+                bindEvents[1] = (service instanceof android.os.Binder);
+            }
+            @Override public void onServiceDisconnected(android.content.ComponentName name) {
+                bindEvents[2] = true;
+            }
+        };
+        android.content.Intent bindIntent = new android.content.Intent();
+        bindIntent.setClassName("com.afw.test", TestBindService.class.getName());
+        boolean bound = com.afw.AfwLauncher.bindService(null, bindIntent, conn, android.content.Context.BIND_AUTO_CREATE);
+        android.os.Looper.getMainLooper().drainDueMessages();
+        com.afw.AfwLauncher.unbindService(conn);
+        check("bindService creates Service, calls onBind, delivers IBinder, and unbinds cleanly",
+            bound && TestBindService.sCreated && TestBindService.sBound && TestBindService.sUnbound
+            && bindEvents[0] && bindEvents[1] && bindEvents[2]);
+
+        // 10. AssetManager AutoCloseable & Bitmap Parcelable ABI compliance
+        check("AssetManager implements AutoCloseable",
+            AutoCloseable.class.isAssignableFrom(AssetManager.class));
+        check("Bitmap implements Parcelable",
+            android.os.Parcelable.class.isAssignableFrom(Bitmap.class));
+    }
+
+    private static void testAospWidgetHierarchyAndAbiParity() {
+        // 1. AdapterView -> AbsListView -> ListView / GridView hierarchy & runtime behavior
+        android.widget.ListView lv = new android.widget.ListView(null);
+        check("ListView extends AbsListView and AdapterView",
+            (lv instanceof android.widget.AbsListView)
+            && (lv instanceof android.widget.AdapterView)
+            && (lv instanceof android.text.TextWatcher)
+            && (lv instanceof android.view.ViewTreeObserver.OnGlobalLayoutListener)
+            && (lv instanceof android.widget.Filter.FilterListener));
+
+        android.view.View hdr = new android.view.View(null);
+        android.view.View ftr = new android.view.View(null);
+        lv.addHeaderView(hdr, "HDR", true);
+        lv.addFooterView(ftr, "FTR", true);
+        android.widget.ArrayAdapter<String> adapter =
+            new android.widget.ArrayAdapter<String>(null, 0, new String[] { "Alpha", "Beta", "Gamma" });
+        lv.setAdapter(adapter);
+        check("ListView header/footer counts & total count include adapter items",
+            lv.getHeaderViewsCount() == 1 && lv.getFooterViewsCount() == 1
+            && lv.getCount() == 5
+            && "HDR".equals(lv.getItemAtPosition(0))
+            && "Alpha".equals(lv.getItemAtPosition(1))
+            && "FTR".equals(lv.getItemAtPosition(4)));
+
+        final int[] clickedPos = new int[] { -1 };
+        final long[] clickedId = new long[] { -99L };
+        lv.setOnItemClickListener(new android.widget.AdapterView.OnItemClickListener() {
+            @Override public void onItemClick(android.widget.AdapterView<?> parent, android.view.View v, int pos, long id) {
+                clickedPos[0] = pos;
+                clickedId[0] = id;
+            }
+        });
+        lv.setChoiceMode(android.widget.AbsListView.CHOICE_MODE_SINGLE);
+        boolean clickHandled = lv.performItemClick(lv.getChildAt(2), 2, 1L);
+        check("ListView performItemClick dispatches AdapterView.OnItemClickListener and updates single-choice state",
+            clickHandled && clickedPos[0] == 2 && clickedId[0] == 1L
+            && lv.getCheckedItemPosition() == 2 && lv.isItemChecked(2) && !lv.isItemChecked(1));
+
+        // 2. GridView extends AbsListView with multi-column layout
+        android.widget.GridView gv = new android.widget.GridView(null);
+        gv.setNumColumns(2);
+        gv.setAdapter(adapter);
+        gv.measure(android.view.View.MeasureSpec.makeMeasureSpec(200, android.view.View.MeasureSpec.EXACTLY),
+                   android.view.View.MeasureSpec.makeMeasureSpec(400, android.view.View.MeasureSpec.AT_MOST));
+        gv.layout(0, 0, 200, 400);
+        check("GridView extends AbsListView and lays out items across 2 columns",
+            (gv instanceof android.widget.AbsListView)
+            && gv.getChildCount() == 3
+            && gv.getChildAt(0).getLeft() == 0
+            && gv.getChildAt(1).getLeft() == 100
+            && gv.getChildAt(2).getTop() >= gv.getChildAt(0).getBottom());
+
+        // 3. AbsSpinner -> Spinner hierarchy & selection
+        android.widget.Spinner spinner = new android.widget.Spinner(null);
+        spinner.setAdapter(adapter);
+        spinner.onClick(null, 2);
+        check("Spinner extends AbsSpinner, implements DialogInterface.OnClickListener, updates selection",
+            (spinner instanceof android.widget.AbsSpinner)
+            && (spinner instanceof android.content.DialogInterface.OnClickListener)
+            && spinner.getSelectedItemPosition() == 2
+            && "Gamma".equals(spinner.getSelectedItem()));
+
+        // 4. CompoundButton -> CheckBox / RadioButton / Switch
+        android.widget.CheckBox cb = new android.widget.CheckBox(null);
+        android.widget.RadioButton rb = new android.widget.RadioButton(null);
+        android.widget.Switch sw = new android.widget.Switch(null);
+        final boolean[] checkedChange = new boolean[1];
+        cb.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
+            @Override public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
+                checkedChange[0] = isChecked;
+            }
+        });
+        cb.toggle();
+        rb.setChecked(true);
+        sw.toggle();
+        check("CheckBox/RadioButton/Switch extend CompoundButton & implement Checkable",
+            (cb instanceof android.widget.CompoundButton) && (cb instanceof android.widget.Checkable)
+            && (rb instanceof android.widget.CompoundButton)
+            && !android.widget.CheckBox.class.isAssignableFrom(android.widget.RadioButton.class)
+            && (sw instanceof android.widget.CompoundButton)
+            && !android.widget.CheckBox.class.isAssignableFrom(android.widget.Switch.class)
+            && cb.isChecked() && checkedChange[0] && rb.isChecked() && sw.isChecked());
+
+        // 5. AbsSeekBar -> SeekBar / RatingBar & remaining AOSP interface parity
+        android.widget.SeekBar sb = new android.widget.SeekBar(null);
+        android.widget.RatingBar rtb = new android.widget.RatingBar(null);
+        check("SeekBar & RatingBar extend AbsSeekBar -> ProgressBar",
+            (sb instanceof android.widget.AbsSeekBar)
+            && (rtb instanceof android.widget.AbsSeekBar)
+            && !android.widget.SeekBar.class.isAssignableFrom(android.widget.RatingBar.class));
+
+        check("Core View/Widget/Media/System AOSP interface & superclass ABI parity",
+            android.view.KeyEvent.Callback.class.isAssignableFrom(android.view.View.class)
+            && android.view.accessibility.AccessibilityEventSource.class.isAssignableFrom(android.view.View.class)
+            && android.view.ViewTreeObserver.OnPreDrawListener.class.isAssignableFrom(android.widget.TextView.class)
+            && android.widget.Filterable.class.isAssignableFrom(android.widget.ArrayAdapter.class)
+            && android.widget.ThemedSpinnerAdapter.class.isAssignableFrom(android.widget.ArrayAdapter.class)
+            && android.view.CollapsibleActionView.class.isAssignableFrom(android.widget.SearchView.class)
+            && android.view.ViewGroup.class.isAssignableFrom(android.widget.Toolbar.class)
+            && !android.widget.LinearLayout.class.isAssignableFrom(android.widget.Toolbar.class)
+            && android.view.SurfaceView.class.isAssignableFrom(android.opengl.GLSurfaceView.class)
+            && android.view.SurfaceHolder.Callback2.class.isAssignableFrom(android.opengl.GLSurfaceView.class)
+            && android.text.ClipboardManager.class.isAssignableFrom(android.content.ClipboardManager.class)
+            && android.media.AudioRouting.class.isAssignableFrom(android.media.AudioRecord.class)
+            && android.media.AudioRecordingMonitor.class.isAssignableFrom(android.media.AudioRecord.class)
+            && android.media.MicrophoneDirection.class.isAssignableFrom(android.media.AudioRecord.class)
+            && android.media.AudioRouting.class.isAssignableFrom(android.media.MediaRecorder.class)
+            && android.os.Parcelable.class.isAssignableFrom(android.location.Criteria.class)
+            && android.os.Parcelable.class.isAssignableFrom(android.net.NetworkInfo.class)
+            && android.os.Parcelable.class.isAssignableFrom(android.net.wifi.WifiInfo.class)
+            && android.net.TransportInfo.class.isAssignableFrom(android.net.wifi.WifiInfo.class)
+            && android.os.Parcelable.class.isAssignableFrom(android.view.InputDevice.class));
+
+        // 6. API 34 Context.getDeviceId() & Android 14 system string resolution (DateUtils mm:ss)
+        android.content.ContextWrapper cw = new android.content.ContextWrapper(null);
+        check("Context/ContextWrapper expose API 34 getDeviceId() == DEVICE_ID_DEFAULT",
+            cw.getDeviceId() == android.content.Context.DEVICE_ID_DEFAULT
+            && cw.createDeviceContext(0) == cw
+            && cw.createAttributionContext("media") == cw);
+        Resources sysRes = Resources.getSystem();
+        check("Resources resolves Android 14 system strings (OK, Cancel, elapsed_time_short_format_mm_ss)",
+            "OK".equals(sysRes.getString(0x0104000a))
+            && "Cancel".equals(sysRes.getString(0x01040000))
+            && "00:00".equals(sysRes.getString(0x01040338, 0, 0))
+            && "1:02:03".equals(sysRes.getString(0x01040337, 1, 2, 3)));
+
+        // 7. Pure-Java AudioEffect / Equalizer / BassBoost / Virtualizer / LoudnessEnhancer / PresetReverb
+        android.media.audiofx.Equalizer eq = new android.media.audiofx.Equalizer(0, 1);
+        eq.setEnabled(true);
+        eq.usePreset((short) 9); // Rock
+        short bands = eq.getNumberOfBands();
+        eq.setBandLevel((short) 0, (short) 450);
+        android.media.audiofx.Equalizer.Settings eqSettings = eq.getProperties();
+        android.media.audiofx.Equalizer.Settings parsedEq = new android.media.audiofx.Equalizer.Settings(eqSettings.toString());
+        android.media.audiofx.BassBoost bb = new android.media.audiofx.BassBoost(0, 1);
+        bb.setStrength((short) 700);
+        android.media.audiofx.LoudnessEnhancer le = new android.media.audiofx.LoudnessEnhancer(1);
+        le.setTargetGain(250);
+        android.media.audiofx.PresetReverb pr = new android.media.audiofx.PresetReverb(0, 1);
+        pr.setPreset(android.media.audiofx.PresetReverb.PRESET_LARGEHALL);
+        check("Pure-Java AudioEffect/Equalizer/BassBoost/LoudnessEnhancer/PresetReverb work without native audioeffect_jni",
+            eq.getEnabled() && bands == 5 && eq.getBandLevel((short) 0) == 450
+            && "Rock".equals(eq.getPresetName((short) 9))
+            && parsedEq.numBands == 5 && parsedEq.bandLevels[0] == 450
+            && bb.getRoundedStrength() == 700
+            && le.getTargetGain() == 250f
+            && pr.getPreset() == android.media.audiofx.PresetReverb.PRESET_LARGEHALL
+            && android.media.audiofx.AudioEffect.queryEffects().length >= 5);
+        eq.release();
+        bb.release();
+        le.release();
+        pr.release();
+    }
+
+    public static final class TestBindService extends android.app.Service {
+        static boolean sCreated = false, sBound = false, sUnbound = false;
+        private final android.os.Binder mBinder = new android.os.Binder();
+        @Override public void onCreate() { sCreated = true; }
+        @Override public android.os.IBinder onBind(android.content.Intent intent) { sBound = true; return mBinder; }
+        @Override public boolean onUnbind(android.content.Intent intent) { sUnbound = true; return false; }
+    }
+
     public static void main(String[] args) throws Exception {
         testResTableConfigScoring();
         testColorStateListAndResources();
         testGradientAndVectorAndPath();
         testFrameworkApis();
+        testPhase5ServicesMediaAndWebView();
+        testAospWidgetHierarchyAndAbiParity();
         System.out.println("ResourcePipelineTest: " + sPassed + " passed, " + sFailed + " failed");
         if (sFailed != 0) System.exit(1);
     }

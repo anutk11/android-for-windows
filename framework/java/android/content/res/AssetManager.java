@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
-public class AssetManager {
+public class AssetManager implements AutoCloseable {
     private final List<ZipFile> mZips = new ArrayList<>();
 
     public AssetManager(ZipFile zip) {

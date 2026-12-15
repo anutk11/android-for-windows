@@ -1,11 +1,14 @@
 package android.net.wifi;
 
+import android.net.TransportInfo;
+import android.os.Parcel;
+import android.os.Parcelable;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.util.Enumeration;
 
-public class WifiInfo {
+public class WifiInfo implements Parcelable, TransportInfo {
     public String getSSID() { return "\"Windows-Network\""; }
     public String getBSSID() { return "02:00:00:00:00:00"; }
     public String getMacAddress() { return "02:00:00:00:00:00"; }
@@ -36,4 +39,11 @@ public class WifiInfo {
         } catch (Throwable ignored) {}
         return 0x0100007F; // 127.0.0.1 fallback
     }
+
+    @Override public int describeContents() { return 0; }
+    @Override public void writeToParcel(Parcel dest, int flags) {}
+    public static final Creator<WifiInfo> CREATOR = new Creator<WifiInfo>() {
+        @Override public WifiInfo createFromParcel(Parcel in) { return new WifiInfo(); }
+        @Override public WifiInfo[] newArray(int size) { return new WifiInfo[size]; }
+    };
 }

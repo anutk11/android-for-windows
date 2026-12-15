@@ -1098,6 +1098,11 @@ int main(int argc, char **argv) {
             afw_os_mount_add("/__afw_fw__", fw_dir);
             afw_os_mount_add("/__afw_apk__", apk_dir);
             {
+                char host_data_dir[1100];
+                snprintf(host_data_dir, sizeof host_data_dir, "%s/.afw_data", apk_dir);
+                afw_host_set_app_data_dir("/__afw_apk__", apk_dir, host_data_dir);
+            }
+            {
                 char cacerts_dir[1024], fonts_dir[1024];
                 snprintf(cacerts_dir, sizeof cacerts_dir, "%s/etc/security/cacerts", art_dir);
                 afw_os_mount_add("/apex/com.android.conscrypt/cacerts", cacerts_dir);
