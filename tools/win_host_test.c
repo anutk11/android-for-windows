@@ -31,7 +31,60 @@ static uint16_t read_le16(const unsigned char *p) {
     return (uint16_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8));
 }
 
-int main(void) {
+/* Opt-in long headless idle measurement; independent fresh process per run.
+ * This deliberately excludes ART, real APK workers, and hardware GPU activity.
+ * TIME_UTC is a wall clock: discard measurements if the clock jumps. */
+static int long_idle_probe(int seconds) {
+    uint32_t pixels[64 * 64];
+    int32_t frames = 0;
+    int64_t audio_bytes = 0, cpu0, cpu1, wall = 0;
+    struct timespec start, end;
+    for (size_t i = 0; i < sizeof pixels / sizeof pixels[0]; ++i)
+        pixels[i] = 0xff123456u;
+    afw_host_set_headless(1);
+    afw_host_set_size(64, 64);
+    afw_host_set_auto_exit_ms(0);
+    afw_host_set_screenshot(NULL);
+    if (afw_host_window_create("LongStaticIdle", 64, 64) != 0 ||
+        afw_host_present(pixels, 64, 64) != 0) {
+        fprintf(stderr, "A3_LONG_IDLE setup failed\n");
+        return 1;
+    }
+    int time0 = timespec_get(&start, TIME_UTC) == TIME_UTC;
+    cpu0 = afw_os_process_cpu_ns();
+    int rc = afw_host_wait_events((int64_t)seconds * 1000);
+    cpu1 = afw_os_process_cpu_ns();
+    int time1 = timespec_get(&end, TIME_UTC) == TIME_UTC;
+    if (time0 && time1)
+        wall = ((int64_t)end.tv_sec - (int64_t)start.tv_sec) * INT64_C(1000000000)
+             + (int64_t)end.tv_nsec - (int64_t)start.tv_nsec;
+    int64_t expected = (int64_t)seconds * INT64_C(1000000000);
+    int valid = time0 && time1 && rc == 0 && cpu0 >= 0 && cpu1 >= cpu0 &&
+                wall >= expected - INT64_C(10000000) &&
+                wall <= expected + INT64_C(1000000000);
+    afw_host_get_stats(&frames, &audio_bytes);
+    if (!valid || frames != 1 || audio_bytes != 0) {
+        fprintf(stderr, "A3_LONG_IDLE invalid seconds=%d wall_ns=%lld rc=%d frames=%d\n",
+                seconds, (long long)wall, rc, (int)frames);
+        return 1;
+    }
+    double pct = 100.0 * (double)(cpu1 - cpu0) / (double)wall;
+    printf("A3_LONG_IDLE scope=native_headless requested_s=%d wall_ns=%lld cpu_ns=%lld cpu_pct=%.6f frames=%d target_0_5=%s target_0_1=%s\n",
+           seconds, (long long)wall, (long long)(cpu1 - cpu0), pct, (int)frames,
+           pct < 0.5 ? "PASS" : "FAIL", pct < 0.1 ? "PASS" : "FAIL");
+    return pct < 0.5 ? 0 : 1;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 1) {
+        if (argc == 2) {
+            if (strcmp(argv[1], "--idle-seconds=10") == 0) return long_idle_probe(10);
+            if (strcmp(argv[1], "--idle-seconds=30") == 0) return long_idle_probe(30);
+            if (strcmp(argv[1], "--idle-seconds=60") == 0) return long_idle_probe(60);
+        }
+        fprintf(stderr, "Usage: win_host_test [--idle-seconds=10|30|60]\n");
+        return 2;
+    }
     const char *bmp = "afw_win_host_test.bmp";
     int32_t w = 0, h = 0, frames = 0;
     int64_t audio_bytes = 0;
