@@ -1,56 +1,51 @@
 # Android for Windows
 
-הרצת אפליקציות אנדרואיד על ווינדוס **בלי אמולטור, בלי VM ובלי WSA**.
-הקוד של אנדרואיד רץ כתהליך רגיל של ווינדוס, ורק השכבה התחתונה (libc, גרפיקה, אודיו) מוחלפת במימוש מעל Windows API.
+הרצת אפליקציות אנדרואיד (`.apk`) על Windows **בלי אמולטור, בלי VM ובלי WSA** — תהליך Windows x64 טבעי שמטעין ומריץ ישירות את `libc.so`, `libc++_shared.so` ו-`libart.so` האמיתיים של Android 14, עם חלון Win32, גרפיקת OpenGL ES 2.0, אודיו WinMM + Media Foundation, רשת Winsock2, והרצת ספריות JNI טבעיות (`x86_64` ו-`arm64-v8a`).
 
-Run Android apps on Windows natively — no emulator, no VM. Android code runs as a normal Windows process; only the bottom layer (libc, graphics, audio) is reimplemented on top of the Windows API.
+Run real Android `.apk` apps natively on Windows x64 — **zero VM, zero emulator**. Runs real Android 14 Bionic `libc.so` and `libart.so` directly inside a native Windows process with Win32 GUI rendering, OpenGL ES 2.0 (`GLSurfaceView`), Winsock2 TCP/UDP/HTTP networking, Media Foundation & WIC media/image decoding, Win32 TrueType & Clipboard integration, and both `lib/x86_64/*.so` and in-process `lib/arm64-v8a/*.so` JNI execution.
 
-## הורדה ובדיקה
+## התקנה והפעלה מהירה ב-Windows
 
-1. היכנסו ל-[Releases → nightly](../../releases/tag/nightly) והורידו את `android-for-windows-nightly.zip`.
-2. חלצו את הקבצים ולחצו פעמיים על `run-test.bat`.
-3. אם ווינדוס מציג אזהרת SmartScreen, בחרו "More info" ואז "Run anyway". הקובץ לא חתום דיגיטלית.
+1. **הורדה:** הורידו את `android-for-windows-nightly.zip` מ-[Releases → nightly](../../releases/tag/nightly) (או את artifact `afw-windows` מ-GitHub Actions) וחלצו לתיקייה.
+2. **התקנה בלחיצה אחת (ללא הרשאות מנהל):** הריצו את `install_afw.bat`:
+   - מתקין אל `%LOCALAPPDATA%\AndroidForWindows`
+   - מוריד חד-פעמי את סביבת הריצה של Android 14 (`setup_runtime.bat`, נדרשת Python 3.9+)
+   - משייך קבצי `.apk`, `.apks` ו-`.xapk` לפתיחה בדאבל-קליק
+   - יוצר קיצורי דרך בשולחן העבודה ובתפריט Start ל-**Android for Windows** (`afw_manager.py`)
+3. **מנהל האפליקציות וחנות האפליקציות (`afw_manager.py`):**
+   - **Installed Apps:** התקנה/הרצה/הסרה של כל קובץ `.apk` / `.apks` / `.xapk` מקומי.
+   - **App Store:** התקנה בלחיצה של **Aurora Store** (לקוח קוד פתוח ל-Google Play), **F-Droid**, אפליקציות ניווט קוד פתוח (**OsmAnd~**, **Organic Maps**), ונגנים/כלים מאומתים.
+   - **Hardware & Settings:** בחירת רזולוציה (Phone / Tablet / Desktop), הגדרת קואורדינטות GPS חיות (`gps.txt`), והסרה נקייה דרך `uninstall_afw.bat`.
 
-## ארכיטקטורה
+### דגלים שימושיים ל-CLI
+```bat
+afw-loader.exe --apk app.apk [--width=420] [--height=740] [--headless] [--screenshot=screen.bmp] [--inject-click=X,Y] [--auto-exit=MS]
+```
 
-| שכבה באנדרואיד | מחליף בווינדוס | סטטוס |
+## תמיכת חומרה ומערכת ב-Windows
+
+- **תצוגה ומסך מגע:** חלון Win32 UTF-16, רנדור DIB 60 FPS, מגע רב-נקודתי (`WM_POINTER`), עכבר + גלגלת (`WM_MOUSEWHEEL`), קליק ימני = כפתור Back.
+- **מקלדת מלאה:** מיפוי מלא של מקלדת פיזית (אותיות, ספרות, Numpad, F1–F12, חצים, מקשי מדיה/ווליום) + קלט Unicode/עברית מלא (`WM_CHAR` + GDI TrueType).
+- **אודיו ומיקרופון:** השמעת PCM (`WinMM waveOut`), פענוח MP3/AAC/FLAC/OGG/MP4 (`Media Foundation`), והקלטת מיקרופון (`WinMM waveIn` → `AudioRecord` / `MediaRecorder`).
+- **קבצים, קישורים, GPS וחיישנים:** בוחר קבצים מובנה של Windows (`GetOpenFileNameW` עבור `ACTION_OPEN_DOCUMENT`), פתיחת קישורי `http/https` בדפדפן Windows (`ShellExecuteW`), ספק מיקום `LocationManager` + `FusedLocationProviderClient` (`AFW_GPS` / `gps.txt`), חיישנים (`SensorManager`), ושירותי מערכת (`PowerManager`, `Vibrator`, `WifiManager`, `TelephonyManager`, `AlarmManager`, `InputMethodManager`).
+- **גרפיקה ו-NDK:** מנוע `OpenGL ES 2.0` (`src/gles_host.c`) + shims ישירים ל-`libEGL.so`, `libGLESv2.so`, `libandroid.so` ו-`liblog.so`, וכן מפרש ARM64 מובנה (`src/arm64_emu.c`) לספריות `lib/arm64-v8a/*.so`.
+
+## ארכיטקטורה וסטטוס שערים
+
+| שער / שכבה | מימוש ב-Windows | סטטוס |
 |---|---|---|
-| linker64 (טעינת `.so`) | `src/elf_loader.c` | ✅ M0 |
-| bionic libc | `src/bionic_shim.c` ("bionic-win") | 🟡 התחלה |
-| ART (Java/Kotlin) | ART מ-AOSP, מקומפל לווינדוס | ⏳ M1 |
-| Binder | Binder במצב משתמש (shared memory + ALPC) | ⏳ M2 |
-| SurfaceFlinger | חלון HWND לכל Activity + DirectComposition | ⏳ M3 |
-| OpenGL ES | ANGLE → Direct3D | ⏳ M4 |
-| קוד ARM | Windows on ARM: ישירות; x86: תרגום בינארי | ⏳ M5 |
-| Google Play Services | microG | ⏳ M5 |
+| **M0 / ELF Loader** | `src/elf_loader.c` (RELA, RELR, APS2, IFUNC, RELRO, `dlopen`/`dlsym`) | ✅ עבר ב-CI |
+| **G1 / Bionic `libc.so`** | `src/syscall.c`, `src/fd.c`, `src/vma.c`, `src/tls_patch.c` (`syscall`, `getdents64`, `fs:`) | ✅ עבר ב-CI |
+| **G2 / Pthreads + C++ + Dynamic TLS** | `src/thread.c`, `src/tls_static.c`, `src/callback_bridge.c` (`clone`, `libc++_shared.so`, `thread_local`, DTV) | ✅ עבר ב-CI |
+| **G3 / Real Android 14 `libart.so`** | `--art-gs` (אמולציית `%gs:` ל-ART), BoringSSL FIPS HMAC, `JNI_CreateJavaVM`, ריבוי חוטים + GC + JNI | ✅ עבר ב-CI |
+| **G4/G5 / Win32 GUI, Audio, Mic, Touch, Net** | `src/win_host.c` (Win32 UTF-16 HWND/DIB, `WM_POINTER`, `WM_MOUSEWHEEL`, `waveOut`/`waveIn`, Media Foundation, WIC, TrueType עברית, File Picker, GPS, `ShellExecuteW`), `src/net.c` (Winsock2 IPv4/IPv6 + `poll`/`epoll`/`pipe`/`eventfd`) | ✅ עבר ב-CI |
+| **G6 / OpenGL ES 2.0 + NDK + ARM64 + AndroidX/microG** | `src/gles_host.c`, `src/bionic_shim.c` (`libEGL`/`libGLESv2`/`libandroid`/`liblog`), `src/arm64_emu.c`, `framework/java/` (`AppCompat`, `ConstraintLayout`, `RecyclerView`, `VectorDrawable`, `SQLite`, `WebView`, `microG/GMS Location/Maps/SignIn/Firebase`) | ✅ עבר ב-CI |
 
-## אבני דרך
+> **הערת תאימות כנה:** אפליקציות אנדרואיד רבות (כולל אפליקציות Material 3 מאומתות מ-F-Droid כגון OpenCalculator, Vanilla Music, Fossify Music/FileManager/Clock, Markor ו-2048) מותקנות ורצות ישירות על Windows ללא VM. אפליקציות שדורשות אימות **Google Play Integrity / SafetyNet** קנייני, **DRM (Widevine)**, ספריות נייטיב שחורגות ממדיניות האבטחה, או מנוע Chromium/NDK מרובה-ספריות כבד (כגון Waze או משחקי Unity כבדים) עשויות להידרש להתאמות נוספות או שלא לפעול במלואן.
 
-- **M0** ✅ טעינת ספריית `.so` אמיתית של אנדרואיד (נבנתה ב-NDK) בתוך תהליך ווינדוס, וקריאה לפונקציות שלה
-- **M1** ART מריץ "Hello World" מקובץ DEX
-- **M2** Binder ו-servicemanager
-- **M3** Activity ראשונה מציירת בחלון ווינדוס
-- **M4** גרפיקת GLES דרך ANGLE ואפליקציות פשוטות
-- **M5** קוד ARM ו-microG
+## בנייה מקומית
 
-## איך M0 עובד
-
-1. קורא את קובץ ה-ELF ומוודא שהוא ספרייה של x86_64.
-2. מעתיק את הסגמנטים לזיכרון בעזרת `VirtualAlloc`.
-3. מחבר כל פונקציה שהספרייה מייבאת (`malloc`, `puts`, `__android_log_write` ועוד) למימוש שלנו.
-4. מחיל relocations: RELA, JUMP_SLOT ו-RELR.
-5. קובע הרשאות זיכרון: קוד ניתן להרצה, ואזור RELRO לקריאה בלבד.
-6. מריץ את ה-constructors של הספרייה.
-
-**גשר ה-ABI:** אנדרואיד משתמשת ב-System V ABI, וווינדוס ב-Microsoft x64 ABI. כל פונקציה שעוברת בין העולמות מסומנת `SYSV` (`__attribute__((sysv_abi))`), וכך clang מייצר אוטומטית את קוד המעבר. לכן הפרויקט נבנה עם **clang-cl** ולא עם cl.exe.
-
-**פונקציה חסרה:** אם קוד אנדרואיד קורא לפונקציה שעוד לא מימשנו, מוצגת הודעה עם שם הפונקציה, במקום קריסה. כך יודעים בדיוק מה לממש בשלב הבא.
-
-## בעיות פתוחות
-
-- **Stack protector:** ספריות אמיתיות של NDK קוראות את ה-guard מ-`fs:0x28` (TLS של לינוקס). בווינדוס x64 אין fs. רעיון לפתרון: לתקן את הקוד בזמן הטעינה, כך שיקרא מ-`gs:0x28`, שבווינדוס הוא `ArbitraryUserPointer` ב-TEB.
-- **TLS** (`PT_TLS`), packed relocations מסוג APS2, ופונקציות varargs (`printf`, `__android_log_print`).
-
-## בנייה
-
-הבנייה מתבצעת אוטומטית ב-GitHub Actions בכל push. בנייה מקומית: `build.bat` (נדרשים clang-cl וה-Windows SDK).
+נדרשים `clang-cl` ו-Windows SDK (הבנייה והבדיקות רצות אוטומטית בכל push ב-GitHub Actions):
+```bat
+build.bat
+```

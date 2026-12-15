@@ -1,0 +1,109 @@
+name: app-sweep-wide
+
+on:
+  schedule:
+    # Weekly Sunday 03:00 UTC periodic wide compatibility sweep (127 pinned apps)
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: "Catalog tier to sweep (fast_gate, baseline_watch, wide_sweep, all)"
+        required: false
+        default: "all"
+      limit:
+        description: "Optional max apps to run (0 = no cap)"
+        required: false
+        default: "0"
+      mode:
+        description: "Mode: sweep (pinned compatibility) or track-latest (upstream version drift)"
+        required: false
+        default: "sweep"
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate pinned app catalogs (127 apps) and regression gate unit tests
+        run: |
+          python3 -I tests/app-sweep/validate_catalog.py
+          python3 -I tests/app-sweep/test_regression_gate.py
+      - name: Track upstream F-Droid version drift (isolated from pinned regression baseline)
+        if: github.event_name == 'schedule' || inputs.mode == 'track-latest'
+        continue-on-error: true
+        run: |
+          python3 -I tests/app-sweep/run_regression_gate.py --mode track-latest --tier "${{ inputs.tier || 'fast_gate' }}" --out-dir out/latest_drift
+      - name: Upload upstream drift report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-sweep-latest-drift
+          path: out/latest_drift/latest_drift.json
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Build afw_apk_launcher, afw-framework.jar, and afw-compat.jar for wide sweep
+        if: inputs.mode != 'track-latest'
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          D8=$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/build-tools" -name d8 -type f | sort -V | tail -n 1)
+          ANDROID_JAR=$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/platforms" -name android.jar -type f | sort -V | tail -n 1)
+          mkdir -p out/fw_cls out/compat_cls
+          "$TC/clang++" --target=x86_64-linux-android34 -std=c++17 -fno-exceptions -fno-rtti -fPIE -pie -O2 \
+            -static-libstdc++ -Wl,--pack-dyn-relocs=none -Wl,--export-dynamic \
+            -ldl -o out/afw_apk_launcher test/afw_apk_launcher.cpp
+          javac --release 8 -Xlint:-options -cp "$ANDROID_JAR" -d out/fw_cls $(find framework/java/com/afw framework/java/com/android framework/java/android framework/java/javax framework/java/org -name '*.java')
+          "$D8" --min-api 24 --output out/afw-framework.jar $(find out/fw_cls -name '*.class')
+          javac --release 8 -Xlint:-options -cp "out/fw_cls:$ANDROID_JAR" -d out/compat_cls $(find framework/java/androidx framework/java/com/google -name '*.java')
+          "$D8" --min-api 24 --output out/afw-compat.jar $(find out/compat_cls -name '*.class')
+      - name: Upload Android runtime artifacts for wide sweep
+        if: inputs.mode != 'track-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wide-sweep-android
+          path: |
+            out/afw_apk_launcher
+            out/afw-framework.jar
+            out/afw-compat.jar
+          retention-days: 1
+
+  windows-wide-sweep:
+    needs: [validate-and-build-android]
+    if: inputs.mode != 'track-latest'
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v4
+        with:
+          name: wide-sweep-android
+          path: out
+      - name: Build Windows AFW loader and fetch ART/SQLite runtime
+        shell: cmd
+        run: |
+          python -I tests\app-sweep\validate_catalog.py
+          python -I tools\fetch_bionic.py out\bionic --art-full
+          python -I tools\fetch_sqlite.py out\sqlite-amalg
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          call build.bat
+      - name: Run pinned wide compatibility sweep (no APKs committed or uploaded)
+        continue-on-error: true
+        shell: cmd
+        run: |
+          python -I tests\app-sweep\run_regression_gate.py --mode sweep --tier "${{ inputs.tier || 'all' }}" --limit "${{ inputs.limit || '0' }}" --out-dir out\wide_sweep
+      - name: Upload wide sweep JSON & Markdown report (no APKs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-sweep-wide-report
+          path: |
+            out/wide_sweep/regression_report.json
+            out/wide_sweep/regression_summary.md
+            out/wide_sweep/shots/*.png
+          retention-days: 14
+          if-no-files-found: ignore

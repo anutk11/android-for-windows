@@ -1,0 +1,319 @@
+/*
+ * arm64_jni.cpp - Genuine ARM64 (aarch64-linux-android24) JNI shared library
+ * packaged inside sample_music_app.apk at lib/arm64-v8a/libarm64_jni.so and
+ * executed in-process on x86_64 Windows by src/arm64_emu.c (zero VM).
+ */
+#include <jni.h>
+#include <stdint.h>
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Checksum(JNIEnv *, jclass, jint a, jint b) {
+    /* Exercise ARM64 loop, branches, shifts, and integer arithmetic */
+    int32_t acc = 0;
+    for (int32_t i = 0; i < 4; i++) {
+        acc += (a + b);
+    }
+    return acc / 4;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Tag(JNIEnv *env, jclass) {
+    /* Exercise real AArch64 JNIEnv vtable callback -> x86_64 ART NewStringUTF */
+    return env->NewStringUTF("AFW-ARM64-OK");
+}
+
+
+/* Seven integer-class arguments after env/class exhaust X2..X7;
+ * the final i is passed at [SP]. F and D occupy the independent FP bank. */
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Mixed(JNIEnv *, jclass, jint, jfloat b,
+    jdouble c, jlong, jint, jint, jint, jint, jint i) {
+    return c + static_cast<jdouble>(b) + static_cast<jdouble>(i);
+}
+
+extern "C" JNIEXPORT jfloat JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Float(JNIEnv *, jclass, jfloat f) {
+    return f;
+}
+
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Reference(JNIEnv *env, jclass,
+        jintArray array, jstring input, jint value) {
+    if (env->GetArrayLength(array) != 2) return nullptr;
+    env->SetIntArrayRegion(array, 1, 1, &value);
+    return input;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64NewReference(JNIEnv *env, jclass) {
+    return env->NewStringUTF("ARM64-REFERENCE-OK");
+}
+
+/* Intentional invalid guest return, to test rejection before ART dereference. */
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64BadReference(JNIEnv *, jclass) {
+    return reinterpret_cast<jobject>(static_cast<uintptr_t>(0x1234));
+}
+
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64ArrayLength(JNIEnv *env, jclass,
+        jintArray array, jint bias) {
+    return env->GetArrayLength(array) + bias;
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64StringDouble(JNIEnv *env, jclass,
+        jstring input, jdouble value) {
+    return value + static_cast<jdouble>(env->GetStringUTFLength(input));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64SetInt(JNIEnv *env, jclass,
+        jintArray array, jint value) {
+    env->SetIntArrayRegion(array, 0, 1, &value);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Nullable(JNIEnv *, jclass, jstring input) {
+    return input;
+}
+
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64ObjectArray(JNIEnv *env, jclass,
+        jobjectArray input, jobject value) {
+    jobject first = env->GetObjectArrayElement(input, 0);
+    if (!env->IsSameObject(first, value)) return nullptr;
+    jclass cls = env->GetObjectClass(value);
+    if (!env->IsInstanceOf(first, cls)) return nullptr;
+    jobjectArray result = env->NewObjectArray(2, cls, first);
+    if (!result) return nullptr;
+    env->SetObjectArrayElement(result, 1, nullptr);
+    return result;
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Bytes(JNIEnv *env, jclass,
+        jbyteArray input) {
+    jbyte bytes[3];
+    env->GetByteArrayRegion(input, 0, 3, bytes);
+    bytes[1] = -7;
+    jbyteArray result = env->NewByteArray(3);
+    if (!result) return nullptr;
+    env->SetByteArrayRegion(result, 0, 3, bytes);
+    return result;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Utf16(JNIEnv *env, jclass, jstring input) {
+    if (env->GetStringLength(input) != 2) return nullptr;
+    const jchar text[] = {0x05d0, 0x05d1, 0x0000};
+    return env->NewString(text, 3);
+}
+
+/* Wrong JNI type even though this reference is a known, real Java object. */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64WrongArray(JNIEnv *env, jclass, jobject input) {
+    return env->GetArrayLength(reinterpret_cast<jarray>(input));
+}
+
+
+/* Explicit A calls (jvalue array), not the variadic/V ABI. */
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64MethodA(JNIEnv *env, jclass, jstring input) {
+    jclass cls = env->GetObjectClass(input);
+    jmethodID length = env->GetMethodID(cls, "length", "()I");
+    if (!length || env->CallIntMethodA(input, length, nullptr) != 5) return nullptr;
+    jmethodID slice = env->GetMethodID(cls, "substring", "(II)Ljava/lang/String;");
+    if (!slice) return nullptr;
+    jvalue args[2] = {};
+    args[0].i = 1;
+    args[1].i = 4;
+    return static_cast<jstring>(env->CallObjectMethodA(input, slice, args));
+}
+
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64MethodDouble(JNIEnv *env, jclass, jobject input) {
+    jclass cls = env->GetObjectClass(input);
+    jmethodID method = env->GetMethodID(cls, "doubleValue", "()D");
+    if (!method) return 0.0;
+    return env->CallDoubleMethodA(input, method, nullptr);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64MethodVoid(JNIEnv *env, jclass, jobject input) {
+    jclass cls = env->GetObjectClass(input);
+    jmethodID method = env->GetMethodID(cls, "setLength", "(I)V");
+    if (!method) return;
+    jvalue arg = {};
+    arg.i = 2;
+    env->CallVoidMethodA(input, method, &arg);
+}
+
+/* Intentionally request the wrong return ABI for a valid method ID. */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64MethodWrong(JNIEnv *env, jclass, jstring input) {
+    jclass cls = env->GetObjectClass(input);
+    jmethodID method = env->GetMethodID(cls, "length", "()I");
+    return static_cast<jint>(env->CallLongMethodA(input, method, nullptr));
+}
+
+/* A Java exception must leave the translated call as an exception, not 0. */
+extern "C" JNIEXPORT jchar JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64MethodThrows(JNIEnv *env, jclass, jstring input) {
+    jclass cls = env->GetObjectClass(input);
+    jmethodID method = env->GetMethodID(cls, "charAt", "(I)C");
+    jvalue arg = {};
+    arg.i = 999;
+    return env->CallCharMethodA(input, method, &arg);
+}
+
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64StaticParse(JNIEnv *env, jclass,
+        jclass integer_class, jstring input) {
+    jmethodID method = env->GetStaticMethodID(integer_class, "parseInt", "(Ljava/lang/String;)I");
+    if (!method) return 0;
+    jvalue arg = {};
+    arg.l = input;
+    return env->CallStaticIntMethodA(integer_class, method, &arg);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Concat(JNIEnv *env, jclass,
+        jstring input, jobject suffix) {
+    jclass cls = env->GetObjectClass(input);
+    jmethodID method = env->GetMethodID(cls, "concat", "(Ljava/lang/String;)Ljava/lang/String;");
+    if (!method) return nullptr;
+    jvalue arg = {};
+    arg.l = suffix;
+    return static_cast<jstring>(env->CallObjectMethodA(input, method, &arg));
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64StaticString(JNIEnv *env, jclass,
+        jclass string_class, jint input) {
+    jmethodID method = env->GetStaticMethodID(string_class, "valueOf", "(I)Ljava/lang/String;");
+    if (!method) return nullptr;
+    jvalue arg = {};
+    arg.i = input;
+    return static_cast<jstring>(env->CallStaticObjectMethodA(string_class, method, &arg));
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64EqualsNull(JNIEnv *env, jclass, jstring input) {
+    jclass cls = env->GetObjectClass(input);
+    jmethodID method = env->GetMethodID(cls, "equals", "(Ljava/lang/Object;)Z");
+    if (!method) return JNI_TRUE;
+    jvalue arg = {};
+    return env->CallBooleanMethodA(input, method, &arg);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64WrongStatic(JNIEnv *env, jclass, jclass cls, jstring input) {
+    jmethodID method = env->GetStaticMethodID(cls, "parseInt", "(Ljava/lang/String;)I");
+    if (!method) return 0;
+    jvalue arg = {};
+    arg.l = input;
+    return env->CallIntMethodA(input, method, &arg);
+}
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Construct(JNIEnv *env, jclass,
+        jclass cls, jobject input) {
+    jmethodID ctor = env->GetMethodID(cls, "<init>", "(Ljava/lang/String;)V");
+    if (!ctor) return nullptr;
+    jvalue arg = {};
+    arg.l = input;
+    return env->NewObjectA(cls, ctor, &arg);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64WrongConstructor(JNIEnv *env, jclass,
+        jclass cls, jobject receiver, jstring input) {
+    jmethodID ctor = env->GetMethodID(cls, "<init>", "(Ljava/lang/String;)V");
+    if (!ctor) return;
+    jvalue arg = {};
+    arg.l = input;
+    env->CallVoidMethodA(receiver, ctor, &arg);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Nonvirtual(JNIEnv *env, jclass,
+        jclass base, jobject receiver, jint input) {
+    jmethodID method = env->GetMethodID(base, "value", "(I)I");
+    if (!method) return 0;
+    jvalue arg = {};
+    arg.i = input;
+    jint virtual_value = env->CallIntMethodA(receiver, method, &arg);
+    if (env->ExceptionCheck()) return 0;
+    jint base_value = env->CallNonvirtualIntMethodA(receiver, base, method, &arg);
+    return virtual_value * 100 + base_value;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64WrongNonvirtual(JNIEnv *env, jclass,
+        jclass base, jclass wrong, jobject receiver) {
+    jmethodID method = env->GetMethodID(base, "value", "(I)I");
+    if (!method) return 0;
+    jvalue arg = {};
+    return env->CallNonvirtualIntMethodA(receiver, wrong, method, &arg);
+}
+
+/* Both direct ellipsis and the C++ JNI wrapper's va_list path must
+ * preserve register classes, stack spills and C default promotions. */
+extern "C" JNIEXPORT jdouble JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64Variadic(JNIEnv *env, jclass cls, jstring input) {
+    jmethodID method = env->GetStaticMethodID(cls, "arm64VariadicTarget",
+            "(IIIIIIDDDDDDDDDFLjava/lang/String;)D");
+    if (!method) return -1.0;
+    jdouble direct = env->functions->CallStaticDoubleMethod(env, cls, method,
+            1, 2, 3, 4, 5, 6,
+            1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 0.5, input);
+    if (direct != 385.0) return -2.0;
+    return env->CallStaticDoubleMethod(cls, method,
+            1, 2, 3, 4, 5, 6,
+            1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 0.5, input);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64LocalRefs(JNIEnv *env, jclass, jobject input) {
+    // Exceed the live-reference table size in total, but not concurrently.
+    for (int i = 0; i < 600; ++i) {
+        jobject copy = env->NewLocalRef(input);
+        if (!copy || !env->IsSameObject(copy, input)) return -1;
+        env->DeleteLocalRef(copy);
+    }
+    env->DeleteLocalRef(nullptr);
+    return 600;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64DeletedRef(JNIEnv *env, jclass, jobject input) {
+    jobject copy = env->NewLocalRef(input);
+    if (!copy) return JNI_FALSE;
+    env->DeleteLocalRef(copy);
+    // No intervening allocations: a stale handle must be rejected.
+    return env->IsSameObject(copy, input);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64FindClass(JNIEnv *env, jclass cls, jclass array_cls) {
+    jclass app = env->FindClass("com/afw/sample/PlayerActivity");
+    if (!app || !env->IsSameObject(app, cls)) return JNI_FALSE;
+    jclass array = env->FindClass("[Lcom/afw/sample/PlayerActivity;");
+    if (!array || !env->IsSameObject(array, array_cls)) return JNI_FALSE;
+    jclass string = env->FindClass("java/lang/String");
+    if (!string) return JNI_FALSE;
+    env->DeleteLocalRef(app);
+    env->DeleteLocalRef(array);
+    env->DeleteLocalRef(string);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_afw_sample_PlayerActivity_nativeArm64MissingClass(JNIEnv *env, jclass) {
+    return env->FindClass("com/afw/sample/MissingArm64ClassProbe");
+}

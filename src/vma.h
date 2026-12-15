@@ -43,6 +43,7 @@
 #define LNX_MAP_PRIVATE 0x02
 #define LNX_MAP_FIXED 0x10
 #define LNX_MAP_ANONYMOUS 0x20
+#define LNX_MAP_32BIT 0x40
 #define LNX_MAP_NORESERVE 0x4000
 #define LNX_MAP_FIXED_NOREPLACE 0x100000
 #define LNX_MADV_DONTNEED 4
@@ -123,6 +124,26 @@ int afw_vma_alloc_count(void);
 size_t afw_vma_meta_bytes(void);
 size_t afw_vma_extent_count(void);
 uint64_t afw_vma_os_call_count(void);
+
+/* Stage 5: per-component VMA memory footprint breakdown (anonymous heaps vs
+ * file-backed RO mappings vs adopted ELF images vs executable/JIT buffers). */
+typedef struct {
+    uint64_t anon_reserved_bytes;
+    uint64_t anon_committed_bytes;
+    uint64_t anon_rw_committed_bytes;
+    uint64_t anon_exec_committed_bytes;
+    uint64_t filemap_reserved_bytes;
+    uint64_t filemap_mapped_bytes;
+    uint64_t adopted_elf_bytes;
+    size_t   vma_meta_bytes;
+    size_t   alloc_count;
+    size_t   extent_count;
+    uint64_t top_anon_commit_bytes[8];
+    uint32_t top_anon_count;
+} afw_vma_mem_stats;
+
+void afw_vma_collect_mem_stats(afw_vma_mem_stats *out);
+void afw_vma_print_mem_profile(void);
 
 #ifdef AFW_TEST
 /* Test hook: fail the nth next OS memory call (1 = very next, 0 = off). */
