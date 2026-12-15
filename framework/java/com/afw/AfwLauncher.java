@@ -708,6 +708,8 @@ public final class AfwLauncher {
             View lastPresentedRoot = null;
             long frameDrawNsSum = 0L;
             int frameDrawCount = 0;
+            AfwFrameProfile profile = "1".equals(System.getenv("AFW_FRAME_PROFILE"))
+                ? new AfwFrameProfile() : null;
             AfwFrameClock frameClock = new AfwFrameClock();
             boolean timerFallbackReported = false;
             long idleStartNs = 0, idleStartCpu = -1, idleWallNs = 0, idleCpuNs = 0;
@@ -727,6 +729,8 @@ public final class AfwLauncher {
                 while (AfwHost.pollEvent(ev) != 0) {
                     inputHandled = true;
                     int type = ev[0];
+                    if (profile != null && type != AfwHost.EV_QUIT && type != AfwHost.EV_RESIZE)
+                        profile.input(System.nanoTime());
                     if (type == AfwHost.EV_QUIT) {
                         sRunning = false;
                         break;
@@ -828,7 +832,14 @@ public final class AfwLauncher {
                     // Queue deadline and dirty state can change between check and wait.
                     long deadline = mainLooper.millisUntilNextWork();
                     if (deadline != 0 && (root == null || (!root.isDirty() && !root.isLayoutRequested()))) {
+                        long waitCpu = profile == null ? -1 : AfwHost.processCpuNanos();
+                        long waitStart = profile == null ? 0 : System.nanoTime();
                         int waitResult = AfwHost.waitEvents(deadline);
+                        if (profile != null) {
+                            long waited = System.nanoTime() - waitStart;
+                            long cpu = AfwHost.processCpuNanos();
+                            profile.waited(waited, waitCpu < 0 || cpu < waitCpu ? -1 : cpu - waitCpu);
+                        }
                         if (waitResult < 0) throw new IllegalStateException("host idle wait failed");
                     }
                     continue;
@@ -844,13 +855,17 @@ public final class AfwLauncher {
                     inIdle = false;
                 }
                 long frameT0 = System.nanoTime();
+                if (profile != null) profile.begin(frameT0, AfwHost.processCpuNanos());
                 if (root != null) {
                     boolean sizeChanged = (root.getWidth() != width || root.getHeight() != height);
                     boolean newlyFocused = (cur != lastFocusedActivity);
                     int wSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY);
                     int hSpec = View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY);
+                    if (profile != null) profile.mark(System.nanoTime());
                     root.measure(wSpec, hSpec);
+                    if (profile != null) profile.measured(System.nanoTime());
                     root.layout(0, 0, width, height);
+                    if (profile != null) profile.laidOut(System.nanoTime());
                     android.view.ViewTreeObserver vto = root.getViewTreeObserver();
                     if (sizeChanged && vto != null) {
                         try { vto.dispatchOnGlobalLayout(); } catch (Throwable t) {
@@ -877,8 +892,11 @@ public final class AfwLauncher {
                     }
                     if (sizeChanged || newlyFocused) {
                         // Re-measure/layout once in case onGlobalLayout/onWindowFocusChanged added views (e.g. 2048 board)
+                        if (profile != null) profile.mark(System.nanoTime());
                         root.measure(wSpec, hSpec);
+                        if (profile != null) profile.measured(System.nanoTime());
                         root.layout(0, 0, width, height);
+                        if (profile != null) profile.laidOut(System.nanoTime());
                     }
                     if (vto != null) {
                         try { vto.dispatchOnPreDraw(); } catch (Throwable ignored) {}
@@ -895,13 +913,17 @@ public final class AfwLauncher {
                         }
                     }
                     canvas.resetForFrame(bg);
+                    if (profile != null) profile.mark(System.nanoTime());
                     root.draw(canvas);
+                    if (profile != null) profile.drawn(System.nanoTime());
                 }
 
                 // 4. Present via Direct2D GPU DisplayList (zero readback) or software framebuffer
+                if (profile != null) profile.mark(System.nanoTime());
                 int presentResult = gpuActive
                     ? dl.submit(width, height)
                     : AfwHost.present(fb.getPixelsArray(), width, height);
+                if (profile != null) profile.finish(System.nanoTime(), AfwHost.processCpuNanos(), presentResult == 0);
                 if (presentResult == 0) {
                     lastPresentedActivity = cur;
                     lastPresentedRoot = root;
@@ -933,6 +955,7 @@ public final class AfwLauncher {
                 } else idleMetricValid = false;
             }
             mainLooper.setHostWakeCallback(null);
+            if (profile != null) System.out.println(profile.report());
             if (idleMetricValid && idleWallNs > 0) {
                 System.out.printf(java.util.Locale.US,
                     "[afw] idle metrics: idle_wall_ms=%.3f idle_cpu_pct=%.3f%n",

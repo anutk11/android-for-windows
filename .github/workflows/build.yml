@@ -223,6 +223,11 @@ jobs:
             out/afw-compat.jar
             out/sample_music_app.apk
 
+      - name: "A3 frame profile regression"
+        run: |
+          javac --release 8 -d out/frame_profile_test framework/java/com/afw/AfwFrameProfile.java tools/AfwFrameProfileTest.java
+          java -cp out/frame_profile_test com.afw.AfwFrameProfileTest
+
   # Gate G1 experiment: static scan of the real bionic libc.so.
   # The extracted Android files are NOT uploaded (licensing): only the report.
   bionic-probe:
@@ -975,6 +980,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $failed = $true }
           }
           if ($failed) { throw "A3 long native idle target or measurement failed" }
+
+      - name: "A3 optional APK phase profiles and long 2048 idle"
+        continue-on-error: true
+        timeout-minutes: 9
+        run: python -I tools/probe_display_profile.py
 
   # 3. Publish a download link: Releases -> nightly
   release:
