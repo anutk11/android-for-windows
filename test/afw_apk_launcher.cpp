@@ -2255,6 +2255,14 @@ int main(int argc, char **argv) {
     std::string cp = "-Djava.class.path=";
     std::string lp = "-Djava.library.path=" + app_lib_dir + ":" + lib64;
 
+    /* Stage 5: ART Concurrent Copying RegionSpace reserves+commits 2x Xmx on Windows.
+     * Measured Java heap usage across real apps is 4-30 MB; defaulting to -Xms8m -Xmx128m
+     * (overridable via AFW_MAX_HEAP_MB) saves ~256 MB commit charge per app. */
+    std::string xmx_opt = "-Xmx128m";
+    if (const char *env_xmx = std::getenv("AFW_MAX_HEAP_MB")) {
+        int mb = std::atoi(env_xmx);
+        if (mb >= 64 && mb <= 2048) xmx_opt = "-Xmx" + std::to_string(mb) + "m";
+    }
     std::vector<std::string> opt_strs = {
         bcp,
         cp,
@@ -2262,8 +2270,8 @@ int main(int argc, char **argv) {
         "-Xnoimage-dex2oat",
         "-Xusejit:false",
         "-Xint",
-        "-Xms16m",
-        "-Xmx256m",
+        "-Xms8m",
+        xmx_opt,
         "-Xnorelocate",
         "-Xverify:none"
     };

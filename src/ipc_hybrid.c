@@ -377,13 +377,14 @@ static int pipe_write_exact(HANDLE h, const void *buf, size_t n) {
 
 static DWORD WINAPI win_server_loop(LPVOID arg) {
     afw_ipc_server_t *srv = (afw_ipc_server_t *)arg;
+    HANDLE hp = CreateNamedPipeA(
+        srv->address,
+        PIPE_ACCESS_DUPLEX,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, NULL);
+    if (hp == INVALID_HANDLE_VALUE) return 0;
+
     while (!srv->stop) {
-        HANDLE hp = CreateNamedPipeA(
-            srv->address,
-            PIPE_ACCESS_DUPLEX,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            4, 65536, 65536, 0, NULL);
-        if (hp == INVALID_HANDLE_VALUE) break;
         BOOL ok = ConnectNamedPipe(hp, NULL) ? TRUE : (GetLastError() == ERROR_PIPE_CONNECTED);
         if (ok && !srv->stop) {
             wire_req_hdr rq;
@@ -409,10 +410,10 @@ static DWORD WINAPI win_server_loop(LPVOID arg) {
                 free(in_buf);
             }
             FlushFileBuffers(hp);
-            DisconnectNamedPipe(hp);
         }
-        CloseHandle(hp);
+        DisconnectNamedPipe(hp);
     }
+    CloseHandle(hp);
     return 0;
 }
 
@@ -482,10 +483,17 @@ int afw_ipc_call_remote(const char *endpoint_address, uint32_t code,
         use_shm = 1;
     }
 
-    hp = CreateFileA(endpoint_address, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
-    if (hp == INVALID_HANDLE_VALUE) {
-        if (GetLastError() == ERROR_PIPE_BUSY && WaitNamedPipeA(endpoint_address, 2000)) {
+    hp = INVALID_HANDLE_VALUE;
+    {
+        int tries;
+        for (tries = 0; tries < 20; tries++) {
             hp = CreateFileA(endpoint_address, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+            if (hp != INVALID_HANDLE_VALUE) break;
+            if (GetLastError() == ERROR_PIPE_BUSY) {
+                WaitNamedPipeA(endpoint_address, 500);
+                continue;
+            }
+            break;
         }
     }
     if (hp == INVALID_HANDLE_VALUE) {
