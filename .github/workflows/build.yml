@@ -228,6 +228,13 @@ jobs:
           javac --release 8 -d out/frame_profile_test framework/java/com/afw/AfwFrameProfile.java tools/AfwFrameProfileTest.java
           java -cp out/frame_profile_test com.afw.AfwFrameProfileTest
 
+      - name: "A3 scaled software fill pixel parity and JVM timing"
+        run: |
+          ANDROID_JAR=$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/platforms" -name android.jar -type f | sort -V | tail -n 1)
+          CP="out/res_stubs_cls:out/fw_cls:$ANDROID_JAR"
+          javac --release 8 -cp "$CP" -d out/res_test_cls tools/ScaledRectTest.java
+          java -Xmx128m -cp "out/res_test_cls:$CP" ScaledRectTest
+
   # Gate G1 experiment: static scan of the real bionic libc.so.
   # The extracted Android files are NOT uploaded (licensing): only the report.
   bionic-probe:

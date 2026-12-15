@@ -671,6 +671,24 @@ public class Canvas {
             return;
         }
         if (!isTranslateOnly()) {
+            // Axis-aligned scale (including reflection) keeps vertical edges
+            // vertical. Match drawPath's inclusive X spans and half-open Y
+            // pixel centers, including its generation bump on clipped fills.
+            if (m01 == 0f && m10 == 0f && p.getStyle() == Paint.Style.FILL) {
+                int color = p.getColor();
+                if ((color >>> 24) == 0) return;
+                float ax = mapX(l, t), bx = mapX(r, b);
+                float ay = mapY(l, t), by = mapY(r, b);
+                if (ax != bx && ay != by && Float.isFinite(ax) && Float.isFinite(bx)
+                        && Float.isFinite(ay) && Float.isFinite(by) && mH < (1 << 23)) {
+                    int left = (int) Math.ceil(Math.min(ax, bx) - 0.5f);
+                    int right = (int) Math.floor(Math.max(ax, bx) + 0.5f);
+                    int top = (int) Math.ceil((double) Math.min(ay, by) - 0.5);
+                    int bottom = (int) Math.ceil((double) Math.max(ay, by) - 0.5);
+                    fillRaw(left, top, right, bottom, color, true);
+                    return;
+                }
+            }
             Path rectPath = new Path();
             rectPath.moveTo(l, t);
             rectPath.lineTo(r, t);
@@ -697,13 +715,20 @@ public class Canvas {
     }
 
     private void fillRaw(int x0, int y0, int x1, int y1, int color) {
+        fillRaw(x0, y0, x1, y1, color, false);
+    }
+
+    private void fillRaw(int x0, int y0, int x1, int y1, int color, boolean bumpIfClipped) {
         int a = (color >>> 24) & 0xFF;
         if (a == 0) return;
         x0 = Math.max(Math.max(0, mClipL), x0);
         y0 = Math.max(Math.max(0, mClipT), y0);
         x1 = Math.min(Math.min(mW, mClipR), x1);
         y1 = Math.min(Math.min(mH, mClipB), y1);
-        if (x0 >= x1 || y0 >= y1) return;
+        if (x0 >= x1 || y0 >= y1) {
+            if (bumpIfClipped) bumpTarget();
+            return;
+        }
         for (int y = y0; y < y1; y++) {
             int row = y * mW;
             if (a == 255) Arrays.fill(mPixels, row + x0, row + x1, color);
