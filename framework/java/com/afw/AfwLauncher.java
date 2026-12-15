@@ -550,6 +550,7 @@ public final class AfwLauncher {
 
     public static int launch(String apkPath, String dataDirPath, String compatJarPath) {
         java.util.List<ZipFile> splitZips = new java.util.ArrayList<>();
+        AfwStartupProfiler prof = new AfwStartupProfiler();
         try {
             // Ensure sun.nio.fs.UnixFileSystem always sees a Unix-absolute user.dir.
             String curUserDir = System.getProperty("user.dir");
@@ -572,6 +573,7 @@ public final class AfwLauncher {
             libDir.mkdirs(); arm64Dir.mkdirs(); dexDir.mkdirs();
             AfwKeyStoreProvider.install(sDataDir);
 
+            long tInspect0 = AfwStartupProfiler.nowNs();
             java.util.List<String> apkList = resolveApkBundle(apkPath, splitsDir);
             if (apkList.isEmpty()) {
                 System.err.println("[afw] FAIL: no APK found in " + apkPath);
@@ -583,17 +585,66 @@ public final class AfwLauncher {
             int nLibs = 0;
             int nExtraDex = 0;
             sApkZip = new ZipFile(apkList.get(0));
-            for (int i = 0; i < apkList.size(); i++) {
-                ZipFile zf = (i == 0) ? sApkZip : new ZipFile(apkList.get(i));
-                if (i > 0) splitZips.add(zf);
-                if (zf.getEntry("classes.dex") != null) dexClassPaths.add(apkList.get(i));
-                java.util.List<String> extras = new java.util.ArrayList<>();
-                nLibs += extractNativeAndMultiDex(zf, i, libDir, arm64Dir, dexDir, extras);
-                nExtraDex += extras.size();
-                dexClassPaths.addAll(extras);
-                byte[] arsc = readZipEntry(zf, "resources.arsc");
-                if (arsc != null) arscTables.add(arsc);
+            prof.setApkInspectMs(AfwStartupProfiler.elapsedMs(tInspect0));
+
+            long tExtract0 = AfwStartupProfiler.nowNs();
+            boolean extractCacheHit = false;
+            java.util.List<String> cachedFontEntries = null;
+            if (apkList.size() == 1) {
+                String fp = AfwApkCache.computeApkFingerprint(apkList.get(0));
+                AfwApkCache.CacheResult cr = AfwApkCache.tryRestore(sDataDir, fp, sArm64Libs);
+                if (cr.hit) {
+                    extractCacheHit = true;
+                    if (sApkZip.getEntry("classes.dex") != null) dexClassPaths.add(apkList.get(0));
+                    nLibs = cr.nativeLibCount;
+                    nExtraDex = cr.extraDexPaths.size();
+                    dexClassPaths.addAll(cr.extraDexPaths);
+                    cachedFontEntries = cr.fontEntries;
+                    byte[] arsc = readZipEntry(sApkZip, "resources.arsc");
+                    if (arsc != null) arscTables.add(arsc);
+                } else {
+                    if (sApkZip.getEntry("classes.dex") != null) dexClassPaths.add(apkList.get(0));
+                    java.util.List<String> extras = new java.util.ArrayList<>();
+                    nLibs += extractNativeAndMultiDex(sApkZip, 0, libDir, arm64Dir, dexDir, extras);
+                    nExtraDex += extras.size();
+                    dexClassPaths.addAll(extras);
+                    byte[] arsc = readZipEntry(sApkZip, "resources.arsc");
+                    if (arsc != null) arscTables.add(arsc);
+                    java.util.List<String> x64List = new java.util.ArrayList<>();
+                    File[] x64Files = libDir.listFiles();
+                    if (x64Files != null) {
+                        for (File xf : x64Files) if (xf.isFile()) x64List.add(xf.getPath());
+                    }
+                    java.util.List<String> fontNames = new java.util.ArrayList<>();
+                    Enumeration<? extends ZipEntry> fen = sApkZip.entries();
+                    while (fen.hasMoreElements()) {
+                        ZipEntry fe = fen.nextElement();
+                        if (fe.isDirectory()) continue;
+                        String fl = fe.getName().toLowerCase(java.util.Locale.ROOT);
+                        if ((fl.endsWith(".ttf") || fl.endsWith(".otf"))
+                                && (fl.startsWith("res/font/") || fl.startsWith("assets/"))) {
+                            fontNames.add(fe.getName());
+                        }
+                    }
+                    cachedFontEntries = fontNames;
+                    AfwApkCache.saveStamp(sDataDir, fp, x64List, sArm64Libs, extras, fontNames);
+                }
+            } else {
+                for (int i = 0; i < apkList.size(); i++) {
+                    ZipFile zf = (i == 0) ? sApkZip : new ZipFile(apkList.get(i));
+                    if (i > 0) splitZips.add(zf);
+                    if (zf.getEntry("classes.dex") != null) dexClassPaths.add(apkList.get(i));
+                    java.util.List<String> extras = new java.util.ArrayList<>();
+                    nLibs += extractNativeAndMultiDex(zf, i, libDir, arm64Dir, dexDir, extras);
+                    nExtraDex += extras.size();
+                    dexClassPaths.addAll(extras);
+                    byte[] arsc = readZipEntry(zf, "resources.arsc");
+                    if (arsc != null) arscTables.add(arsc);
+                }
             }
+            prof.setZipExtractMs(AfwStartupProfiler.elapsedMs(tExtract0), extractCacheHit);
+
+            long tRes0 = AfwStartupProfiler.nowNs();
             if (!arscTables.isEmpty()) {
                 AfwAxml.parseResourcesArscAll(arscTables, sResStrings, sResInts, sResNames, sResTypes,
                     sResStringArrays, sResIntArrays, sResStyles, sResTypeNames);
@@ -606,12 +657,13 @@ public final class AfwLauncher {
 
             byte[] manifestBytes = readZipEntry(sApkZip, "AndroidManifest.xml");
             sManifest = AfwAxml.parseManifest(manifestBytes, sResStrings, sResInts, sResTypes);
+            prof.setResourceLoadMs(AfwStartupProfiler.elapsedMs(tRes0));
             System.out.println("[afw] APK package:  " + sManifest.packageName);
             System.out.println("[afw] APK label:    " + sManifest.appLabel);
             System.out.println("[afw] APK activity: " + sManifest.mainActivity);
             System.out.println("[afw] Native libs:  " + nLibs + " (arm64=" + sArm64Libs.size() +
                 ", dex=" + (1 + nExtraDex) + ", providers=" + sManifest.providers.size() +
-                ", styles=" + sResStyles.size() + ")");
+                ", styles=" + sResStyles.size() + ", cache=" + (extractCacheHit ? "hit" : "cold") + ")");
 
             if (sManifest.mainActivity == null) {
                 System.err.println("[afw] FAIL: no launchable Activity found in AndroidManifest.xml");
@@ -630,8 +682,22 @@ public final class AfwLauncher {
             int gfxRc = 0;
             try { gfxRc = AfwHost.gfxInit(width, height); } catch (Throwable ignored) {}
             boolean gpuActive = (gfxRc > 0);
-            int nApkFonts = registerApkFonts(sApkZip);
-            for (ZipFile sz : splitZips) nApkFonts += registerApkFonts(sz);
+            if (gpuActive) AfwModuleRegistry.markReady(AfwModuleRegistry.Module.GPU_D2D);
+            int nApkFonts = 0;
+            if (cachedFontEntries != null) {
+                for (String fname : cachedFontEntries) {
+                    byte[] fbytes = readZipEntry(sApkZip, fname);
+                    if (fbytes != null && fbytes.length >= 12) {
+                        try {
+                            if (AfwHost.gfxRegisterFont(fname, fbytes) == 0) nApkFonts++;
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            } else {
+                nApkFonts = registerApkFonts(sApkZip);
+                for (ZipFile sz : splitZips) nApkFonts += registerApkFonts(sz);
+            }
+            if (nApkFonts > 0) AfwModuleRegistry.markReady(AfwModuleRegistry.Module.FONT_CACHES);
             String gfxName = "software";
             try {
                 String n = AfwHost.gfxGetBackendName();
@@ -876,6 +942,9 @@ public final class AfwLauncher {
                 a.dispatchStop();
                 a.dispatchDestroy();
             }
+            prof.printSummary(sResStrings.size(), sResStyles.size(), sContentProviders.size(), sRunningServices.size());
+            System.out.println(AfwModuleRegistry.formatReport());
+            AfwModuleRegistry.shutdownAll();
             sApplication.onTerminate();
             long[] hm = new long[6];
             if (AfwHost.getMetrics(hm) == 0) {

@@ -1338,3 +1338,80 @@ int afw_vma_is_writable(uint64_t addr, uint64_t len) {
     UNLOCK();
     return 1;
 }
+
+static void insert_top8(uint64_t top[8], uint32_t *cnt, uint64_t val) {
+    uint32_t i, n = *cnt;
+    if (val == 0) return;
+    if (n < 8) {
+        top[n++] = val;
+        *cnt = n;
+    } else if (val <= top[7]) {
+        return;
+    } else {
+        top[7] = val;
+    }
+    for (i = n - 1; i > 0 && top[i] > top[i - 1]; i--) {
+        uint64_t t = top[i];
+        top[i] = top[i - 1];
+        top[i - 1] = t;
+    }
+}
+
+void afw_vma_collect_mem_stats(afw_vma_mem_stats *out) {
+    size_t i, j;
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    LOCK();
+    out->alloc_count = g_n;
+    out->vma_meta_bytes = g_cap * sizeof *g_a;
+    for (i = 0; i < g_n; i++) {
+        const winalloc *w = &g_a[i];
+        uint64_t alloc_commit = 0;
+        out->vma_meta_bytes += w->cap * sizeof *w->ext;
+        out->extent_count += w->next;
+        if (!w->owned) {
+            out->adopted_elf_bytes += w->mapped_bytes;
+            continue;
+        }
+        if (w->kind == VMA_FILEMAP || w->kind == VMA_FILEMAP_EMPTY) {
+            out->filemap_reserved_bytes += w->size;
+            out->filemap_mapped_bytes += w->mapped_bytes;
+            continue;
+        }
+        out->anon_reserved_bytes += w->size;
+        for (j = 0; j < w->next; j++) {
+            unsigned char st = w->ext[j].state;
+            uint64_t len = w->ext[j].end - w->ext[j].start;
+            if ((st & (P_MAPPED | P_COMMIT)) == (P_MAPPED | P_COMMIT)) {
+                out->anon_committed_bytes += len;
+                alloc_commit += len;
+                if (st & LNX_PROT_EXEC) out->anon_exec_committed_bytes += len;
+                else if (st & LNX_PROT_WRITE) out->anon_rw_committed_bytes += len;
+            }
+        }
+        insert_top8(out->top_anon_commit_bytes, &out->top_anon_count, alloc_commit);
+    }
+    UNLOCK();
+}
+
+void afw_vma_print_mem_profile(void) {
+    afw_vma_mem_stats st;
+    uint32_t i;
+    afw_vma_collect_mem_stats(&st);
+    printf("[afw] mem_profile: anon_commit_mb=%.1f anon_rsv_mb=%.1f anon_rw_mb=%.1f "
+           "anon_exec_mb=%.1f filemap_mb=%.1f elf_mb=%.1f vma_meta_kb=%.1f "
+           "allocs=%zu extents=%zu top_anon_mb=[",
+           st.anon_committed_bytes / (1024.0 * 1024.0),
+           st.anon_reserved_bytes / (1024.0 * 1024.0),
+           st.anon_rw_committed_bytes / (1024.0 * 1024.0),
+           st.anon_exec_committed_bytes / (1024.0 * 1024.0),
+           st.filemap_mapped_bytes / (1024.0 * 1024.0),
+           st.adopted_elf_bytes / (1024.0 * 1024.0),
+           st.vma_meta_bytes / 1024.0,
+           st.alloc_count,
+           st.extent_count);
+    for (i = 0; i < st.top_anon_count; i++) {
+        printf("%s%.1f", i ? "," : "", st.top_anon_commit_bytes[i] / (1024.0 * 1024.0));
+    }
+    printf("]\n");
+}

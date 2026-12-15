@@ -975,8 +975,18 @@ static void probe_log_syscall(int64_t nr, const int64_t *a) {
     }
 }
 
+static void (*g_exit_cb)(void);
+static volatile long g_exit_cb_ran;
+
+void afw_syscall_set_exit_cb(void (*on_exit)(void)) {
+    g_exit_cb = on_exit;
+}
+
 void afw_syscall_probe_summary(void) {
     int op;
+    if (g_exit_cb && atomic_inc_long(&g_exit_cb_ran) == 0) {
+        g_exit_cb();
+    }
     if (!afw_syscall_probe_log || g_probe_summary_printed) return;
     g_probe_summary_printed = 1;
     printf("\n=== G2-1 Syscall Probe Summary ===\n");

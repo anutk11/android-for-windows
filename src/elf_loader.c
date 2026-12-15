@@ -18,6 +18,7 @@
 #include "platform.h"
 #include "sha256.h"
 #include "tls_static.h"
+#include "startup_prof.h"
 #include "vma.h"
 
 #include <stdio.h>
@@ -713,6 +714,8 @@ static int load_inner(const char *path, afw_lib *lib, int verbose) {
     lib->size = (size_t)(hi - lo);
     /* The stub area for patched syscalls sits right after the library, so a
      * call rel32 from any code in it always reaches its stub. */
+    {
+    uint64_t map_t0 = afw_prof_now_us();
     lib->base = (unsigned char *)afw_mem_alloc(lib->size + AFW_STUB_RESERVE);
     lib->stub_area = lib->base ? lib->base + lib->size : NULL;
     if (!lib->base) { fprintf(stderr, "error: out of memory\n"); free(file); return -1; }
@@ -743,6 +746,8 @@ static int load_inner(const char *path, afw_lib *lib, int verbose) {
                    (unsigned long long)ph[i].p_vaddr, (unsigned long long)ph[i].p_memsz,
                    (ph[i].p_flags & PF_R) ? 'R' : '-', (ph[i].p_flags & PF_W) ? 'W' : '-',
                    (ph[i].p_flags & PF_X) ? 'X' : '-');
+    }
+    afw_prof_add_us(AFW_PROF_ELF_MAP, afw_prof_now_us() - map_t0);
     }
     free(file); /* everything we need is now in memory */
 
@@ -910,6 +915,8 @@ static int load_inner(const char *path, afw_lib *lib, int verbose) {
     }
 
     /* 5. Relocate ---------------------------------------------------- */
+    {
+    uint64_t reloc_t0 = afw_prof_now_us();
     if (skip_relocs) {
         fprintf(stderr, "note: packed relocations present: relocation skipped (measurement mode)\n");
         relr = NULL; rela = NULL; android_rela = NULL; jmprel = NULL;
@@ -930,6 +937,8 @@ static int load_inner(const char *path, afw_lib *lib, int verbose) {
     }
     if (jmprel && apply_rela(lib, jmprel, pltrelsz / sizeof(Elf64_Rela), symaddr, imp_ifunc) != 0) {
         free(symaddr); free(imp_ifunc); free(pageprot); return -1;
+    }
+    afw_prof_add_us(AFW_PROF_ELF_RELOC, afw_prof_now_us() - reloc_t0);
     }
     free(symaddr); free(imp_ifunc);
 
@@ -1085,7 +1094,11 @@ static int load_inner(const char *path, afw_lib *lib, int verbose) {
                 }
             }
             {
+                uint64_t patch_t0 = afw_prof_now_us();
                 int prc = afw_patch_code(cr, ncr, lib->stub_area, AFW_STUB_RESERVE, &pc, &lib->patch, verbose);
+                uint64_t patch_dt = afw_prof_now_us() - patch_t0;
+                afw_prof_add_us(AFW_PROF_ELF_PATCH, patch_dt);
+                afw_prof_record_lib(lib->soname ? lib->soname : path, 0, 0, patch_dt);
                 lib->load_prot = NULL; lib->load_npages = 0;   /* pageprot is freed below */
                 if (prc < 0) {
                     fprintf(stderr, "error: could not patch %s safely; refusing to run it\n", path);
@@ -1187,12 +1200,16 @@ static int lib_finish(afw_lib *lib, int verbose) {
     if (!afw_load_patch_only) {
         /* 6b. Static TLS layout is final now: every thread block, including this
          *     thread's, gets the relocated .tdata images. Before any library code. */
-        if (afw_tls_static_finish() != 0) { free(pageprot); return -1; }
-        /* Dynamic PT_TLS (dlopen after startup): copy relocated .tdata and publish. */
-        if (afw_tls_is_dynamic_module(lib->tls_module) &&
-            afw_tls_dynamic_finalize(lib->tls_module) != 0) {
-            free(pageprot);
-            return -1;
+        {
+            uint64_t tls_t0 = afw_prof_now_us();
+            if (afw_tls_static_finish() != 0) { free(pageprot); return -1; }
+            /* Dynamic PT_TLS (dlopen after startup): copy relocated .tdata and publish. */
+            if (afw_tls_is_dynamic_module(lib->tls_module) &&
+                afw_tls_dynamic_finalize(lib->tls_module) != 0) {
+                free(pageprot);
+                return -1;
+            }
+            afw_prof_add_us(AFW_PROF_TLS_INIT, afw_prof_now_us() - tls_t0);
         }
 
         /* 6c. IFUNC resolvers (this library's and imported ones): the first

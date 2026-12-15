@@ -26,6 +26,8 @@
 #include "win_host.h"
 #include "net.h"
 #include "gfx_backend.h"
+#include "startup_prof.h"
+#include "module_lifecycle.h"
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -37,6 +39,23 @@
 #endif
 
 #define AFW_VERSION "0.5.0-ART"
+
+static int lazy_net_init_cb(void *ud) {
+    (void)ud;
+    return afw_net_init();
+}
+
+static int lazy_net_syscall(int64_t nr, const int64_t *args, int64_t *ret_out) {
+    if (afw_module_acquire(AFW_MOD_NETWORK) != 0) return 0;
+    return afw_net_syscall(nr, args, ret_out);
+}
+
+static void apk_exit_telemetry(void) {
+    afw_prof_print_summary();
+    afw_vma_print_mem_profile();
+    afw_module_print_report();
+    afw_module_shutdown_all();
+}
 
 /* Signatures of the test library's functions (Android = System V ABI). */
 typedef const char *(SYSV *greeting_fn)(void);
@@ -885,6 +904,7 @@ int main(int argc, char **argv) {
     int parse_start = 2;
 
     setvbuf(stdout, NULL, _IONBF, 0); /* never lose output on a crash */
+    afw_prof_mark_start();
     afw_crash_init();
     afw_host_mark_process_start();
     printf("Android-for-Windows loader %s\n", AFW_VERSION);
@@ -981,7 +1001,8 @@ int main(int argc, char **argv) {
     if (afw_check_security() != 0) return 1;
     if (afw_tls_init() != 0) return 1;
     afw_syscall_set_gs_ops(afw_tls_set_art_gs, afw_tls_get_art_gs);
-    if (afw_net_init() == 0) afw_syscall_set_net_cb(afw_net_syscall);
+    afw_module_register(AFW_MOD_NETWORK, lazy_net_init_cb, NULL, NULL);
+    afw_syscall_set_net_cb(lazy_net_syscall);
     if (apk_path) {
         afw_load_enable_art_gs = 1;
     }
@@ -1132,6 +1153,7 @@ int main(int argc, char **argv) {
             pargv[2] = virt_fw;
             pargv[3] = virt_apk;
             pargv[4] = NULL;
+            afw_syscall_set_exit_cb(apk_exit_telemetry);
             afw_exec(&lib, 4, pargv, penvp);
         }
         fprintf(stderr, "error: could not start APK launcher\n");
