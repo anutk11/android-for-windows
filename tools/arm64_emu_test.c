@@ -2920,9 +2920,18 @@ int main(void) {
                         uint64_t r = 0;
                         afw_arm64_set_jit(jit);
                         memset(out, 0x55, sizeof out);
+                        uint64_t b0, j0, i0, b1, j1, i1;
+                        uint32_t used, cap;
+                        afw_arm64_get_stats(&b0, &j0, &i0, &used, &cap);
                         check("ARM64 EXT byte window, alias and upper-half clearing",
                             afw_arm64_exec((uint64_t)(uintptr_t)code, args, NULL, NULL, NULL, &r, NULL) == 0 &&
                             !memcmp(out, expected, sizeof out));
+                        afw_arm64_get_stats(&b1, &j1, &i1, &used, &cap);
+                        check("EXT five-instruction path uses the selected engine exclusively",
+                              jit ? (j1-j0 == 5 && i1 == i0) : (i1-i0 == 5 && j1 == j0));
+                        if (code[2] == 0x6E047901u)
+                            printf("EXT 0x6e047901 jit=%d native=%llu interpreted=%llu\n",
+                                   jit, (unsigned long long)(j1-j0), (unsigned long long)(i1-i0));
                     }
                 }
             }

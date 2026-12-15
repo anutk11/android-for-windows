@@ -1047,6 +1047,35 @@ static int translate_insn(x64_buf *b, uint64_t pc, uint32_t insn,
         }
     }
 
+    /* EXT: extract a byte window without requiring SSSE3 PALIGNR.
+     * Snapshot both sources before the store, including Vd == Vm. */
+    if ((insn & 0xBFE08400u) == 0x2E000000u) {
+        unsigned q = (insn >> 30) & 1u, off = (insn >> 11) & 15u;
+        unsigned rn = (insn >> 5) & 31u, rm = (insn >> 16) & 31u, rd = insn & 31u;
+        if (!q && off >= 8) return TR_FALLBACK;
+        EMIT_INC_STEP();
+        e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x6F); e8(b, 0x85); e32(b, (uint32_t)OFF_VREG(rn));
+        if (off) {
+            e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x6F); e8(b, 0x8D); e32(b, (uint32_t)OFF_VREG(rm));
+            if (!q) {
+                /* PUNPCKLQDQ xmm0,xmm1: concatenate the low halves. */
+                e8(b, 0x66); e8(b, 0x0F); e8(b, 0x6C); e8(b, 0xC1);
+            }
+            /* PSRLDQ xmm0,off */
+            e8(b, 0x66); e8(b, 0x0F); e8(b, 0x73); e8(b, 0xD8); e8(b, (uint8_t)off);
+            if (q) {
+                /* PSLLDQ xmm1,16-off; POR xmm0,xmm1 */
+                e8(b, 0x66); e8(b, 0x0F); e8(b, 0x73); e8(b, 0xF9); e8(b, (uint8_t)(16u-off));
+                e8(b, 0x66); e8(b, 0x0F); e8(b, 0xEB); e8(b, 0xC1);
+            }
+        }
+        if (!q) { /* MOVQ xmm0,xmm0 clears the upper half. */
+            e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x7E); e8(b, 0xC0);
+        }
+        e8(b, 0xF3); e8(b, 0x0F); e8(b, 0x7F); e8(b, 0x85); e32(b, (uint32_t)OFF_VREG(rd));
+        return TR_OK;
+    }
+
     /* 21. 128-bit NEON SIMD 3-same via native SSE2 (Q=1: FADD/FSUB/FMUL/FDIV .4S/.2D, ADD/SUB .16B/.8H/.4S/.2D, AND/ORR/EOR .16B) */
     if ((insn & 0xDF200400u) == 0x4E200400u) { /* Q == 1 */
         int U = (int)((insn >> 29) & 1u), size = (int)((insn >> 22) & 3u);
