@@ -61,8 +61,8 @@ public class WebSettings {
     public boolean getAllowFileAccess() { return mAllowFileAccess; }
     public void setAllowContentAccess(boolean allow) { mAllowContentAccess = allow; }
     public boolean getAllowContentAccess() { return mAllowContentAccess; }
-    public void setAllowFileAccessFromFileURLs(boolean flag) {}
-    public void setAllowUniversalAccessFromFileURLs(boolean flag) {}
+    public void setAllowFileAccessFromFileURLs(boolean flag) { mAllowFileFromFileUrls = flag; }
+    public void setAllowUniversalAccessFromFileURLs(boolean flag) { mAllowUniversalFromFileUrls = flag; }
     public void setSupportZoom(boolean support) { mSupportZoom = support; }
     public boolean supportZoom() { return mSupportZoom; }
     public void setBuiltInZoomControls(boolean enabled) { mBuiltInZoom = enabled; }
@@ -103,18 +103,38 @@ public class WebSettings {
     public void setLayoutAlgorithm(LayoutAlgorithm l) { if (l != null) mLayoutAlgorithm = l; }
     public LayoutAlgorithm getLayoutAlgorithm() { return mLayoutAlgorithm; }
     public enum RenderPriority { NORMAL, HIGH, LOW }
+    @Deprecated public enum ZoomDensity { FAR, MEDIUM, CLOSE }
+    @Deprecated public enum PluginState { ON, ON_DEMAND, OFF }
+    @Deprecated public enum TextSize { SMALLEST, SMALLER, NORMAL, LARGER, LARGEST }
 
     private int mForceDark = FORCE_DARK_AUTO;
     private boolean mAlgorithmicDarkening = false;
     private boolean mOffscreenPreRaster = false;
     private int mDisabledActionModeMenuItems = 0;
     private String mStandardFontFamily = "sans-serif";
+    private String mFixedFontFamily = "monospace";
+    private String mSansSerifFontFamily = "sans-serif";
+    private String mSerifFontFamily = "serif";
+    private String mCursiveFontFamily = "cursive";
+    private String mFantasyFontFamily = "fantasy";
     private int mDefaultFixedFontSize = 13;
     private int mMinimumLogicalFontSize = 8;
+    private boolean mAllowFileFromFileUrls = false;
+    private boolean mAllowUniversalFromFileUrls = false;
+    private boolean mSavePassword = false;
+    private boolean mSmoothTransition = false;
+    private boolean mLightTouch = false;
+    private String mDatabasePath = "";
+    private ZoomDensity mDefaultZoom = ZoomDensity.MEDIUM;
+    private PluginState mPluginState = PluginState.OFF;
+    private TextSize mTextSize = TextSize.NORMAL;
 
+    public boolean getAllowFileAccessFromFileURLs() { return mAllowFileFromFileUrls; }
+    public boolean getAllowUniversalAccessFromFileURLs() { return mAllowUniversalFromFileUrls; }
     public void setSaveFormData(boolean save) {}
     public boolean getSaveFormData() { return false; }
-    public void setSavePassword(boolean save) {}
+    @Deprecated public void setSavePassword(boolean save) { mSavePassword = save; }
+    @Deprecated public boolean getSavePassword() { return mSavePassword; }
     public void setNeedInitialFocus(boolean flag) {}
     public void setForceDark(int forceDark) { mForceDark = forceDark; }
     public int getForceDark() { return mForceDark; }
@@ -126,10 +146,33 @@ public class WebSettings {
     public int getDisabledActionModeMenuItems() { return mDisabledActionModeMenuItems; }
     public void setStandardFontFamily(String font) { if (font != null) mStandardFontFamily = font; }
     public String getStandardFontFamily() { return mStandardFontFamily; }
+    public void setFixedFontFamily(String font) { if (font != null) mFixedFontFamily = font; }
+    public String getFixedFontFamily() { return mFixedFontFamily; }
+    public void setSansSerifFontFamily(String font) { if (font != null) mSansSerifFontFamily = font; }
+    public String getSansSerifFontFamily() { return mSansSerifFontFamily; }
+    public void setSerifFontFamily(String font) { if (font != null) mSerifFontFamily = font; }
+    public String getSerifFontFamily() { return mSerifFontFamily; }
+    public void setCursiveFontFamily(String font) { if (font != null) mCursiveFontFamily = font; }
+    public String getCursiveFontFamily() { return mCursiveFontFamily; }
+    public void setFantasyFontFamily(String font) { if (font != null) mFantasyFontFamily = font; }
+    public String getFantasyFontFamily() { return mFantasyFontFamily; }
     public void setDefaultFixedFontSize(int size) { mDefaultFixedFontSize = size; }
     public int getDefaultFixedFontSize() { return mDefaultFixedFontSize; }
     public void setMinimumLogicalFontSize(int size) { mMinimumLogicalFontSize = size; }
     public int getMinimumLogicalFontSize() { return mMinimumLogicalFontSize; }
+    @Deprecated public void setDatabasePath(String databasePath) { mDatabasePath = databasePath != null ? databasePath : ""; }
+    @Deprecated public String getDatabasePath() { return mDatabasePath; }
+    @Deprecated public void setGeolocationDatabasePath(String databasePath) {}
+    @Deprecated public void setDefaultZoom(ZoomDensity zoom) { if (zoom != null) mDefaultZoom = zoom; }
+    @Deprecated public ZoomDensity getDefaultZoom() { return mDefaultZoom; }
+    @Deprecated public void setPluginState(PluginState state) { if (state != null) mPluginState = state; }
+    @Deprecated public PluginState getPluginState() { return mPluginState; }
+    @Deprecated public void setTextSize(TextSize t) { if (t != null) mTextSize = t; }
+    @Deprecated public TextSize getTextSize() { return mTextSize; }
+    @Deprecated public void setEnableSmoothTransition(boolean enable) { mSmoothTransition = enable; }
+    @Deprecated public boolean enableSmoothTransition() { return mSmoothTransition; }
+    @Deprecated public void setLightTouchEnabled(boolean enabled) { mLightTouch = enabled; }
+    @Deprecated public boolean getLightTouchEnabled() { return mLightTouch; }
     @Deprecated public void setRenderPriority(RenderPriority priority) {}
     public void setUserAgentString(String ua) { mUserAgent = (ua != null && !ua.isEmpty()) ? ua : DEFAULT_UA; }
     public String getUserAgentString() { return mUserAgent; }
