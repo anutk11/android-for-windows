@@ -1386,8 +1386,8 @@ static bool arm64_delete_ref(Arm64ReferenceCall *ctx, uint64_t ref) {
     return false;
 }
 
-/* Bootstrap identities are VM-wide. Initialize once on the launcher
- * thread before any app runs, publish only a complete immutable cache.
+/* Bootstrap identities are VM-wide. Initialize on the first ARM64
+ * type lookup, publish only a complete immutable cache.
  * The launcher owns one VM and exits the process at shutdown; these
  * twelve global references live for that VM's lifetime. Never expose
  * cache handles to guest code or mix them with app class-loader lookup. */
@@ -1409,7 +1409,7 @@ static bool arm64_init_bootstrap(JNIEnv *env) {
         if (local) env->DeleteLocalRef(local);
         if (!entry.ref || env->ExceptionCheck()) {
             // Roll back every partial entry; the optional cache must not
-            // prevent startup. The caller clears/reports the init exception.
+            // prevent local lookup. The caller clears/reports the init exception.
             for (auto &old : g_arm64_bootstrap) {
                 if (old.ref) env->DeleteGlobalRef(old.ref);
                 old.ref = nullptr;
@@ -1421,13 +1421,24 @@ static bool arm64_init_bootstrap(JNIEnv *env) {
 }
 
 static jclass arm64_bootstrap_class(JNIEnv *env, const char *name, bool *local) {
+    // Never consume an exception that belongs to the calling application.
+    *local = true;
+    if (env->ExceptionCheck()) return nullptr;
+    static std::once_flag once;
+    std::call_once(once, [env] {
+        if (!arm64_init_bootstrap(env)) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            std::fprintf(stderr, "[afw] WARN: ARM64 bootstrap cache unavailable; using local lookup\n");
+        } else {
+            std::printf("[afw] ARM64 bootstrap cache: 12 classes\n");
+        }
+    });
     for (const auto &entry : g_arm64_bootstrap) {
         if (entry.ref && std::strcmp(entry.name, name) == 0) {
             *local = false;
             return entry.ref;
         }
     }
-    *local = true;
     return env->FindClass(name);
 }
 
@@ -4172,11 +4183,6 @@ int main(int argc, char **argv) {
                                  static_cast<jint>(sizeof(arm64_methods) / sizeof(arm64_methods[0]))) != 0) {
             if (env->ExceptionCheck()) env->ExceptionDescribe();
             env->ExceptionClear();
-        } else if (!arm64_init_bootstrap(env)) {
-            if (env->ExceptionCheck()) env->ExceptionClear();
-            std::fprintf(stderr, "[afw] WARN: ARM64 bootstrap cache unavailable; using local lookup\n");
-        } else {
-            std::printf("[afw] ARM64 bootstrap cache: 12 classes\n");
         }
     } else {
         env->ExceptionClear();
