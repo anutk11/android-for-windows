@@ -965,6 +965,17 @@ jobs:
           name: afw-windows
           path: pkg/**
 
+      - name: "A3: long native headless static idle (10/30/60 s; one-core CPU)"
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($seconds in @(10, 30, 60)) {
+            & .\out\win_host_test.exe "--idle-seconds=$seconds"
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          if ($failed) { throw "A3 long native idle target or measurement failed" }
+
   # 3. Publish a download link: Releases -> nightly
   release:
     needs: [windows, linux-asan, bionic-probe]
