@@ -201,6 +201,16 @@ jobs:
             "$TC/llvm-readelf" -dW "$f" | grep NEEDED
             "$TC/llvm-readelf" -dW "$f" | grep -q "libc++_shared.so" || { echo "$f missing DT_NEEDED libc++_shared.so"; exit 1; }
           done
+      - name: "Stage 1-2 Gate: Security, Services, Catalog & Regression Engine Unit Tests (required)"
+        run: |
+          ANDROID_JAR=$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/platforms" -name android.jar -type f | sort -V | tail -n 1)
+          mkdir -p out/sec_stubs_cls out/sec_test_cls
+          javac --release 8 -Xlint:-options -cp "out/res_stubs_cls:out/fw_cls:$ANDROID_JAR" -d out/sec_stubs_cls $(find tools/security_test/stubs -name '*.java')
+          javac --release 8 -Xlint:-options -cp "out/sec_stubs_cls:out/res_stubs_cls:out/fw_cls:out/compat_cls:$ANDROID_JAR" -d out/sec_test_cls tools/security_test/AfwSecurityTest.java tools/security_test/AfwServicesTest.java
+          java -cp "out/sec_test_cls:out/sec_stubs_cls:out/res_stubs_cls:out/fw_cls:out/compat_cls:$ANDROID_JAR" AfwSecurityTest
+          java -cp "out/sec_test_cls:out/sec_stubs_cls:out/res_stubs_cls:out/fw_cls:out/compat_cls:$ANDROID_JAR" AfwServicesTest
+          python3 -I tests/app-sweep/validate_catalog.py
+          python3 -I tests/app-sweep/test_regression_gate.py
       - uses: actions/upload-artifact@v4
         with:
           name: libhello
@@ -912,6 +922,29 @@ jobs:
             out/probe_shots/*.png
             out/probe_shots/baseline_report.json
           retention-days: 1
+          if-no-files-found: ignore
+      - name: "Stage 1 Gate: Stable Pinned Real-APK Regression Gate (12 verified apps, blocking)"
+        timeout-minutes: 10
+        shell: cmd
+        run: |
+          python -I tests\app-sweep\validate_catalog.py
+          if errorlevel 1 exit /b 1
+          python -I tests\app-sweep\test_regression_gate.py
+          if errorlevel 1 exit /b 1
+          python -I tests\app-sweep\run_regression_gate.py --mode gate --tier fast_gate --out-dir out\regression_gate --max-infra-skips 1
+          set rc=%errorlevel%
+          if exist out\regression_work rmdir /s /q out\regression_work
+          exit /b %rc%
+      - name: "Upload Stage 1 Regression Gate Report (no APKs)"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage1-regression-gate-report
+          path: |
+            out/regression_gate/regression_report.json
+            out/regression_gate/regression_summary.md
+            out/regression_gate/shots/*.png
+          retention-days: 7
           if-no-files-found: ignore
       - name: "G2-1 Probe (Items 2-5): Windows stack / NT_TIB / VEH / ExitThread probe (informational)"
         continue-on-error: true
