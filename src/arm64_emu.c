@@ -1208,8 +1208,10 @@ static int arm64_load_needed(arm64_lib *lib, const uint8_t *filebuf,
             }
         }
         if (dependency <= 0) {
-            fprintf(stderr, "[arm64] unresolved/cyclic DT_NEEDED: %s (parent=%s, rc=%d)\n",
-                    name, path, (int)dependency);
+            fprintf(stderr, "[arm64] unresolved/cyclic DT_NEEDED: %s (parent=%s, rc=%d) "
+                    "stage=DT_NEEDED cause=%s parent_elf=mapped-not-relocated "
+                    "JNI_OnLoad=not-started\n", name, path, (int)dependency,
+                    dependency == -3 ? "file-open" : "dependency-load");
             return -1;
         }
         lib->dependencies |= closure;

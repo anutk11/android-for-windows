@@ -2179,7 +2179,7 @@ static void test_legacy_provider(void) {
     graph_fixture(b,1,"libstdc++.so");
     if (!write_graph_fixture(root,b)) { check("write legacy consumer",0); goto done; }
     check("clear legacy provider config",afw_os_setenv(env,"")==0);
-    check("legacy dependency stays mandatory without provider",afw_arm64_load_with_needed(root)<0);
+    check("legacy dependency stays mandatory without provider",afw_arm64_load_with_needed(root)==-13);
     graph_fixture(b,0,NULL);
     /* A provider with the expected SONAME and a real symbol definition. */
     elf_put(b+152,112,8); elf_put(b+160,112,8);
