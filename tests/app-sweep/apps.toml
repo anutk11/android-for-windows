@@ -1,0 +1,1344 @@
+# Android for Windows — Pinned Pure-Bytecode App Compatibility Catalog (Stage 2)
+# Independently curated from official F-Droid signed index-v2.json.
+# Every entry is pinned to an immutable versionCode, exact byte size, and SHA-256.
+# No APKs are ever committed to this repository (Rule 5).
+
+# Official F-Droid mirrors tried in order (repo first, then archive fallback).
+mirrors = [
+  "https://f-droid.org/repo/",
+  "https://ftp.lysator.liu.se/pub/fdroid/repo/",
+  "https://mirrors.dotsrc.org/fdroid/repo/",
+  "https://ftp.fau.de/fdroid/repo/",
+  "https://f-droid.org/archive/",
+  "https://ftp.lysator.liu.se/pub/fdroid/archive/",
+  "https://mirrors.dotsrc.org/fdroid/archive/",
+  "https://ftp.fau.de/fdroid/archive/",
+]
+
+[[app]]
+id = "vanilla_music"
+package = "ch.blinkenlights.android.vanilla"
+name = "Vanilla Music"
+version = "1.3.2"
+version_code = 13200
+sha256 = "0150f08387032ed3d5a5952dbe13646bff2878f01c2c9267e6dc32ecb8747003"
+apk_size = 3712830
+file = "ch.blinkenlights.android.vanilla_13200.apk"
+download_url = "https://f-droid.org/repo/ch.blinkenlights.android.vanilla_13200.apk"
+source_url = "https://github.com/vanilla-music/vanilla"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 34
+native_abis = []
+categories = ["Java", "Media", "Filesystem"]
+tier = "fast_gate"
+known_limits = "Headless CI has no audio device hardware; verifies LibraryActivity render and media scanner init."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "game_2048"
+package = "org.secuso.privacyfriendly2048"
+name = "2048 (Privacy Friendly)"
+version = "1.4.2"
+version_code = 100
+sha256 = "02c799d3d582669daf2acf920093c68d2933f60aa937bb72fa2a805557233fe8"
+apk_size = 9294779
+file = "org.secuso.privacyfriendly2048_100.apk"
+download_url = "https://f-droid.org/repo/org.secuso.privacyfriendly2048_100.apk"
+source_url = "https://github.com/SecUSo/privacy-friendly-2048"
+license = "GPL-3.0-or-later"
+min_sdk = 21
+target_sdk = 34
+native_abis = []
+categories = ["Java", "AndroidX"]
+tier = "fast_gate"
+known_limits = "Scripted click+swipe interaction verifies board state pixel delta >= 0.5%."
+min_pixel_diff_pct = 0.5
+diff_pair = [0, 1]
+[[app.test_scenarios]]
+name = "board_before_swipe"
+args = ["--inject-click=35,710", "--inject-click=210,610", "--auto-exit=3000"]
+clean_data_after = true
+[[app.test_scenarios]]
+name = "board_after_swipe"
+args = ["--inject-click=35,710", "--inject-click=210,610", "--inject-swipe=90,420,330,420", "--inject-swipe=210,280,210,560", "--auto-exit=4500"]
+
+[[app]]
+id = "markor"
+package = "net.gsantner.markor"
+name = "Markor"
+version = "2026.10.0"
+version_code = 164
+sha256 = "c29412e02d03e4f0511746a1bcef48c6b73fc1f70c1024fbf04903b0b3f4c485"
+apk_size = 11849016
+file = "net.gsantner.markor_164.apk"
+download_url = "https://f-droid.org/repo/net.gsantner.markor_164.apk"
+source_url = "https://github.com/gsantner/markor"
+license = "Apache-2.0"
+min_sdk = 21
+target_sdk = 35
+native_abis = []
+categories = ["Java", "AndroidX", "WebView", "Filesystem"]
+tier = "fast_gate"
+known_limits = "Markdown/text editor launching IntroActivity."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "opencalculator"
+package = "com.darkempire78.opencalculator"
+name = "OpenCalc"
+version = "3.2.0"
+version_code = 53
+sha256 = "2642613868a8a80f0ce963a4863bc153e7281b97b3bbdf36ca92a99dded7134a"
+apk_size = 2359134
+file = "com.darkempire78.opencalculator_53.apk"
+download_url = "https://f-droid.org/repo/com.darkempire78.opencalculator_53.apk"
+source_url = "https://github.com/clementwzk/OpenCalc"
+license = "GPL-3.0-only"
+min_sdk = 21
+target_sdk = 34
+native_abis = []
+categories = ["Kotlin", "AndroidX"]
+tier = "fast_gate"
+known_limits = "Material 3 scientific calculator; lightweight reference app."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "gpstest"
+package = "com.android.gpstest.osmdroid"
+name = "GPSTest"
+version = "3.11.0"
+version_code = 24101
+sha256 = "88c1ac34eb2aff31a6bc6e1058dc1bb0be1323b80b6da456ca7238070323b117"
+apk_size = 3715101
+file = "com.android.gpstest.osmdroid_24101.apk"
+download_url = "https://f-droid.org/repo/com.android.gpstest.osmdroid_24101.apk"
+source_url = "https://github.com/barbeau/gpstest"
+license = "Apache-2.0"
+min_sdk = 24
+target_sdk = 36
+native_abis = []
+categories = ["Kotlin", "AndroidX", "Network"]
+tier = "fast_gate"
+known_limits = "GNSS diagnostic UI with LocationManager + map tiles."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "foss_browser"
+package = "de.baumann.browser"
+name = "FOSS Browser"
+version = "25.2"
+version_code = 162
+sha256 = "d21708690e2e3ccea584e64b628b8f0d162843089eba77b5980f4f1f289a9293"
+apk_size = 3625477
+file = "de.baumann.browser_162.apk"
+download_url = "https://f-droid.org/repo/de.baumann.browser_162.apk"
+source_url = "https://codeberg.org/Gaukler_Faun/FOSS_Browser"
+license = "GPL-3.0-or-later"
+min_sdk = 29
+target_sdk = 37
+native_abis = []
+categories = ["Kotlin", "AndroidX", "WebView", "SQLite", "Network"]
+tier = "baseline_watch"
+known_limits = "Known baseline gap on a7d5746: 1 caught NPE on WebView.getUrl() during bookmark init."
+min_colors = 80
+required_stdout = ["DNS hook:"]
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=8000"]
+
+[[app]]
+id = "simple_keyboard"
+package = "rkr.simplekeyboard.inputmethod"
+name = "Simple Keyboard"
+version = "6.9"
+version_code = 150
+sha256 = "7a311681c6d13444938656152a9bbfa6d9e4b7c076cf057f05069b0bb8563efb"
+apk_size = 666818
+file = "rkr.simplekeyboard.inputmethod_150.apk"
+download_url = "https://f-droid.org/repo/rkr.simplekeyboard.inputmethod_150.apk"
+source_url = "https://github.com/rkkr/simple-keyboard"
+license = "Apache-2.0"
+min_sdk = 24
+target_sdk = 37
+native_abis = []
+categories = ["Java"]
+tier = "wide_sweep"
+known_limits = "IME settings activity."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "notally"
+package = "com.omgodse.notally"
+name = "Notally | Minimalist Notes"
+version = "6.2"
+version_code = 57
+sha256 = "545050cd6da0d5ab2b6a3c7c73e8ca26b4de8225db948fa6eb630512ffb0eb56"
+apk_size = 1883907
+file = "com.omgodse.notally_57.apk"
+download_url = "https://f-droid.org/repo/com.omgodse.notally_57.apk"
+source_url = "https://github.com/OmGodse/Notally"
+license = "GPL-3.0-only"
+min_sdk = 21
+target_sdk = 35
+native_abis = []
+categories = ["Kotlin", "AndroidX", "SQLite"]
+tier = "wide_sweep"
+known_limits = "Room-backed notes app."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "privacy_browser"
+package = "com.stoutner.privacybrowser.standard"
+name = "Privacy Browser"
+version = "3.20.1"
+version_code = 81
+sha256 = "209e0670cb44a959dd628737eaa5b8df05bfb605e4706de49ea2b72684cf72e3"
+apk_size = 17083571
+file = "com.stoutner.privacybrowser.standard_81.apk"
+download_url = "https://f-droid.org/repo/com.stoutner.privacybrowser.standard_81.apk"
+source_url = "https://gitweb.stoutner.com/?p=PrivacyBrowserAndroid.git;a=summary"
+license = "GPL-3.0-or-later"
+min_sdk = 26
+target_sdk = 36
+native_abis = []
+categories = ["Kotlin", "AndroidX", "WebView", "SQLite", "Network"]
+tier = "wide_sweep"
+known_limits = "WebView browser with custom privacy settings."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "forecastie"
+package = "cz.martykan.forecastie"
+name = "Forecastie"
+version = "1.23"
+version_code = 75
+sha256 = "47ba38160de899da56e577f33ef848b41833bf6ac9452d9b7682f5cb9c188129"
+apk_size = 4488735
+file = "cz.martykan.forecastie_75.apk"
+download_url = "https://f-droid.org/repo/cz.martykan.forecastie_75.apk"
+source_url = "https://github.com/martykan/forecastie"
+license = "GPL-3.0-or-later"
+min_sdk = 19
+target_sdk = 36
+native_abis = []
+categories = ["Java", "AndroidX", "Network"]
+tier = "wide_sweep"
+known_limits = "OpenWeatherMap client."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "satstat"
+package = "com.vonglasow.michael.satstat"
+name = "SatStat"
+version = "3.6.0"
+version_code = 30600
+sha256 = "1bef8f7b7d9c1b4c4a287c7628721c1f8999e5e02a4d154fd625671aa64f6756"
+apk_size = 2419870
+file = "com.vonglasow.michael.satstat_30600.apk"
+download_url = "https://f-droid.org/repo/com.vonglasow.michael.satstat_30600.apk"
+source_url = "https://gitlab.com/mvglasow/satstat"
+license = "GPL-3.0-or-later"
+min_sdk = 11
+target_sdk = 23
+native_abis = []
+categories = ["Java", "AndroidX", "Network"]
+tier = "wide_sweep"
+known_limits = "Sensor/GNSS status monitor."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "numi_calc"
+package = "org.solovyev.android.calculator"
+name = "Calculator++"
+version = "2.3.3"
+version_code = 161
+sha256 = "b11ac882806116f6c0628fab67bf5e47af162dde293e825b5fd0e307d281fc00"
+apk_size = 3938473
+file = "org.solovyev.android.calculator_161.apk"
+download_url = "https://f-droid.org/repo/org.solovyev.android.calculator_161.apk"
+source_url = "https://git.bubu1.eu/Bubu/android-calculatorpp"
+license = "Apache-2.0"
+min_sdk = 21
+target_sdk = 33
+native_abis = []
+categories = ["Java", "AndroidX"]
+tier = "wide_sweep"
+known_limits = "Scientific calculator."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "micro_math"
+package = "com.mkulesh.micromath.plus"
+name = "microMathematics Plus"
+version = "2.23.3"
+version_code = 325
+sha256 = "07fdb9f23f8ecc1f9ad1726a1491ffd08bd92750fdb9db94b841d02168dc4c08"
+apk_size = 8664691
+file = "com.mkulesh.micromath.plus_325.apk"
+download_url = "https://f-droid.org/repo/com.mkulesh.micromath.plus_325.apk"
+source_url = "https://github.com/mkulesh/microMathematics"
+license = "GPL-3.0-only"
+min_sdk = 14
+target_sdk = 36
+native_abis = []
+categories = ["Java", "AndroidX", "Filesystem"]
+tier = "wide_sweep"
+known_limits = "Visual math worksheet engine."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "metro_music"
+package = "io.github.muntashirakon.Music"
+name = "Metro - A music player for Android"
+version = "6.1.0"
+version_code = 10603
+sha256 = "8af44ab270b9a75d88b0933af5d508311858d02c7df41bf39c7c8b52f582f556"
+apk_size = 8905806
+file = "io.github.muntashirakon.Music_10603.apk"
+download_url = "https://f-droid.org/repo/io.github.muntashirakon.Music_10603.apk"
+source_url = "https://github.com/MuntashirAkon/Metro"
+license = "GPL-3.0-only"
+min_sdk = 21
+target_sdk = 33
+native_abis = []
+categories = ["Kotlin", "AndroidX", "Media", "SQLite"]
+tier = "wide_sweep"
+known_limits = "Material music player."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "vinyl_music"
+package = "com.poupa.vinylmusicplayer"
+name = "Vinyl Music Player"
+version = "1.11.0"
+version_code = 202
+sha256 = "e387f130f269d64334882bc71a4c8610124cf53f8312b91568b0a92cc073cae3"
+apk_size = 8275436
+file = "com.poupa.vinylmusicplayer_202.apk"
+download_url = "https://f-droid.org/repo/com.poupa.vinylmusicplayer_202.apk"
+source_url = "https://github.com/VinylMusicPlayer/VinylMusicPlayer"
+license = "GPL-3.0-only"
+min_sdk = 19
+target_sdk = 33
+native_abis = []
+categories = ["Java", "AndroidX", "Media", "SQLite"]
+tier = "wide_sweep"
+known_limits = "Local music library player."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "radio_droid"
+package = "net.programmierecke.radiodroid2"
+name = "RadioDroid"
+version = "0.86"
+version_code = 96
+sha256 = "b13088ef0c3a9f12953f82b2a75e5c9d2fdb497dd69c6952240217f7315a779a"
+apk_size = 10386877
+file = "net.programmierecke.radiodroid2_96.apk"
+download_url = "https://f-droid.org/repo/net.programmierecke.radiodroid2_96.apk"
+source_url = "https://github.com/segler-alex/RadioDroid"
+license = "GPL-3.0-only"
+min_sdk = 16
+target_sdk = 33
+native_abis = []
+categories = ["Java", "AndroidX", "Media", "Network"]
+tier = "wide_sweep"
+known_limits = "Internet radio directory & streaming client."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "transistor"
+package = "org.y20k.transistor"
+name = "Transistor - Simple Radio App"
+version = "4.3.11"
+version_code = 118
+sha256 = "569b2b701722485b88ac798e05ea9c27512f439a29ca96a98f273280567e92c6"
+apk_size = 3459359
+file = "org.y20k.transistor_118.apk"
+download_url = "https://f-droid.org/repo/org.y20k.transistor_118.apk"
+source_url = "https://codeberg.org/y20k/transistor"
+license = "MIT"
+min_sdk = 25
+target_sdk = 37
+native_abis = []
+categories = ["Kotlin", "AndroidX", "Media", "Network"]
+tier = "wide_sweep"
+known_limits = "Minimal radio player."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "ghost_commander"
+package = "com.ghostsq.commander"
+name = "Ghost Commander"
+version = "1.64.2b4"
+version_code = 479
+sha256 = "7e80608184f463d0837328998983beb30799d13de2d5b28dca8f76978dc8a05c"
+apk_size = 4988095
+file = "com.ghostsq.commander_479.apk"
+download_url = "https://f-droid.org/repo/com.ghostsq.commander_479.apk"
+source_url = "https://sourceforge.net/p/ghostcommander/svn/HEAD/tree/"
+license = "GPL-3.0-only"
+min_sdk = 21
+target_sdk = 34
+native_abis = []
+categories = ["Java", "Filesystem"]
+tier = "wide_sweep"
+known_limits = "Dual-pane file manager."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "pass_android"
+package = "org.ligi.passandroid"
+name = "PassAndroid"
+version = "3.7.3"
+version_code = 373
+sha256 = "1b2f35f99dff9c26812c3650b6c2754dabd85b024dcd692e6f2c3aea698b8bda"
+apk_size = 3663282
+file = "org.ligi.passandroid_373.apk"
+download_url = "https://f-droid.org/repo/org.ligi.passandroid_373.apk"
+source_url = "https://github.com/ligi/PassAndroid"
+license = "GPL-3.0-only"
+min_sdk = 14
+target_sdk = 33
+native_abis = []
+categories = ["Kotlin", "AndroidX", "Filesystem"]
+tier = "wide_sweep"
+known_limits = "Wallet passbook viewer."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "open_keychain"
+package = "org.sufficientlysecure.keychain"
+name = "OpenKeychain: Easy PGP"
+version = "6.0.4"
+version_code = 60400
+sha256 = "f88374b9113aa9ddba865258bd989eb3ac2ca1577d92e59d6e84228e080674ce"
+apk_size = 12043256
+file = "org.sufficientlysecure.keychain_60400.apk"
+download_url = "https://f-droid.org/repo/org.sufficientlysecure.keychain_60400.apk"
+source_url = "https://github.com/open-keychain/open-keychain"
+license = "GPL-3.0-or-later"
+min_sdk = 15
+target_sdk = 34
+native_abis = []
+categories = ["Java", "AndroidX", "SQLite"]
+tier = "wide_sweep"
+known_limits = "OpenPGP key manager."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "etar_calendar"
+package = "ws.xsoh.etar"
+name = "Etar - OpenSource Calendar"
+version = "1.0.58"
+version_code = 58
+sha256 = "b5f3bb907fd8d6a1aa2689e34f2cf16bce0be8ae681cf78d02d10a3f82aeb77a"
+apk_size = 8786698
+file = "ws.xsoh.etar_58.apk"
+download_url = "https://f-droid.org/repo/ws.xsoh.etar_58.apk"
+source_url = "https://github.com/Etar-Group/Etar-Calendar"
+license = "GPL-3.0-only"
+min_sdk = 24
+target_sdk = 37
+native_abis = []
+categories = ["Java", "AndroidX", "SQLite"]
+tier = "wide_sweep"
+known_limits = "AOSP-derived calendar app."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "pfa_notes"
+package = "org.secuso.privacyfriendlynotes"
+name = "Notes (Privacy Friendly)"
+version = "2.2.2"
+version_code = 105
+sha256 = "71e874f45fa4655f14296fce13791a82f994ea9bc26699f433383f0b4d334037"
+apk_size = 8483558
+file = "org.secuso.privacyfriendlynotes_105.apk"
+download_url = "https://f-droid.org/repo/org.secuso.privacyfriendlynotes_105.apk"
+source_url = "https://github.com/SecUSo/privacy-friendly-notes"
+license = "GPL-3.0-or-later"
+min_sdk = 21
+target_sdk = 34
+native_abis = []
+categories = ["Java", "AndroidX", "SQLite"]
+tier = "wide_sweep"
+known_limits = "Privacy Friendly Notes."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "pfa_todolist"
+package = "org.secuso.privacyfriendlytodolist"
+name = "Todo List (PFA)"
+version = "3.4.0"
+version_code = 103
+sha256 = "80c6f68ec94a561157ad8db4d335003d2b2c8aeba2b649ab9f446b44743fc0af"
+apk_size = 8758556
+file = "org.secuso.privacyfriendlytodolist_103.apk"
+download_url = "https://f-droid.org/repo/org.secuso.privacyfriendlytodolist_103.apk"
+source_url = "https://github.com/SecUSo/privacy-friendly-todo-list"
+license = "GPL-3.0-or-later"
+min_sdk = 21
+target_sdk = 36
+native_abis = []
+categories = ["Java", "AndroidX", "SQLite"]
+tier = "wide_sweep"
+known_limits = "Privacy Friendly To-Do List."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "pfa_sudoku"
+package = "org.secuso.privacyfriendlysudoku"
+name = "Sudoku (Privacy Friendly)"
+version = "3.2.6"
+version_code = 101
+sha256 = "1aff917f4ac9952bd956f2b19589787b015decc23b4c13268d19f1437c68b5b3"
+apk_size = 5192839
+file = "org.secuso.privacyfriendlysudoku_101.apk"
+download_url = "https://f-droid.org/repo/org.secuso.privacyfriendlysudoku_101.apk"
+source_url = "https://github.com/SecUSo/privacy-friendly-sudoku"
+license = "GPL-3.0-only"
+min_sdk = 17
+target_sdk = 34
+native_abis = []
+categories = ["Java", "AndroidX", "SQLite"]
+tier = "wide_sweep"
+known_limits = "Privacy Friendly Sudoku."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "pfa_minesweeper"
+package = "org.secuso.privacyfriendlyminesweeper"
+name = "Minesweeper (Privacy Friendly)"
+version = "1.2.3"
+version_code = 100
+sha256 = "cfd5aa57b5dafdf688a6ff2ef2e580b0ab636a47d71bd0e51db2ca21ce7cadff"
+apk_size = 6238865
+file = "org.secuso.privacyfriendlyminesweeper_100.apk"
+download_url = "https://f-droid.org/repo/org.secuso.privacyfriendlyminesweeper_100.apk"
+source_url = "https://github.com/SecUSo/privacy-friendly-minesweeper"
+license = "GPL-3.0-or-later"
+min_sdk = 21
+target_sdk = 34
+native_abis = []
+categories = ["Java", "AndroidX"]
+tier = "wide_sweep"
+known_limits = "Privacy Friendly Minesweeper."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "pfa_memory"
+package = "org.secuso.privacyfriendlymemory"
+name = "Memo Game (Privacy Friendly)"
+version = "1.1.3-google"
+version_code = 100
+sha256 = "82f83d9ea572240acabe45bcff9809f724d26f474896b150dcfd49d84037d8c6"
+apk_size = 8638470
+file = "org.secuso.privacyfriendlymemory_100.apk"
+download_url = "https://f-droid.org/repo/org.secuso.privacyfriendlymemory_100.apk"
+source_url = "https://github.com/SecUSo/privacy-friendly-memo-game"
+license = "GPL-3.0-only"
+min_sdk = 17
+target_sdk = 34
+native_abis = []
+categories = ["Java", "AndroidX"]
+tier = "wide_sweep"
+known_limits = "Privacy Friendly Memory game."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "pfa_tape_measure"
+package = "org.secuso.privacyfriendlytapemeasure"
+name = "Tape Measure (Privacy Friendly)"
+version = "1.1.3"
+version_code = 100
+sha256 = "2f7a7daa7b3c5211f84143929e5cca7d7f77ae30bf7516a9b711e62f98f73f1d"
+apk_size = 8262660
+file = "org.secuso.privacyfriendlytapemeasure_100.apk"
+download_url = "https://f-droid.org/repo/org.secuso.privacyfriendlytapemeasure_100.apk"
+source_url = "https://github.com/SecUSo/privacy-friendly-tape-measure"
+license = "GPL-3.0-or-later"
+min_sdk = 21
+target_sdk = 34
+native_abis = []
+categories = ["Java", "AndroidX"]
+tier = "wide_sweep"
+known_limits = "Privacy Friendly Tape Measure."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "pfa_pedometer"
+package = "org.secuso.privacyfriendlyactivitytracker"
+name = "Pedometer (PFA)"
+version = "3.1.2"
+version_code = 100
+sha256 = "e4041cb724f97f4830ff0ae3e250cb5fd71a834bd72c4507f09cb7149fbf9047"
+apk_size = 9952634
+file = "org.secuso.privacyfriendlyactivitytracker_100.apk"
+download_url = "https://f-droid.org/repo/org.secuso.privacyfriendlyactivitytracker_100.apk"
+source_url = "https://github.com/SecUSo/privacy-friendly-pedometer"
+license = "GPL-3.0-or-later"
+min_sdk = 17
+target_sdk = 34
+native_abis = []
+categories = ["Java", "AndroidX", "SQLite"]
+tier = "wide_sweep"
+known_limits = "Privacy Friendly Pedometer."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "pfa_password_gen"
+package = "org.secuso.privacyfriendlypasswordgenerator"
+name = "Password Generator (PFA)"
+version = "1.3.3"
+version_code = 100
+sha256 = "ac6f106229cf23b20aef9d0654eea6d0969a2cd20e702904d2640618dbb67187"
+apk_size = 8364222
+file = "org.secuso.privacyfriendlypasswordgenerator_100.apk"
+download_url = "https://f-droid.org/repo/org.secuso.privacyfriendlypasswordgenerator_100.apk"
+source_url = "https://github.com/SecUSo/privacy-friendly-passwordgenerator"
+license = "GPL-3.0-only"
+min_sdk = 21
+target_sdk = 34
+native_abis = []
+categories = ["Java", "AndroidX"]
+tier = "wide_sweep"
+known_limits = "Privacy Friendly Password Generator."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "pfa_dice"
+package = "org.secuso.privacyfriendlydicer"
+name = "Dicer (Privacy Friendly)"
+version = "2.0.0"
+version_code = 101
+sha256 = "f2b4d3f021c3a6207c3c9e75a75fa325b88847bd46b4f99e41e28dc3be8fae7f"
+apk_size = 2901531
+file = "org.secuso.privacyfriendlydicer_101.apk"
+download_url = "https://f-droid.org/repo/org.secuso.privacyfriendlydicer_101.apk"
+source_url = "https://github.com/SecUSo/privacy-friendly-dicer"
+license = "GPL-3.0-only"
+min_sdk = 17
+target_sdk = 34
+native_abis = []
+categories = ["Java", "AndroidX"]
+tier = "wide_sweep"
+known_limits = "Privacy Friendly Dicer."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "pfa_backup"
+package = "org.secuso.privacyfriendlybackup"
+name = "Backup (Privacy Friendly)"
+version = "1.4.0"
+version_code = 10
+sha256 = "fdd02448f5f8a6271553b2d7a8ed406dc5d48c7ad33de51138d240ee78825d1f"
+apk_size = 8945607
+file = "org.secuso.privacyfriendlybackup_10.apk"
+download_url = "https://f-droid.org/repo/org.secuso.privacyfriendlybackup_10.apk"
+source_url = "https://github.com/SecUSo/privacy-friendly-backup"
+license = "GPL-3.0-or-later"
+min_sdk = 21
+target_sdk = 34
+native_abis = []
+categories = ["Java", "AndroidX", "Filesystem"]
+tier = "wide_sweep"
+known_limits = "Privacy Friendly Backup."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "pfa_circuit"
+package = "org.secuso.privacyfriendlycircuittraining"
+name = "Circuit Training (PFA)"
+version = "1.2.4"
+version_code = 100
+sha256 = "887104974726cfddbe247941e76301ef0d66f6d095cfdcc2d7ffee2695867ed4"
+apk_size = 8263561
+file = "org.secuso.privacyfriendlycircuittraining_100.apk"
+download_url = "https://f-droid.org/repo/org.secuso.privacyfriendlycircuittraining_100.apk"
+source_url = "https://github.com/SecUSo/privacy-friendly-circuit-training-exercises"
+license = "GPL-3.0-or-later"
+min_sdk = 21
+target_sdk = 34
+native_abis = []
+categories = ["Java", "AndroidX", "SQLite"]
+tier = "wide_sweep"
+known_limits = "Privacy Friendly Circuit Training."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "pfa_dame"
+package = "org.secuso.privacyfriendlydame"
+name = "Checkers (Privacy Friendly)"
+version = "1.3.4"
+version_code = 101
+sha256 = "41727c0121fef8ab760f34c348b04ccef5a41269f9a0f32516c50529cecd2b33"
+apk_size = 6509107
+file = "org.secuso.privacyfriendlydame_101.apk"
+download_url = "https://f-droid.org/repo/org.secuso.privacyfriendlydame_101.apk"
+source_url = "https://github.com/SecUSo/privacy-friendly-dame"
+license = "GPL-3.0-or-later"
+min_sdk = 21
+target_sdk = 34
+native_abis = []
+categories = ["Java", "AndroidX"]
+tier = "wide_sweep"
+known_limits = "Privacy Friendly Checkers."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "pdf_converter"
+package = "swati4star.createpdf"
+name = "PDF Converter"
+version = "9.0.1"
+version_code = 110
+sha256 = "697eaa45acbb29631f9d93d73fa040598c716ff83aa521091378dada7a49822c"
+apk_size = 18025682
+file = "swati4star.createpdf_110.apk"
+download_url = "https://f-droid.org/repo/swati4star.createpdf_110.apk"
+source_url = "https://github.com/Swati4star/Images-to-PDF"
+license = "GPL-3.0-or-later"
+min_sdk = 23
+target_sdk = 33
+native_abis = []
+categories = ["Java", "AndroidX", "PDF", "Filesystem"]
+tier = "wide_sweep"
+known_limits = "Pure-Java PDF creator & viewer utilities."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "open_note_scanner"
+package = "com.todobom.opennotescanner"
+name = "Open Note Scanner"
+version = "1.0.35-fdroid"
+version_code = 35
+sha256 = "84a5b1bf4084f35a19068937c86b98eba550033f81f558288bb846a59721a177"
+apk_size = 5374751
+file = "com.todobom.opennotescanner_35.apk"
+download_url = "https://f-droid.org/repo/com.todobom.opennotescanner_35.apk"
+source_url = "https://github.com/allgood/OpenNoteScanner"
+license = "GPL-3.0-only"
+min_sdk = 21
+target_sdk = 29
+native_abis = []
+categories = ["Java", "PDF", "Filesystem"]
+tier = "wide_sweep"
+known_limits = "Document scanner UI (camera absent in headless CI)."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "fdroid_nearby"
+package = "org.fdroid.nearby"
+name = "F-Droid Nearby"
+version = "0.1"
+version_code = 2
+sha256 = "e559520c5cb4d3cf92a5c729b4166b805ce06f960439c85c231bf6056b079836"
+apk_size = 7295581
+file = "org.fdroid.nearby_2.apk"
+download_url = "https://f-droid.org/repo/org.fdroid.nearby_2.apk"
+source_url = "https://gitlab.com/fdroid/fdroid-nearby"
+license = "GPL-3.0-or-later"
+min_sdk = 23
+target_sdk = 29
+native_abis = []
+categories = ["Java", "Network"]
+tier = "wide_sweep"
+known_limits = "Nearby APK swap client."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "dsub_music"
+package = "github.daneren2005.dsub"
+name = "DSub"
+version = "5.5.3"
+version_code = 208
+sha256 = "45d902065f10d1cbc586f4074405764e13972e3809c310550692a2da9c0f3036"
+apk_size = 3915089
+file = "github.daneren2005.dsub_208.apk"
+download_url = "https://f-droid.org/repo/github.daneren2005.dsub_208.apk"
+source_url = "https://github.com/daneren2005/Subsonic"
+license = "GPL-3.0-only"
+min_sdk = 15
+target_sdk = 29
+native_abis = []
+categories = ["Java", "Media", "Network"]
+tier = "wide_sweep"
+known_limits = "Subsonic music client."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "odyssey_music"
+package = "org.gateshipone.odyssey"
+name = "Odyssey Music Player"
+version = "1.5.0"
+version_code = 43
+sha256 = "114c58b13f0c20f816cb146b21a925b2b6b634b449129a2ab53cb0e45c630342"
+apk_size = 6608132
+file = "org.gateshipone.odyssey_43.apk"
+download_url = "https://f-droid.org/repo/org.gateshipone.odyssey_43.apk"
+source_url = "https://github.com/gateship-one/odyssey"
+license = "GPL-3.0-or-later"
+min_sdk = 21
+target_sdk = 37
+native_abis = []
+categories = ["Java", "AndroidX", "Media", "SQLite"]
+tier = "wide_sweep"
+known_limits = "Local music player with SQLite library."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "malp_mpd"
+package = "org.gateshipone.malp"
+name = "M.A.L.P."
+version = "1.4.0"
+version_code = 43
+sha256 = "4596aa6e30df60e79888fe9e17befdf14ebb97674151072c91cf5e7e5446a2fb"
+apk_size = 6830404
+file = "org.gateshipone.malp_43.apk"
+download_url = "https://f-droid.org/repo/org.gateshipone.malp_43.apk"
+source_url = "https://gitlab.com/gateship-one/malp"
+license = "GPL-3.0-or-later"
+min_sdk = 21
+target_sdk = 37
+native_abis = []
+categories = ["Java", "AndroidX", "Media", "Network"]
+tier = "wide_sweep"
+known_limits = "MPD network music client."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "sicmu_player"
+package = "souch.smp"
+name = "SicMu Player"
+version = "2.4"
+version_code = 33
+sha256 = "3df323ffaf70d2918af1ae17e5572c0c98daf420940b25881206718ae8d9014f"
+apk_size = 4012852
+file = "souch.smp_33.apk"
+download_url = "https://f-droid.org/repo/souch.smp_33.apk"
+source_url = "https://gitlab.com/souch/SMP"
+license = "GPL-3.0-only"
+min_sdk = 14
+target_sdk = 34
+native_abis = []
+categories = ["Java", "Media", "Filesystem"]
+tier = "wide_sweep"
+known_limits = "Folder-tree audio player."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "simple_solitaire"
+package = "de.tobiasbielefeld.solitaire"
+name = "Simple Solitaire Collection"
+version = "3.13"
+version_code = 71
+sha256 = "fdfaf7cad18e4416989b337b5c60b71158c54652384e564fe3e6386421504220"
+apk_size = 16738109
+file = "de.tobiasbielefeld.solitaire_71.apk"
+download_url = "https://f-droid.org/repo/de.tobiasbielefeld.solitaire_71.apk"
+source_url = "https://github.com/TobiasBielefeld/Simple-Solitaire"
+license = "GPL-3.0-or-later"
+min_sdk = 11
+target_sdk = 25
+native_abis = []
+categories = ["Java", "AndroidX"]
+tier = "wide_sweep"
+known_limits = "Canvas card game suite."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "searchbar_ex"
+package = "de.tobiasbielefeld.searchbar"
+name = "Simple Search"
+version = "2.7.0"
+version_code = 22
+sha256 = "68136bf8aba5e4902dc1e65b0971e626d4aeade5424dd68b2b86eb71f83320a1"
+apk_size = 2753600
+file = "de.tobiasbielefeld.searchbar_22.apk"
+download_url = "https://f-droid.org/repo/de.tobiasbielefeld.searchbar_22.apk"
+source_url = "https://github.com/TobiasBielefeld/Simple-Search"
+license = "GPL-3.0-or-later"
+min_sdk = 21
+target_sdk = 36
+native_abis = []
+categories = ["Java", "AndroidX"]
+tier = "wide_sweep"
+known_limits = "Search launcher utility."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "open_tracks"
+package = "de.dennisguse.opentracks"
+name = "OpenTracks (Non-reproducible)"
+version = "v4.29.0irreproducible"
+version_code = 6766
+sha256 = "f63ed60e2a4f1b3d878671bfde2150ceaa89e484618b91390500e1a583694cc1"
+apk_size = 10934525
+file = "de.dennisguse.opentracks_6766.apk"
+download_url = "https://f-droid.org/repo/de.dennisguse.opentracks_6766.apk"
+source_url = "https://codeberg.org/OpenTracksApp/OpenTracks"
+license = "Apache-2.0"
+min_sdk = 26
+target_sdk = 37
+native_abis = []
+categories = ["Java", "AndroidX", "SQLite"]
+tier = "wide_sweep"
+known_limits = "GPS track recorder with SQLite storage."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "url_check"
+package = "com.trianguloy.urlchecker"
+name = "URLCheck"
+version = "3.5"
+version_code = 47
+sha256 = "ddcbf344519bff30db9550d16f37104150b816ed401f95370d551f183a9e5520"
+apk_size = 1188565
+file = "com.trianguloy.urlchecker_47.apk"
+download_url = "https://f-droid.org/repo/com.trianguloy.urlchecker_47.apk"
+source_url = "https://github.com/TrianguloY/UrlChecker"
+license = "CC-BY-4.0"
+min_sdk = 19
+target_sdk = 36
+native_abis = []
+categories = ["Java", "Network"]
+tier = "wide_sweep"
+known_limits = "URL inspection & sanitization tool."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "open_link_with"
+package = "com.tasomaniac.openwith.floss"
+name = "Open Link With..."
+version = "2.10-floss"
+version_code = 21000
+sha256 = "a147ac3a675da1ec0db59393517a973908171bbb8a8eab69e5f5f7ebab04006e"
+apk_size = 2365401
+file = "com.tasomaniac.openwith.floss_21000.apk"
+download_url = "https://f-droid.org/repo/com.tasomaniac.openwith.floss_21000.apk"
+source_url = "https://github.com/tasomaniac/OpenLinkWith"
+license = "Apache-2.0"
+min_sdk = 22
+target_sdk = 31
+native_abis = []
+categories = ["Kotlin", "AndroidX"]
+tier = "wide_sweep"
+known_limits = "Intent share-target switcher."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "qr_scanner_secuso"
+package = "com.secuso.privacyFriendlyCodeScanner"
+name = "QR Scanner (PFA)"
+version = "4.6.19"
+version_code = 102
+sha256 = "2ca9502e0247175cc7d5bcb052a44f4222d3b977b411bad666b382148bd31eac"
+apk_size = 7307040
+file = "com.secuso.privacyFriendlyCodeScanner_102.apk"
+download_url = "https://f-droid.org/repo/com.secuso.privacyFriendlyCodeScanner_102.apk"
+source_url = "https://github.com/SecUSo/privacy-friendly-qr-scanner"
+license = "GPL-3.0-only"
+min_sdk = 17
+target_sdk = 34
+native_abis = []
+categories = ["Java", "AndroidX", "SQLite"]
+tier = "wide_sweep"
+known_limits = "QR history & generator (camera absent headless)."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "hex_editor"
+package = "fr.ralala.hexviewer"
+name = "HexViewer"
+version = "1.60.01"
+version_code = 16001
+sha256 = "e098260db037d61f2f60f84afe8413097f8c836f5386cd5dd7e8a15a8c5fe48b"
+apk_size = 12046746
+file = "fr.ralala.hexviewer_16001.apk"
+download_url = "https://f-droid.org/repo/fr.ralala.hexviewer_16001.apk"
+source_url = "https://github.com/Keidan/HexViewer/"
+license = "GPL-3.0-or-later"
+min_sdk = 23
+target_sdk = 35
+native_abis = []
+categories = ["Java", "AndroidX", "Filesystem"]
+tier = "wide_sweep"
+known_limits = "Binary file hex viewer/editor."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "anuto_td"
+package = "ch.logixisland.anuto"
+name = "Anuto TD"
+version = "0.13"
+version_code = 34
+sha256 = "3b57a70201d631d081ff480e8b958a6a7dd6fdc116d611bd1b66e76e3f06ccd9"
+apk_size = 6297049
+file = "ch.logixisland.anuto_34.apk"
+download_url = "https://f-droid.org/repo/ch.logixisland.anuto_34.apk"
+source_url = "https://github.com/mjaun/android-anuto"
+license = "GPL-2.0-only"
+min_sdk = 23
+target_sdk = 35
+native_abis = []
+categories = ["Java", "AndroidX"]
+tier = "wide_sweep"
+known_limits = "Canvas tower defense game."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "lexica_word"
+package = "com.serwylo.lexica"
+name = "Lexica"
+version = "3.13.1"
+version_code = 30018
+sha256 = "255d26352ab1247c42736402af15e3ad4ec33951ac385817666a67dcc5c0f858"
+apk_size = 14282556
+file = "com.serwylo.lexica_30018.apk"
+download_url = "https://f-droid.org/repo/com.serwylo.lexica_30018.apk"
+source_url = "https://github.com/lexica/lexica"
+license = "GPL-3.0-only"
+min_sdk = 18
+target_sdk = 34
+native_abis = []
+categories = ["Java", "AndroidX", "SQLite"]
+tier = "wide_sweep"
+known_limits = "Word search game with local dictionary DB."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "open_camera"
+package = "net.sourceforge.opencamera"
+name = "Open Camera"
+version = "1.57"
+version_code = 97
+sha256 = "4a9c6d8c98d536e8858bb15c15aa405124e4190a23fe641e6e53cbeb35a930d9"
+apk_size = 5187066
+file = "net.sourceforge.opencamera_97.apk"
+download_url = "https://f-droid.org/repo/net.sourceforge.opencamera_97.apk"
+source_url = "https://sourceforge.net/p/opencamera/code"
+license = "GPL-3.0-or-later"
+min_sdk = 23
+target_sdk = 36
+native_abis = []
+categories = ["Java", "Media", "Filesystem"]
+tier = "wide_sweep"
+known_limits = "Camera UI (no physical camera in headless CI)."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "secscan_qr"
+package = "de.t_dankworth.secscanqr"
+name = "SecScanQR"
+version = "1.2.8"
+version_code = 21
+sha256 = "7f1a4eb2909afdda4abb09dab942b18a192e9c9ceb56083b6a79b64ec507ea87"
+apk_size = 3169066
+file = "de.t_dankworth.secscanqr_21.apk"
+download_url = "https://f-droid.org/repo/de.t_dankworth.secscanqr_21.apk"
+source_url = "https://github.com/Fr4gorSoftware/SecScanQR"
+license = "GPL-3.0-only"
+min_sdk = 24
+target_sdk = 28
+native_abis = []
+categories = ["Java", "AndroidX"]
+tier = "wide_sweep"
+known_limits = "QR generator & history."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "wifi_analyzer"
+package = "com.vrem.wifianalyzer"
+name = "WiFiAnalyzer"
+version = "3.3.1"
+version_code = 72
+sha256 = "282a06fcc5ce5d889799113a1c6edf5e408b0902acc542308ad21051a2a7cc2b"
+apk_size = 2119103
+file = "com.vrem.wifianalyzer_72.apk"
+download_url = "https://f-droid.org/repo/com.vrem.wifianalyzer_72.apk"
+source_url = "https://github.com/VREMSoftwareDevelopment/WifiAnalyzer"
+license = "GPL-3.0-only"
+min_sdk = 24
+target_sdk = 36
+native_abis = []
+categories = ["Kotlin", "AndroidX", "Network"]
+tier = "wide_sweep"
+known_limits = "Wi-Fi spectrum chart analyzer."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "diary_journal"
+package = "org.billthefarmer.diary"
+name = "Diary"
+version = "1.105"
+version_code = 1105
+sha256 = "979e8cd8702ab5c0440c2cd094de0d6bdf109632857002966e62af5e9add93ef"
+apk_size = 238619
+file = "org.billthefarmer.diary_1105.apk"
+download_url = "https://f-droid.org/repo/org.billthefarmer.diary_1105.apk"
+source_url = "https://github.com/billthefarmer/diary"
+license = "GPL-3.0-only"
+min_sdk = 21
+target_sdk = 28
+native_abis = []
+categories = ["Java", "Filesystem"]
+tier = "wide_sweep"
+known_limits = "Markdown diary with WebView preview."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "currency_converter"
+package = "org.billthefarmer.currency"
+name = "Currency"
+version = "1.58"
+version_code = 158
+sha256 = "fb2583289e09bea7f1c8c3ed742db3a118769f7dc9df312adcb88a3d198a21aa"
+apk_size = 624523
+file = "org.billthefarmer.currency_158.apk"
+download_url = "https://f-droid.org/repo/org.billthefarmer.currency_158.apk"
+source_url = "https://github.com/billthefarmer/currency"
+license = "GPL-3.0-only"
+min_sdk = 21
+target_sdk = 35
+native_abis = []
+categories = ["Java", "Network"]
+tier = "wide_sweep"
+known_limits = "ECB exchange rate converter."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "tuner_audio"
+package = "org.billthefarmer.tuner"
+name = "Tuner"
+version = "1.58"
+version_code = 158
+sha256 = "7fbfaee87f3402f7c4b269ac42a36a2ff2c91b382655647efad23d631caff944"
+apk_size = 181149
+file = "org.billthefarmer.tuner_158.apk"
+download_url = "https://f-droid.org/repo/org.billthefarmer.tuner_158.apk"
+source_url = "https://github.com/billthefarmer/tuner"
+license = "GPL-3.0-only"
+min_sdk = 23
+target_sdk = 35
+native_abis = []
+categories = ["Java", "Media"]
+tier = "wide_sweep"
+known_limits = "Audio pitch tuner (mic absent headless)."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "periodical"
+package = "de.arnowelzel.android.periodical"
+name = "Periodical"
+version = "1.97"
+version_code = 110
+sha256 = "2e9f2fb47c7c0d6a7433ce6ac69b94c650e107ecc66264ce3aaef70c22218be1"
+apk_size = 3092397
+file = "de.arnowelzel.android.periodical_110.apk"
+download_url = "https://f-droid.org/repo/de.arnowelzel.android.periodical_110.apk"
+source_url = "https://codeberg.org/askaaron/periodical"
+license = "GPL-3.0-or-later"
+min_sdk = 23
+target_sdk = 36
+native_abis = []
+categories = ["Java", "AndroidX", "SQLite"]
+tier = "wide_sweep"
+known_limits = "Calendar tracker with SQLite."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "aard2_dict"
+package = "itkach.aard2"
+name = "Aard 2"
+version = "0.61"
+version_code = 61
+sha256 = "4d8fcfe337b8341fb30c4089a8ec4dad2f07002bb5407198edce26d85061a34c"
+apk_size = 8970158
+file = "itkach.aard2_61.apk"
+download_url = "https://f-droid.org/repo/itkach.aard2_61.apk"
+source_url = "https://github.com/itkach/aard2-android"
+license = "GPL-3.0-only"
+min_sdk = 23
+target_sdk = 37
+native_abis = []
+categories = ["Java", "WebView", "Filesystem"]
+tier = "wide_sweep"
+known_limits = "Offline dictionary using WebView renderer."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "loop_habits"
+package = "org.isoron.uhabits"
+name = "Loop Habit Tracker"
+version = "2.3.2"
+version_code = 20302
+sha256 = "8a702f85afe83385d5fb61cbcf40536411376f64bbb1712910d4ed00182b8303"
+apk_size = 10757869
+file = "org.isoron.uhabits_20302.apk"
+download_url = "https://f-droid.org/repo/org.isoron.uhabits_20302.apk"
+source_url = "https://github.com/iSoron/uhabits"
+license = "GPL-3.0-only"
+min_sdk = 28
+target_sdk = 36
+native_abis = []
+categories = ["Kotlin", "AndroidX", "SQLite"]
+tier = "wide_sweep"
+known_limits = "Habit tracker with charts & SQLite."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "simple_time_tracker"
+package = "com.razeeman.util.simpletimetracker"
+name = "Simple Time Tracker"
+version = "1.62"
+version_code = 157
+sha256 = "89330e8372d24402ce8db45c9a225c80069f9b95e7c4859088765fd07edbf836"
+apk_size = 18443946
+file = "com.razeeman.util.simpletimetracker_157.apk"
+download_url = "https://f-droid.org/repo/com.razeeman.util.simpletimetracker_157.apk"
+source_url = "https://github.com/Razeeman/Android-SimpleTimeTracker"
+license = "GPL-3.0-or-later"
+min_sdk = 24
+target_sdk = 36
+native_abis = []
+categories = ["Kotlin", "AndroidX", "SQLite"]
+tier = "wide_sweep"
+known_limits = "Room time tracker."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "libretube"
+package = "com.github.libretube"
+name = "LibreTube"
+version = "32.1"
+version_code = 72
+sha256 = "792b1e37e7bd6a26d8da1c826a68677465c333633cb2198224cc96c84257d615"
+apk_size = 9253519
+file = "com.github.libretube_72.apk"
+download_url = "https://f-droid.org/repo/com.github.libretube_72.apk"
+source_url = "https://github.com/libre-tube/LibreTube"
+license = "GPL-3.0-or-later"
+min_sdk = 26
+target_sdk = 36
+native_abis = []
+categories = ["Kotlin", "AndroidX", "Media", "SQLite", "Network"]
+tier = "wide_sweep"
+known_limits = "Piped video streaming client."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]

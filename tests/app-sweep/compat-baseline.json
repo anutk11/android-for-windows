@@ -1,0 +1,263 @@
+{
+  "schema_version": 1,
+  "baseline_commit": "a7d5746cc25761fca71eaae37b56da0e67203e94",
+  "baseline_ci_run_id": 49411776049,
+  "baseline_ci_url": "https://github.com/anutk11/android-for-windows/actions/runs/49411776049",
+  "verified_utc": "2026-12-14T22:50:31Z",
+  "policy": {
+    "auto_update_forbidden": true,
+    "regression_blocks_ci": true,
+    "levels_order": [
+      "INSTALL_PASS",
+      "LOAD_PASS",
+      "LAUNCH_PASS",
+      "FIRST_FRAME_PASS",
+      "INTERACTIVE_PASS",
+      "FUNCTIONAL_PASS",
+      "STABILITY_PASS"
+    ],
+    "failure_classes": [
+      "NONE",
+      "DOWNLOAD_FAILURE",
+      "APK_UNAVAILABLE",
+      "CI_INFRA_FAILURE",
+      "RUNTIME_FAILURE",
+      "DISPLAY_FAILURE",
+      "NATIVE_FAILURE",
+      "FUNCTIONAL_FAILURE"
+    ],
+    "notes": "Baseline may ONLY be updated intentionally by human review after verified fixes or deliberate version pins. Never auto-update to hide regressions."
+  },
+  "apps": {
+    "vanilla_music": {
+      "package": "ch.blinkenlights.android.vanilla",
+      "version_code": 13200,
+      "sha256": "0150f08387032ed3d5a5952dbe13646bff2878f01c2c9267e6dc32ecb8747003",
+      "tier": "fast_gate",
+      "required_level": "STABILITY_PASS",
+      "expected_failure_class": "NONE",
+      "baseline_metrics": {
+        "startup_ms": 2235,
+        "peak_ram_mb": 88.5,
+        "priv_ram_mb": 937.5,
+        "fps": 33.7,
+        "colors": 138
+      }
+    },
+    "game_2048": {
+      "package": "org.secuso.privacyfriendly2048",
+      "version_code": 100,
+      "sha256": "02c799d3d582669daf2acf920093c68d2933f60aa937bb72fa2a805557233fe8",
+      "tier": "fast_gate",
+      "required_level": "STABILITY_PASS",
+      "expected_failure_class": "NONE",
+      "baseline_metrics": {
+        "startup_ms": 2531,
+        "peak_ram_mb": 129.5,
+        "priv_ram_mb": 956.3,
+        "fps": 28.0,
+        "colors": 147,
+        "swipe_diff_pct": 12.65
+      }
+    },
+    "fossify_notes": {
+      "package": "org.fossify.notes",
+      "version_code": 13,
+      "sha256": "5a56e0e39cc488e1f3b947d3801006d3b7450ec73c67f03195c64c5fd3b6bced",
+      "tier": "fast_gate",
+      "required_level": "STABILITY_PASS",
+      "expected_failure_class": "NONE",
+      "baseline_metrics": {
+        "startup_ms": 4687,
+        "peak_ram_mb": 95.7,
+        "priv_ram_mb": 913.1,
+        "fps": 38.0,
+        "colors": 73
+      }
+    },
+    "fossify_music": {
+      "package": "org.fossify.musicplayer",
+      "version_code": 19,
+      "sha256": "bdc2adc4e75399838eebda71b53906902ab7db2df8674d9f8700bb85b17c7b92",
+      "tier": "fast_gate",
+      "required_level": "STABILITY_PASS",
+      "expected_failure_class": "NONE",
+      "baseline_metrics": {
+        "startup_ms": 5687,
+        "peak_ram_mb": 97.7,
+        "priv_ram_mb": 940.6,
+        "fps": 27.8,
+        "colors": 231
+      }
+    },
+    "markor": {
+      "package": "net.gsantner.markor",
+      "version_code": 164,
+      "sha256": "c29412e02d03e4f0511746a1bcef48c6b73fc1f70c1024fbf04903b0b3f4c485",
+      "tier": "fast_gate",
+      "required_level": "STABILITY_PASS",
+      "expected_failure_class": "NONE",
+      "baseline_metrics": {
+        "startup_ms": 3047,
+        "peak_ram_mb": 107.2,
+        "priv_ram_mb": 900.7,
+        "fps": 39.0,
+        "colors": 4696
+      }
+    },
+    "opencalculator": {
+      "package": "com.darkempire78.opencalculator",
+      "version_code": 53,
+      "sha256": "2642613868a8a80f0ce963a4863bc153e7281b97b3bbdf36ca92a99dded7134a",
+      "tier": "fast_gate",
+      "required_level": "STABILITY_PASS",
+      "expected_failure_class": "NONE",
+      "baseline_metrics": {
+        "startup_ms": 2719,
+        "peak_ram_mb": 91.2,
+        "priv_ram_mb": 906.1,
+        "fps": 35.0,
+        "colors": 180
+      }
+    },
+    "fossify_clock": {
+      "package": "org.fossify.clock",
+      "version_code": 10,
+      "sha256": "43cf9f0ec45f1f1ff2df47286622e5b8f3acedaeb07b7f7641b5243dbedca079",
+      "tier": "fast_gate",
+      "required_level": "STABILITY_PASS",
+      "expected_failure_class": "NONE",
+      "baseline_metrics": {
+        "startup_ms": 4188,
+        "peak_ram_mb": 93.7,
+        "priv_ram_mb": 937.3,
+        "fps": 9.5,
+        "colors": 84
+      }
+    },
+    "fossify_filemanager": {
+      "package": "org.fossify.filemanager",
+      "version_code": 17,
+      "sha256": "ba653eade09420992b7d0168febf2bf2b7c0b5392c0c1199a5c2a752d20dc9f4",
+      "tier": "fast_gate",
+      "required_level": "STABILITY_PASS",
+      "expected_failure_class": "NONE",
+      "baseline_metrics": {
+        "startup_ms": 4875,
+        "peak_ram_mb": 98.1,
+        "priv_ram_mb": 884.4,
+        "fps": 19.5,
+        "colors": 252
+      }
+    },
+    "aurora_store": {
+      "package": "com.aurora.store",
+      "version_code": 76,
+      "sha256": "fd9c75d90d0f4a7c132b9b4a5a2cf1992a45e03b8d8ff988b7dcfbc0db2c4d11",
+      "tier": "fast_gate",
+      "required_level": "STABILITY_PASS",
+      "expected_failure_class": "NONE",
+      "baseline_metrics": {
+        "startup_ms": 3157,
+        "peak_ram_mb": 107.8,
+        "priv_ram_mb": 1037.4,
+        "fps": 43.8,
+        "colors": 144,
+        "step0_1_diff_pct": 7.67
+      }
+    },
+    "newpipe": {
+      "package": "org.schabi.newpipe",
+      "version_code": 1017,
+      "sha256": "576228432fd261ab3d34b30ea9d5a23b3d53022e18c98f5b5e2e18b885988f05",
+      "tier": "fast_gate",
+      "required_level": "STABILITY_PASS",
+      "expected_failure_class": "NONE",
+      "baseline_metrics": {
+        "startup_ms": 5172,
+        "peak_ram_mb": 128.2,
+        "priv_ram_mb": 1188.2,
+        "fps": 3.3,
+        "colors": 473
+      }
+    },
+    "k9_mail": {
+      "package": "com.fsck.k9",
+      "version_code": 39048,
+      "sha256": "0844af8ad2d778b990d58626a9a43c61ed0c64b2f1fd1d73c835e5273ded00dc",
+      "tier": "fast_gate",
+      "required_level": "STABILITY_PASS",
+      "expected_failure_class": "NONE",
+      "baseline_metrics": {
+        "startup_ms": 2890,
+        "peak_ram_mb": 104.8,
+        "priv_ram_mb": 980.1,
+        "fps": 40.9,
+        "colors": 133
+      }
+    },
+    "gpstest": {
+      "package": "com.android.gpstest.osmdroid",
+      "version_code": 24101,
+      "sha256": "88c1ac34eb2aff31a6bc6e1058dc1bb0be1323b80b6da456ca7238070323b117",
+      "tier": "fast_gate",
+      "required_level": "STABILITY_PASS",
+      "expected_failure_class": "NONE",
+      "baseline_metrics": {
+        "startup_ms": 3984,
+        "peak_ram_mb": 111.5,
+        "priv_ram_mb": 933.3,
+        "fps": 15.8,
+        "colors": 435
+      }
+    },
+    "foss_browser": {
+      "package": "de.baumann.browser",
+      "version_code": 162,
+      "sha256": "d21708690e2e3ccea584e64b628b8f0d162843089eba77b5980f4f1f289a9293",
+      "tier": "baseline_watch",
+      "required_level": "FIRST_FRAME_PASS",
+      "expected_failure_class": "FUNCTIONAL_FAILURE",
+      "known_gap": "1 caught NPE on WebView.getUrl() in Bookmark action error",
+      "baseline_metrics": {
+        "startup_ms": 4750,
+        "peak_ram_mb": 96.6,
+        "priv_ram_mb": 914.5,
+        "fps": 39.3,
+        "colors": 206
+      }
+    },
+    "mupdf_viewer": {
+      "package": "com.artifex.mupdf.viewer.app",
+      "version_code": 270,
+      "sha256": "18c1f0b47d89870ddbf3b93d4f4d444e479c686377c696ef54dbe0e73a7b0a0e",
+      "tier": "baseline_watch",
+      "required_level": "LOAD_PASS",
+      "expected_failure_class": "DISPLAY_FAILURE",
+      "known_gap": "ARM64-only native libmupdf_java.so; LibraryActivity exits with 0 frames before Agent 2 PR #30 integration",
+      "baseline_metrics": {
+        "startup_ms": 0,
+        "peak_ram_mb": 62.7,
+        "priv_ram_mb": 842.5,
+        "fps": 0.0,
+        "colors": 0
+      }
+    },
+    "antennapod": {
+      "package": "de.danoeh.antennapod",
+      "version_code": 3130095,
+      "sha256": "61ebc5e7fba80c671e227363dd43b62ee0a1b572a5dcb66593877a9131765b95",
+      "tier": "baseline_watch",
+      "required_level": "LOAD_PASS",
+      "expected_failure_class": "NATIVE_FAILURE",
+      "known_gap": "x86_64 libconscrypt_jni.so loader refusal; Agent 2 PR #30 ARM64 fallback + a7d5746 ConnectivityManager fix target this",
+      "baseline_metrics": {
+        "startup_ms": 0,
+        "peak_ram_mb": 0.0,
+        "priv_ram_mb": 0.0,
+        "fps": 0.0,
+        "colors": 0
+      }
+    }
+  }
+}

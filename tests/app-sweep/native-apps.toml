@@ -1,0 +1,1503 @@
+# Android for Windows — Pinned Native-ABI App Compatibility Catalog (Stage 2)
+# Independently curated from official F-Droid signed index-v2.json.
+# Covers arm64-v8a, x86_64, OpenGL ES, PDF, Media, SQLite, Crypto, and Compose apps.
+# Every entry is pinned to an immutable versionCode, exact byte size, and SHA-256.
+
+# Official F-Droid mirrors tried in order (repo first, then archive fallback).
+mirrors = [
+  "https://f-droid.org/repo/",
+  "https://ftp.lysator.liu.se/pub/fdroid/repo/",
+  "https://mirrors.dotsrc.org/fdroid/repo/",
+  "https://ftp.fau.de/fdroid/repo/",
+  "https://f-droid.org/archive/",
+  "https://ftp.lysator.liu.se/pub/fdroid/archive/",
+  "https://mirrors.dotsrc.org/fdroid/archive/",
+  "https://ftp.fau.de/fdroid/archive/",
+]
+
+[[app]]
+id = "fossify_notes"
+package = "org.fossify.notes"
+name = "Fossify Notes Beta"
+version = "1.7.0"
+version_code = 13
+sha256 = "5a56e0e39cc488e1f3b947d3801006d3b7450ec73c67f03195c64c5fd3b6bced"
+apk_size = 9528948
+file = "org.fossify.notes_13.apk"
+download_url = "https://f-droid.org/repo/org.fossify.notes_13.apk"
+source_url = "https://github.com/FossifyOrg/Notes"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "SQLite", "ARM64", "x86_64"]
+tier = "fast_gate"
+known_limits = "Multi-ABI Room/SQLite notes app."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "fossify_music"
+package = "org.fossify.musicplayer"
+name = "Fossify Music Player"
+version = "1.8.6"
+version_code = 19
+sha256 = "bdc2adc4e75399838eebda71b53906902ab7db2df8674d9f8700bb85b17c7b92"
+apk_size = 11115855
+file = "org.fossify.musicplayer_19.apk"
+download_url = "https://f-droid.org/repo/org.fossify.musicplayer_19.apk"
+source_url = "https://github.com/FossifyOrg/Music-Player"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Media", "SQLite", "ARM64", "x86_64"]
+tier = "fast_gate"
+known_limits = "Multi-ABI Room/SQLite music player exercising nullif/SQL queries."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "fossify_clock"
+package = "org.fossify.clock"
+name = "Fossify Clock Beta"
+version = "1.6.0"
+version_code = 10
+sha256 = "43cf9f0ec45f1f1ff2df47286622e5b8f3acedaeb07b7f7641b5243dbedca079"
+apk_size = 9110265
+file = "org.fossify.clock_10.apk"
+download_url = "https://f-droid.org/repo/org.fossify.clock_10.apk"
+source_url = "https://github.com/FossifyOrg/Clock"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "SQLite", "ARM64", "x86_64"]
+tier = "fast_gate"
+known_limits = "Alarm/clock/stopwatch app with ContentObserver and SQLite."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "fossify_filemanager"
+package = "org.fossify.filemanager"
+name = "Fossify File Manager"
+version = "1.6.5"
+version_code = 17
+sha256 = "ba653eade09420992b7d0168febf2bf2b7c0b5392c0c1199a5c2a752d20dc9f4"
+apk_size = 10033818
+file = "org.fossify.filemanager_17.apk"
+download_url = "https://f-droid.org/repo/org.fossify.filemanager_17.apk"
+source_url = "https://github.com/FossifyOrg/File-Manager"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Filesystem", "ARM64", "x86_64"]
+tier = "fast_gate"
+known_limits = "Local filesystem browser exercising Android storage APIs."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "aurora_store"
+package = "com.aurora.store"
+name = "Aurora Store"
+version = "4.8.4"
+version_code = 76
+sha256 = "fd9c75d90d0f4a7c132b9b4a5a2cf1992a45e03b8d8ff988b7dcfbc0db2c4d11"
+apk_size = 9360088
+file = "com.aurora.store_76.apk"
+download_url = "https://f-droid.org/repo/com.aurora.store_76.apk"
+source_url = "https://gitlab.com/AuroraOSS/AuroraStore"
+license = "GPL-3.0-or-later"
+min_sdk = 23
+target_sdk = 37
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Jetpack Compose", "Network", "ARM64", "x86_64"]
+tier = "fast_gate"
+known_limits = "Upstream Aurora server may return HTTP 403 on Azure datacenter IPs; gate verifies UI transitions and live OkHttp TLS request initiation."
+min_pixel_diff_pct = 0.5
+diff_pair = [0, 1]
+required_stdout = ["OKHTTP [NETWORK]"]
+[[app.test_scenarios]]
+name = "welcome"
+args = ["--auto-exit=1800"]
+[[app.test_scenarios]]
+name = "perms"
+args = ["--inject-click=380,710", "--auto-exit=2500"]
+[[app.test_scenarios]]
+name = "login"
+args = ["--inject-click=380,710", "--inject-click=380,710", "--auto-exit=3500"]
+[[app.test_scenarios]]
+name = "anon"
+args = ["--inject-click=210,550", "--auto-exit=12000"]
+
+[[app]]
+id = "newpipe"
+package = "org.schabi.newpipe"
+name = "NewPipe"
+version = "0.29.3"
+version_code = 1017
+sha256 = "576228432fd261ab3d34b30ea9d5a23b3d53022e18c98f5b5e2e18b885988f05"
+apk_size = 16980865
+file = "org.schabi.newpipe_1017.apk"
+download_url = "https://f-droid.org/repo/org.schabi.newpipe_1017.apk"
+source_url = "https://github.com/TeamNewPipe/NewPipe"
+license = "GPL-3.0-or-later"
+min_sdk = 23
+target_sdk = 35
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "AndroidX", "Media", "SQLite", "Network", "ARM64", "x86_64"]
+tier = "fast_gate"
+known_limits = "Large multi-module ExoPlayer/Room media client."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=6000"]
+
+[[app]]
+id = "k9_mail"
+package = "com.fsck.k9"
+name = "K-9 Mail"
+version = "26.0"
+version_code = 39048
+sha256 = "0844af8ad2d778b990d58626a9a43c61ed0c64b2f1fd1d73c835e5273ded00dc"
+apk_size = 11179107
+file = "com.fsck.k9_39048.apk"
+download_url = "https://f-droid.org/repo/com.fsck.k9_39048.apk"
+source_url = "https://github.com/thunderbird/thunderbird-android"
+license = "Apache-2.0"
+min_sdk = 24
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Jetpack Compose", "SQLite", "Network", "ARM64", "x86_64"]
+tier = "fast_gate"
+known_limits = "Email client; gate verifies click advances past UpgradeDatabaseActivity."
+forbidden_top_activity = ["UpgradeDatabase"]
+[[app.test_scenarios]]
+name = "launch_click"
+args = ["--inject-click=210,565", "--auto-exit=4500"]
+
+[[app]]
+id = "mupdf_viewer"
+package = "com.artifex.mupdf.viewer.app"
+name = "MuPDF viewer"
+version = "1.28.5a"
+version_code = 270
+sha256 = "18c1f0b47d89870ddbf3b93d4f4d444e479c686377c696ef54dbe0e73a7b0a0e"
+apk_size = 17128961
+file = "com.artifex.mupdf.viewer.app_270.apk"
+download_url = "https://f-droid.org/repo/com.artifex.mupdf.viewer.app_270.apk"
+source_url = "https://github.com/ArtifexSoftware/mupdf-android-viewer"
+license = "AGPL-3.0-or-later"
+min_sdk = 21
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86"]
+categories = ["Java", "PDF", "ARM64", "Filesystem"]
+tier = "baseline_watch"
+known_limits = "Known baseline gap on a7d5746: ships arm64-v8a/armeabi-v7a/x86 only (no x86_64); requires Agent 2 ARM64 JNI/zlib bridge."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "antennapod"
+package = "de.danoeh.antennapod"
+name = "AntennaPod - Podcast Player"
+version = "3.13.0"
+version_code = 3130095
+sha256 = "61ebc5e7fba80c671e227363dd43b62ee0a1b572a5dcb66593877a9131765b95"
+apk_size = 16592245
+file = "de.danoeh.antennapod_3130095.apk"
+download_url = "https://f-droid.org/repo/de.danoeh.antennapod_3130095.apk"
+source_url = "https://github.com/AntennaPod/AntennaPod"
+license = "GPL-3.0-only"
+min_sdk = 23
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "AndroidX", "Media", "SQLite", "Network", "ARM64", "x86_64"]
+tier = "baseline_watch"
+known_limits = "Known baseline gap on a7d5746: x86_64 libconscrypt_jni.so loader refusal; Agent 2 ARM64 fallback resolves Conscrypt."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "vector_pinball"
+package = "com.dozingcatsoftware.bouncy"
+name = "Vector Pinball"
+version = "1.16.0"
+version_code = 43
+sha256 = "ffda0d9cb0b1b2aa58be9559dda891c4fa24391bc481d297a8e3d96c31f62721"
+apk_size = 3233743
+file = "com.dozingcatsoftware.bouncy_43.apk"
+download_url = "https://f-droid.org/repo/com.dozingcatsoftware.bouncy_43.apk"
+source_url = "https://github.com/dozingcat/Vector-Pinball"
+license = "GPL-3.0-only"
+min_sdk = 4
+target_sdk = 37
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "OpenGL", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "OpenGL ES / Canvas 2D pinball physics game."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "open_sudoku"
+package = "org.moire.opensudoku"
+name = "Open Sudoku"
+version = "5.0.4"
+version_code = 20261210
+sha256 = "4f56c581ca2d8b557195822091609a4e29ea6fea75e3eec98b64d49af2813f79"
+apk_size = 18500618
+file = "org.moire.opensudoku_20261210.apk"
+download_url = "https://f-droid.org/repo/org.moire.opensudoku_20261210.apk"
+source_url = "https://gitlab.com/opensudoku/opensudoku"
+license = "GPL-3.0-or-later"
+min_sdk = 26
+target_sdk = 37
+native_abis = ["arm64-v8a"]
+categories = ["Kotlin", "AndroidX", "SQLite", "ARM64"]
+tier = "wide_sweep"
+known_limits = "SQLite puzzle collection."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "mgit"
+package = "com.manichord.mgit"
+name = "MGit"
+version = "1.7.0"
+version_code = 240
+sha256 = "39120843da48bb63ac665eefa3020ea85c4a5b7826f403295be49f97e57e00ba"
+apk_size = 10936001
+file = "com.manichord.mgit_240.apk"
+download_url = "https://f-droid.org/repo/com.manichord.mgit_240.apk"
+source_url = "https://github.com/maks/MGit"
+license = "GPL-3.0-only"
+min_sdk = 21
+target_sdk = 31
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "AndroidX", "Filesystem", "Network", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "JGit pure-Java Git client."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "redreader"
+package = "org.quantumbadger.redreader"
+name = "RedReader"
+version = "1.27"
+version_code = 119
+sha256 = "94ae92ce67a90aee4fdb05dbe2847f5eae6a312ce5fc4a1f7799e2772b797093"
+apk_size = 9548608
+file = "org.quantumbadger.redreader_119.apk"
+download_url = "https://f-droid.org/repo/org.quantumbadger.redreader_119.apk"
+source_url = "https://github.com/QuantumBadger/RedReader"
+license = "GPL-3.0-or-later"
+min_sdk = 21
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "AndroidX", "Network", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Lightweight Reddit client."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "catima_loyalty"
+package = "me.hackerchick.catima"
+name = "Catima — Loyalty Card Wallet"
+version = "2.46.1"
+version_code = 1010
+sha256 = "51fc905c91fcd9ffa17ded84925355e9f2e79cf077f95890cb5055d5539ab3f5"
+apk_size = 5332178
+file = "me.hackerchick.catima_1010.apk"
+download_url = "https://f-droid.org/repo/me.hackerchick.catima_1010.apk"
+source_url = "https://github.com/CatimaLoyalty/Android"
+license = "GPL-3.0-or-later"
+min_sdk = 23
+target_sdk = 37
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "AndroidX", "SQLite", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Barcode loyalty card manager."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "fair_email"
+package = "eu.faircode.email"
+name = "FairEmail"
+version = "1.2343"
+version_code = 2343
+sha256 = "a56db9d834415338c11b373da419376c872b0679cfc553b25c9e9938cf63f545"
+apk_size = 29468268
+file = "eu.faircode.email_2343.apk"
+download_url = "https://f-droid.org/repo/eu.faircode.email_2343.apk"
+source_url = "https://github.com/M66B/FairEmail"
+license = "GPL-3.0-only"
+min_sdk = 23
+target_sdk = 37
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "AndroidX", "SQLite", "Network", "WebView", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Full-featured email client with WebView message view."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "fdroid_client"
+package = "org.fdroid.fdroid"
+name = "F-Droid"
+version = "2.0.3"
+version_code = 2000053
+sha256 = "dac55a0d17b1edf7e7286b48cfbd70c7c52fbb32a00af062c68830a437c47959"
+apk_size = 12774751
+file = "org.fdroid.fdroid_2000053.apk"
+download_url = "https://f-droid.org/repo/org.fdroid.fdroid_2000053.apk"
+source_url = "https://gitlab.com/fdroid/fdroidclient"
+license = "GPL-3.0-or-later"
+min_sdk = 24
+target_sdk = 37
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "Kotlin", "AndroidX", "SQLite", "Network", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Official F-Droid client."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "tasks_org"
+package = "org.tasks"
+name = "Tasks.org: Open-source To-Do Lists & Reminders"
+version = "15.14.2"
+version_code = 151414
+sha256 = "fdd4218676647140275706018a5e8f7ef94047d73bd40a25c4db75cfc0a11611"
+apk_size = 25790505
+file = "org.tasks_151414.apk"
+download_url = "https://f-droid.org/repo/org.tasks_151414.apk"
+source_url = "https://github.com/tasks/tasks"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Jetpack Compose", "SQLite", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Jetpack Compose + Room tasks manager."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "aegis_2fa"
+package = "com.beemdevelopment.aegis"
+name = "Aegis Authenticator"
+version = "3.4.3"
+version_code = 82
+sha256 = "0eecec45de0da3ff1358004b51e2960d9178551643a6ed44f6496ea9ec999c19"
+apk_size = 6869856
+file = "com.beemdevelopment.aegis_82.apk"
+download_url = "https://f-droid.org/repo/com.beemdevelopment.aegis_82.apk"
+source_url = "https://github.com/beemdevelopment/Aegis"
+license = "GPL-3.0-only"
+min_sdk = 23
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "AndroidX", "Filesystem", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Encrypted TOTP authenticator with native crypto."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "heli_board"
+package = "helium314.keyboard"
+name = "HeliBoard"
+version = "4.2"
+version_code = 4201
+sha256 = "69b2b2fb349934371b1ed2d3569541cc0bda987f8aaf5eb5f5b157961f76de86"
+apk_size = 22431797
+file = "helium314.keyboard_4201.apk"
+download_url = "https://f-droid.org/repo/helium314.keyboard_4201.apk"
+source_url = "https://github.com/HeliBorg/HeliBoard"
+license = "GPL-3.0-only"
+min_sdk = 21
+target_sdk = 37
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "IME with native LatinIME dictionary lib."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "fossify_calendar"
+package = "org.fossify.calendar"
+name = "Fossify Calendar"
+version = "1.12.2"
+version_code = 25
+sha256 = "2825816d0a972bd85eb289e556221293fadecfd3179a4a2531bde6f89c6f0238"
+apk_size = 8228441
+file = "org.fossify.calendar_25.apk"
+download_url = "https://f-droid.org/repo/org.fossify.calendar_25.apk"
+source_url = "https://github.com/FossifyOrg/Calendar"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "SQLite", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Fossify calendar."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "fossify_contacts"
+package = "org.fossify.contacts"
+name = "Fossify Contacts"
+version = "1.6.0"
+version_code = 13
+sha256 = "6a89be96b5ec39f5e2b11bd61dc7031f4b88261b324ab13af5743fbc62f0cddb"
+apk_size = 8602985
+file = "org.fossify.contacts_13.apk"
+download_url = "https://f-droid.org/repo/org.fossify.contacts_13.apk"
+source_url = "https://github.com/FossifyOrg/Contacts"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "SQLite", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Fossify contacts."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "fossify_gallery"
+package = "org.fossify.gallery"
+name = "Fossify Gallery"
+version = "1.14.3"
+version_code = 50
+sha256 = "2d330eda61579d2ae499bc2accab6e4d6bb77de96d2877ff90e481fac96e1b76"
+apk_size = 38543199
+file = "org.fossify.gallery_50.apk"
+download_url = "https://f-droid.org/repo/org.fossify.gallery_50.apk"
+source_url = "https://github.com/FossifyOrg/Gallery"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Media", "Filesystem", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Fossify image/video gallery."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "fossify_voicerecorder"
+package = "org.fossify.voicerecorder"
+name = "Fossify Voice Recorder Beta"
+version = "1.7.5"
+version_code = 22
+sha256 = "4327681aa24a272d85b900344009ea9f4c04f2414e18eb2686c7ebf332a22d78"
+apk_size = 7309028
+file = "org.fossify.voicerecorder_22.apk"
+download_url = "https://f-droid.org/repo/org.fossify.voicerecorder_22.apk"
+source_url = "https://github.com/FossifyOrg/Voice-Recorder"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Media", "Filesystem", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Fossify audio recorder."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "fossify_draw"
+package = "org.fossify.paint"
+name = "Fossify Paint Beta"
+version = "1.4.0"
+version_code = 7
+sha256 = "b949ad0a1eafce616e9e6c6f5fa5b265e4b8ad426303a245be921a6e0c0def5e"
+apk_size = 7608967
+file = "org.fossify.paint_7.apk"
+download_url = "https://f-droid.org/repo/org.fossify.paint_7.apk"
+source_url = "https://github.com/FossifyOrg/Paint"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Filesystem", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Fossify canvas drawing app."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "fossify_launcher"
+package = "org.fossify.home"
+name = "Fossify Launcher Beta"
+version = "1.10.0"
+version_code = 16
+sha256 = "a603d3d510482feafd73d52a93a1ea9baefd2ca0aae329a14cbf0e21f43638e3"
+apk_size = 5222266
+file = "org.fossify.home_16.apk"
+download_url = "https://f-droid.org/repo/org.fossify.home_16.apk"
+source_url = "https://github.com/FossifyOrg/Launcher"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Fossify home launcher."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "fossify_sms"
+package = "org.fossify.messages"
+name = "Fossify Messages"
+version = "1.10.3"
+version_code = 27
+sha256 = "76cb0756d22fae9b8b24683d550d7391963b9b856d331dd536f74de8bf628674"
+apk_size = 6791323
+file = "org.fossify.messages_27.apk"
+download_url = "https://f-droid.org/repo/org.fossify.messages_27.apk"
+source_url = "https://github.com/FossifyOrg/Messages"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "SQLite", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Fossify messaging UI."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "fossify_camera"
+package = "org.fossify.camera"
+name = "Fossify Camera Beta"
+version = "1.5.0"
+version_code = 11
+sha256 = "116004fd8743f9e47bf25eb9c6049eb77d3f19d59506c3f47513f584c6138435"
+apk_size = 10268021
+file = "org.fossify.camera_11.apk"
+download_url = "https://f-droid.org/repo/org.fossify.camera_11.apk"
+source_url = "https://github.com/FossifyOrg/Camera"
+license = "GPL-3.0-only"
+min_sdk = 29
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Media", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Fossify camera UI."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "fossify_keyboard"
+package = "org.fossify.keyboard"
+name = "Fossify Keyboard Beta"
+version = "1.9.1"
+version_code = 14
+sha256 = "e326885c08b68212fd9fdda9be8a4fa492d5daba7ff37bb4ff4511826f40a8d0"
+apk_size = 17098779
+file = "org.fossify.keyboard_14.apk"
+download_url = "https://f-droid.org/repo/org.fossify.keyboard_14.apk"
+source_url = "https://github.com/FossifyOrg/Keyboard"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Fossify keyboard settings."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "notallyx"
+package = "com.philkes.notallyx"
+name = "NotallyX - Quick Notes/Tasks"
+version = "7.11.4"
+version_code = 71140
+sha256 = "aae56d6be2a3dff87d28faa4c3a7b33072ad22871804e7e69e75912ff987ce33"
+apk_size = 14621709
+file = "com.philkes.notallyx_71140.apk"
+download_url = "https://f-droid.org/repo/com.philkes.notallyx_71140.apk"
+source_url = "https://github.com/Crustack/NotallyX"
+license = "GPL-3.0-only"
+min_sdk = 24
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "SQLite", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Material notes fork with native libs."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "quillpad"
+package = "io.github.quillpad"
+name = "Quillpad"
+version = "1.5.16"
+version_code = 58
+sha256 = "2a04f693f760084058896551f7cb1dd6b6c0149ea8ddfabde8a09aeb8960996d"
+apk_size = 4560063
+file = "io.github.quillpad_58.apk"
+download_url = "https://f-droid.org/repo/io.github.quillpad_58.apk"
+source_url = "https://github.com/quillpad/quillpad"
+license = "GPL-3.0-only"
+min_sdk = 24
+target_sdk = 37
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "SQLite", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Markdown notes app."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "einkbro"
+package = "info.plateaukao.einkbro"
+name = "EinkBro"
+version = "16.7.1"
+version_code = 160701
+sha256 = "a4ca2948714fe2ea641aa33d258bdaf02d873840a30e20faa54dc9be2e6cac57"
+apk_size = 4819292
+file = "info.plateaukao.einkbro_160701.apk"
+download_url = "https://f-droid.org/repo/info.plateaukao.einkbro_160701.apk"
+source_url = "https://github.com/plateaukao/einkbro"
+license = "GPL-3.0-or-later"
+min_sdk = 24
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Jetpack Compose", "WebView", "Network", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Compose + WebView e-ink browser."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "read_you"
+package = "me.ash.reader"
+name = "Read You"
+version = "0.16.2"
+version_code = 47
+sha256 = "78b1b8b9b6f6d18baaba31427895f1f10e9ca6cc1e01b3ceeb96df26e8fca075"
+apk_size = 11209694
+file = "me.ash.reader_47.apk"
+download_url = "https://f-droid.org/repo/me.ash.reader_47.apk"
+source_url = "https://github.com/Ashinch/ReadYou"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 34
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Jetpack Compose", "SQLite", "Network", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Material 3 Compose RSS reader."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "breezy_weather"
+package = "org.breezyweather"
+name = "Breezy Weather"
+version = "6.2.2_freenet"
+version_code = 60202
+sha256 = "1369d817d426498715f8ccb6750baff19dadd78e85f707088e9bca43977570c0"
+apk_size = 20779665
+file = "org.breezyweather_60202.apk"
+download_url = "https://f-droid.org/repo/org.breezyweather_60202.apk"
+source_url = "https://github.com/breezy-weather/breezy-weather"
+license = "LGPL-3.0-only"
+min_sdk = 23
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Jetpack Compose", "Network", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Material 3 Compose weather app."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "trail_sense"
+package = "com.kylecorry.trail_sense"
+name = "Trail Sense"
+version = "8.3.1"
+version_code = 150
+sha256 = "e3d135c67a349c8c784f4e7d13317546b019886cddb10ea8a1e63e59f6fb92f2"
+apk_size = 13592744
+file = "com.kylecorry.trail_sense_150.apk"
+download_url = "https://f-droid.org/repo/com.kylecorry.trail_sense_150.apk"
+source_url = "https://github.com/kylecorry31/Trail-Sense"
+license = "MIT"
+min_sdk = 24
+target_sdk = 37
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "SQLite", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Offline outdoor tools."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "unitto"
+package = "com.sadellie.unitto"
+name = "Unitto — calculator and unit converter"
+version = "Titanium yellow"
+version_code = 76
+sha256 = "84867d992141704758dd24f6a89e1b9642aa4655c82ada5613ed562426fa936c"
+apk_size = 5381355
+file = "com.sadellie.unitto_76.apk"
+download_url = "https://f-droid.org/repo/com.sadellie.unitto_76.apk"
+source_url = "https://github.com/sadellie/unitto"
+license = "GPL-3.0-only"
+min_sdk = 23
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Jetpack Compose", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Jetpack Compose calculator & unit converter."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "mj_pdf"
+package = "com.gitlab.mudlej.MjPdfReader"
+name = "MJ PDF"
+version = "3.2.2"
+version_code = 6104
+sha256 = "0736c068b601bd455cf7d80953b4e2dcb371997a4e1eff9cff664af6e5e9ae89"
+apk_size = 10318126
+file = "com.gitlab.mudlej.MjPdfReader_6104.apk"
+download_url = "https://f-droid.org/repo/com.gitlab.mudlej.MjPdfReader_6104.apk"
+source_url = "https://gitlab.com/mudlej_android/mj_pdf_reader"
+license = "GPL-3.0-only"
+min_sdk = 23
+target_sdk = 36
+native_abis = ["x86_64"]
+categories = ["Kotlin", "AndroidX", "PDF", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "PDFium-based PDF viewer."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "book_story"
+package = "ua.acclorite.book_story"
+name = "Book's Story"
+version = "1.8.0"
+version_code = 14
+sha256 = "b0b6ace124be6461c83f4f4124833b13fe42b4cd7461aaef465f67baa4b4719d"
+apk_size = 27921420
+file = "ua.acclorite.book_story_14.apk"
+download_url = "https://f-droid.org/repo/ua.acclorite.book_story_14.apk"
+source_url = "https://github.com/Acclorite/book-story"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Jetpack Compose", "PDF", "Filesystem", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Compose ebook/PDF reader."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "auxio_music"
+package = "org.oxycblt.auxio"
+name = "Auxio"
+version = "4.1.5"
+version_code = 75
+sha256 = "c2053d36c28dbe74de40eadcd8978ec874c465ed3352bba655d4b2b364780b45"
+apk_size = 11229630
+file = "org.oxycblt.auxio_75.apk"
+download_url = "https://f-droid.org/repo/org.oxycblt.auxio_75.apk"
+source_url = "https://github.com/OxygenCobalt/Auxio"
+license = "GPL-3.0-only"
+min_sdk = 24
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Media", "Filesystem", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "ExoPlayer/Media3 local music player."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "gramophone"
+package = "org.akanework.gramophone"
+name = "Gramophone"
+version = "1.1.2"
+version_code = 24
+sha256 = "fe36158a4ba3829f74aa43c50f3048c26f0a9e15635460b9d823cf01dbff034c"
+apk_size = 12542978
+file = "org.akanework.gramophone_24.apk"
+download_url = "https://f-droid.org/repo/org.akanework.gramophone_24.apk"
+source_url = "https://github.com/FoedusProgramme/Gramophone"
+license = "GPL-3.0-or-later"
+min_sdk = 21
+target_sdk = 37
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Media", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Material 3 Media3 music player."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "voice_audiobook"
+package = "de.ph1b.audiobook"
+name = "Voice Audiobook Player"
+version = "26.12.4"
+version_code = 5448011
+sha256 = "9263061c84a33b82bf53bfe936f6fd58947e5aa6e463a0722eaf97771ef988a1"
+apk_size = 11358664
+file = "de.ph1b.audiobook_5448011.apk"
+download_url = "https://f-droid.org/repo/de.ph1b.audiobook_5448011.apk"
+source_url = "https://github.com/PaulWoitaschek/Voice"
+license = "GPL-3.0-or-later"
+min_sdk = 28
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Jetpack Compose", "Media", "Filesystem", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Compose audiobook player."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "amaze_filemanager"
+package = "com.amaze.filemanager"
+name = "Amaze File Manager"
+version = "3.11.5"
+version_code = 127
+sha256 = "f1a3e09ac929d5818c24a4096b955422e99a91f066c65a9f22026234471bfb6a"
+apk_size = 12743698
+file = "com.amaze.filemanager_127.apk"
+download_url = "https://f-droid.org/repo/com.amaze.filemanager_127.apk"
+source_url = "https://github.com/TeamAmaze/AmazeFileManager"
+license = "GPL-3.0-or-later"
+min_sdk = 23
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "Kotlin", "AndroidX", "Filesystem", "SQLite", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Full-featured file manager."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "material_files"
+package = "me.zhanghai.android.files"
+name = "Material Files"
+version = "1.7.5"
+version_code = 40
+sha256 = "2fe900bf43d725b655008d438f5ca46d0da0f301e3784403b5b96c3fc2df6e8a"
+apk_size = 10944578
+file = "me.zhanghai.android.files_40.apk"
+download_url = "https://f-droid.org/repo/me.zhanghai.android.files_40.apk"
+source_url = "https://github.com/zhanghai/MaterialFiles"
+license = "GPL-3.0-or-later"
+min_sdk = 23
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Filesystem", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Native syscall file manager."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "connectbot"
+package = "org.connectbot"
+name = "ConnectBot"
+version = "1.11.3-oss"
+version_code = 11103000
+sha256 = "2fd4b78f053844354fc257e8e657c7e5f3f102eed27c451ae319d50b149034e8"
+apk_size = 13092258
+file = "org.connectbot_11103000.apk"
+download_url = "https://f-droid.org/repo/org.connectbot_11103000.apk"
+source_url = "https://github.com/connectbot/connectbot"
+license = "Apache-2.0"
+min_sdk = 24
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "AndroidX", "Network", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "SSH terminal client."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "netguard"
+package = "eu.faircode.netguard"
+name = "NetGuard"
+version = "2.337"
+version_code = 2026080101
+sha256 = "158b4308da0006298d22ed557adbff24b282fddeb1bc0b3468829a60f405a8c4"
+apk_size = 2852296
+file = "eu.faircode.netguard_2026080101.apk"
+download_url = "https://f-droid.org/repo/eu.faircode.netguard_2026080101.apk"
+source_url = "https://github.com/M66B/NetGuard"
+license = "GPL-3.0-only"
+min_sdk = 23
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "AndroidX", "Network", "SQLite", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Local VPN firewall UI (VpnService not active on desktop)."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "kde_connect"
+package = "org.kde.kdeconnect_tp"
+name = "KDE Connect"
+version = "1.37.6"
+version_code = 13706
+sha256 = "a92205901130f86ca66aaad1d01efe410f2b866282125a560ae2ea224c05df54"
+apk_size = 7352414
+file = "org.kde.kdeconnect_tp_13706.apk"
+download_url = "https://f-droid.org/repo/org.kde.kdeconnect_tp_13706.apk"
+source_url = "https://invent.kde.org/network/kdeconnect-android"
+license = "GPL-3.0-only"
+min_sdk = 23
+target_sdk = 37
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Network", "Filesystem", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "LAN device sync client."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "thunderbird"
+package = "net.thunderbird.android"
+name = "Thunderbird: Free Your Inbox"
+version = "26.0"
+version_code = 35
+sha256 = "149a0c796d9c7eacb0d12d6536c1661be4f81d191fac51767aabb7f503b6ac44"
+apk_size = 11754664
+file = "net.thunderbird.android_35.apk"
+download_url = "https://f-droid.org/repo/net.thunderbird.android_35.apk"
+source_url = "https://github.com/thunderbird/thunderbird-android"
+license = "Apache-2.0"
+min_sdk = 24
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Jetpack Compose", "SQLite", "Network", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Compose email client."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "tusky"
+package = "com.keylesspalace.tusky"
+name = "Tusky"
+version = "33.1"
+version_code = 145
+sha256 = "8154cabe67374f2e1f477fc4de8a44bbefe3cafdfa1b05495a6a9f762c6efd7d"
+apk_size = 22491280
+file = "com.keylesspalace.tusky_145.apk"
+download_url = "https://f-droid.org/repo/com.keylesspalace.tusky_145.apk"
+source_url = "https://codeberg.org/tusky/Tusky"
+license = "GPL-3.0-only"
+min_sdk = 24
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "SQLite", "Network", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Mastodon social client."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "keepassdx"
+package = "com.kunzisoft.keepass.libre"
+name = "KeePassDX Passkey Vault"
+version = "4.6.0"
+version_code = 46001
+sha256 = "cde526a573655712f2de40103bf42933d2379157416438f2ef6b3e8dbb4d4ea4"
+apk_size = 16910638
+file = "com.kunzisoft.keepass.libre_46001.apk"
+download_url = "https://f-droid.org/repo/com.kunzisoft.keepass.libre_46001.apk"
+source_url = "https://github.com/Kunzisoft/KeePassDX"
+license = "GPL-3.0-or-later"
+min_sdk = 19
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "SQLite", "Filesystem", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Native Argon2/AES password vault."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "shattered_pd"
+package = "com.shatteredpixel.shatteredpixeldungeon"
+name = "Shattered Pixel Dungeon"
+version = "4.0.3"
+version_code = 932
+sha256 = "acfdc61aabd69ce02d75b21c5b07eb1519f6a001f1c65b13e876e6ce5ac2961d"
+apk_size = 30529891
+file = "com.shatteredpixel.shatteredpixeldungeon_932.apk"
+download_url = "https://f-droid.org/repo/com.shatteredpixel.shatteredpixeldungeon_932.apk"
+source_url = "https://github.com/00-Evan/shattered-pixel-dungeon"
+license = "GPL-3.0-only"
+min_sdk = 21
+target_sdk = 37
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "OpenGL", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "OpenGL ES roguelike game."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "unciv"
+package = "com.unciv.app"
+name = "Unciv"
+version = "5.0.6"
+version_code = 1291
+sha256 = "fa1b429b5ac3c9698e32c3ab284670aab6ad5ded01e52d047a7fe05ebe1ba71f"
+apk_size = 27662625
+file = "com.unciv.app_1291.apk"
+download_url = "https://f-droid.org/repo/com.unciv.app_1291.apk"
+source_url = "https://github.com/yairm210/Unciv"
+license = "MPL-2.0"
+min_sdk = 21
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "OpenGL", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "libGDX OpenGL strategy game."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "simon_puzzles"
+package = "name.boyle.chris.sgtpuzzles"
+name = "Simon Tatham's Puzzles"
+version = "2025-09-12-1919-23762278-fdroid"
+version_code = 149
+sha256 = "6b36d5537984523c57984a784156eb853a92c940fded286483687484f3d652e4"
+apk_size = 10576188
+file = "name.boyle.chris.sgtpuzzles_149.apk"
+download_url = "https://f-droid.org/repo/name.boyle.chris.sgtpuzzles_149.apk"
+source_url = "https://github.com/chrisboyle/sgtpuzzles"
+license = "MIT"
+min_sdk = 21
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Native C puzzle collection via JNI."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "apple_flinger"
+package = "com.gitlab.ardash.appleflinger.android"
+name = "Apple Flinger"
+version = "1.6.1"
+version_code = 1006001
+sha256 = "ed44fd844d7ce7afa84f7902b68233b08a6b82c137de117bcf6ad19c1fa4ef6f"
+apk_size = 11081961
+file = "com.gitlab.ardash.appleflinger.android_1006001.apk"
+download_url = "https://f-droid.org/repo/com.gitlab.ardash.appleflinger.android_1006001.apk"
+source_url = "https://gitlab.com/ar-/apple-flinger"
+license = "GPL-3.0-or-later"
+min_sdk = 1
+target_sdk = 33
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "OpenGL", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "libGDX OpenGL physics game."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "libre_sudoku"
+package = "com.kaajjo.libresudoku"
+name = "LibreSudoku"
+version = "2.0.2"
+version_code = 22
+sha256 = "1e93d2be2e234cdb2e38c79c539542a72cbe0330a0d1da1eeb0c8ce544e12d57"
+apk_size = 4084918
+file = "com.kaajjo.libresudoku_22.apk"
+download_url = "https://f-droid.org/repo/com.kaajjo.libresudoku_22.apk"
+source_url = "https://github.com/kaajjo/LibreSudoku"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 35
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Jetpack Compose", "SQLite", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Compose Sudoku app."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "droid_fish"
+package = "org.petero.droidfish"
+name = "DroidFish"
+version = "1.88"
+version_code = 98
+sha256 = "3ea92f9e11bd61cf83cd5c938c2b746cce7733171fbe75b2a40611586330eaca"
+apk_size = 34212993
+file = "org.petero.droidfish_98.apk"
+download_url = "https://f-droid.org/repo/org.petero.droidfish_98.apk"
+source_url = "https://github.com/peterosterlund2/droidfish"
+license = "GPL-3.0-only"
+min_sdk = 16
+target_sdk = 28
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Chess GUI with native Stockfish engine."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "goodtime_pomodoro"
+package = "com.apps.adrcotfas.goodtime"
+name = "Goodtime: Pomodoro Timer"
+version = "3.3.0"
+version_code = 366
+sha256 = "637704c2466c814979de2f65e98bde4c64e4a3c0ff1536c159943e6eba4a1653"
+apk_size = 4711208
+file = "com.apps.adrcotfas.goodtime_366.apk"
+download_url = "https://f-droid.org/repo/com.apps.adrcotfas.goodtime_366.apk"
+source_url = "https://github.com/adrcotfas/goodtime"
+license = "GPL-3.0-only"
+min_sdk = 26
+target_sdk = 37
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Jetpack Compose", "SQLite", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Compose Pomodoro timer."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "neo_store"
+package = "com.machiav3lli.fdroid"
+name = "Neo Store"
+version = "1.3.3"
+version_code = 1304
+sha256 = "185816d13dcb9f9fe399adaca15d98c7ea243065f83103628fb31a50d4bc1b46"
+apk_size = 5911682
+file = "com.machiav3lli.fdroid_1304.apk"
+download_url = "https://f-droid.org/repo/com.machiav3lli.fdroid_1304.apk"
+source_url = "https://github.com/NeoApplications/Neo-Store"
+license = "GPL-3.0-or-later"
+min_sdk = 26
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Jetpack Compose", "SQLite", "Network", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Compose F-Droid store client."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "droidify"
+package = "com.looker.droidify"
+name = "Droid-ify"
+version = "0.7.8"
+version_code = 780
+sha256 = "bb23d12e8b82a5cba906e61def49dc39c11468d2333633a72e107ca422e8f879"
+apk_size = 5997579
+file = "com.looker.droidify_780.apk"
+download_url = "https://f-droid.org/repo/com.looker.droidify_780.apk"
+source_url = "https://github.com/Droid-ify/client"
+license = "GPL-3.0-or-later"
+min_sdk = 23
+target_sdk = 37
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "SQLite", "Network", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Material F-Droid client."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "clock_you"
+package = "com.bnyro.clock"
+name = "Clock You"
+version = "12.1"
+version_code = 25
+sha256 = "e2543ddb4b30c8f2480eb1b3732d0ad9043c6ab8ca86736baeb2c4270551f87d"
+apk_size = 4079504
+file = "com.bnyro.clock_25.apk"
+download_url = "https://f-droid.org/repo/com.bnyro.clock_25.apk"
+source_url = "https://github.com/you-apps/ClockYou"
+license = "GPL-3.0-only"
+min_sdk = 23
+target_sdk = 37
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Jetpack Compose", "SQLite", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Compose clock/timer/alarm."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "contacts_you"
+package = "com.bnyro.contacts"
+name = "Connect You"
+version = "12.0"
+version_code = 35
+sha256 = "8a1d18fd4953101f83040e6fff011a6ab068082821d97c6ac3e45b1dc585b2e6"
+apk_size = 4303117
+file = "com.bnyro.contacts_35.apk"
+download_url = "https://f-droid.org/repo/com.bnyro.contacts_35.apk"
+source_url = "https://github.com/you-apps/ConnectYou"
+license = "GPL-3.0-only"
+min_sdk = 23
+target_sdk = 35
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Jetpack Compose", "SQLite", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Compose contacts manager."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "http_shortcuts"
+package = "ch.rmy.android.http_shortcuts"
+name = "HTTP Request Shortcuts"
+version = "4.10.0"
+version_code = 1104100001
+sha256 = "c83c7b2cb416ebe2f1dafab4c18531d9ea42b98eaa204d10ed21cef90ba975a4"
+apk_size = 23431785
+file = "ch.rmy.android.http_shortcuts_1104100001.apk"
+download_url = "https://f-droid.org/repo/ch.rmy.android.http_shortcuts_1104100001.apk"
+source_url = "https://github.com/Waboodoo/HTTP-Shortcuts"
+license = "MIT"
+min_sdk = 26
+target_sdk = 37
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "SQLite", "Network", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "HTTP REST shortcut builder."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "pixel_wheels"
+package = "com.agateau.tinywheels.android"
+name = "Pixel Wheels"
+version = "1.0.1"
+version_code = 33
+sha256 = "61a50936e728518ce90e7191f8454a98ff24a80b866fa58292a0b474d2dabcd1"
+apk_size = 29443763
+file = "com.agateau.tinywheels.android_33.apk"
+download_url = "https://f-droid.org/repo/com.agateau.tinywheels.android_33.apk"
+source_url = "https://github.com/agateau/pixelwheels"
+license = "GPL-3.0-or-later"
+min_sdk = 19
+target_sdk = 35
+native_abis = ["arm64-v8a", "armeabi", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "OpenGL", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "libGDX OpenGL top-down racing game."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "hyperrogue"
+package = "com.roguetemple.hyperroid"
+name = "HyperRogue"
+version = "13.1p"
+version_code = 13116
+sha256 = "d47417288cb4979fbb86152656c381e99cc8830e134ed00596849d9d3adee9b6"
+apk_size = 37595789
+file = "com.roguetemple.hyperroid_13116.apk"
+download_url = "https://f-droid.org/repo/com.roguetemple.hyperroid_13116.apk"
+source_url = "https://github.com/zenorogue/hyperrogue"
+license = "GPL-2.0-only"
+min_sdk = 21
+target_sdk = 35
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "OpenGL", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Native C++ OpenGL ES hyperbolic puzzle game."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "osmeditor"
+package = "de.blau.android"
+name = "Vespucci - an OSM Editor"
+version = "22.1.5.0"
+version_code = 3506
+sha256 = "4dc91f1ad028b262fe4d2229fb4cbce303837b5739bc338939324db8493c4c2a"
+apk_size = 31844734
+file = "de.blau.android_3506.apk"
+download_url = "https://f-droid.org/repo/de.blau.android_3506.apk"
+source_url = "https://github.com/MarcusWolschon/osmeditor4android"
+license = "Apache-2.0"
+min_sdk = 21
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Java", "AndroidX", "OpenGL", "Network", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Vespucci OpenStreetMap editor."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "lightning_browser"
+package = "acr.browser.lightning"
+name = "Lightning"
+version = "5.1.0"
+version_code = 101
+sha256 = "820f4f9977a20b060b4091db2b35cff8cd360e060f94aa742255c845747a2d7f"
+apk_size = 3424126
+file = "acr.browser.lightning_101.apk"
+download_url = "https://f-droid.org/repo/acr.browser.lightning_101.apk"
+source_url = "https://github.com/anthonycr/Lightning-Browser"
+license = "MPL-2.0"
+min_sdk = 19
+target_sdk = 29
+native_abis = ["arm64-v8a", "armeabi", "armeabi-v7a", "mips"]
+categories = ["Kotlin", "AndroidX", "WebView", "Network", "ARM64"]
+tier = "wide_sweep"
+known_limits = "WebView browser with native libs."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "binary_eye"
+package = "de.markusfisch.android.binaryeye"
+name = "Binary Eye"
+version = "1.76.1"
+version_code = 184
+sha256 = "6995b9a4242ea54141ac0a31a8b933a764c84d64e45d6082a33d7d808fdabedb"
+apk_size = 7541752
+file = "de.markusfisch.android.binaryeye_184.apk"
+download_url = "https://f-droid.org/repo/de.markusfisch.android.binaryeye_184.apk"
+source_url = "https://github.com/markusfisch/BinaryEye"
+license = "MIT"
+min_sdk = 21
+target_sdk = 37
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "SQLite", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "ZXing barcode generator/scanner."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "orgzly_revived"
+package = "com.orgzlyrevived"
+name = "Orgzly Revived"
+version = "1.26.0"
+version_code = 299
+sha256 = "784dbc823a0adc69e334246dfb0a755e808339bdc706220018a32e10a31fd210"
+apk_size = 6929299
+file = "com.orgzlyrevived_299.apk"
+download_url = "https://f-droid.org/repo/com.orgzlyrevived_299.apk"
+source_url = "https://github.com/orgzly-revived/orgzly-android-revived"
+license = "GPL-3.0-or-later"
+min_sdk = 23
+target_sdk = 36
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "SQLite", "Filesystem", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Org-mode outliner with SQLite."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
+
+[[app]]
+id = "pitch_lab"
+package = "de.moekadu.tuner"
+name = "Tuner"
+version = "10.0.0"
+version_code = 52
+sha256 = "2f3d5889cb54dc8287b1143f67728587e82c986540a50bcedee91d3c4968b38b"
+apk_size = 22318391
+file = "de.moekadu.tuner_52.apk"
+download_url = "https://f-droid.org/repo/de.moekadu.tuner_52.apk"
+source_url = "https://codeberg.org/thetwom/Tuner"
+license = "GPL-3.0-or-later"
+min_sdk = 24
+target_sdk = 37
+native_abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+categories = ["Kotlin", "AndroidX", "Jetpack Compose", "Media", "ARM64", "x86_64"]
+tier = "wide_sweep"
+known_limits = "Compose audio tuner."
+[[app.test_scenarios]]
+name = "launch"
+args = ["--auto-exit=2000"]
