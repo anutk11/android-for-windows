@@ -587,11 +587,17 @@ jobs:
           grep -q "8 fs:\[reg\] accesses not rewritten" out/ie.txt
           out/afw-asan out/libcxx_exception_test.so --patch-report --strict --min-landing-pads=1
           out/afw-asan out/libc++_shared.so --patch-report
-      - name: "Stage 4-6 Gate: Startup profiler, VMA memory profiler & lazy module lifecycle (ASan + UBSan + LSan)"
+      - name: "Stage 4-8 Gate: Startup/VMA profiler, lazy lifecycle, hybrid IPC & AppContainer policy (ASan + UBSan + LSan)"
         run: |
           cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra -Werror -pthread \
              -o out/perf_lifecycle_test tools/perf_lifecycle_test.c src/startup_prof.c src/module_lifecycle.c src/vma.c src/filemap.c src/fd.c src/platform.c
           ASAN_OPTIONS=detect_leaks=1 out/perf_lifecycle_test
+          cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra -Werror -pthread \
+             -o out/ipc_hybrid_test tools/ipc_hybrid_test.c src/ipc_hybrid.c src/startup_prof.c
+          ASAN_OPTIONS=detect_leaks=1 out/ipc_hybrid_test
+          cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra -Werror -pthread \
+             -o out/appcontainer_test tools/appcontainer_test.c src/appcontainer.c src/sha256.c src/startup_prof.c
+          ASAN_OPTIONS=detect_leaks=1 out/appcontainer_test
 
   # 2. Build the loader on Windows and run the Android library with it
   windows:
@@ -634,7 +640,7 @@ jobs:
           if not exist out\testobj mkdir out\testobj
           clang-cl /nologo /O2 /W3 /DAFW_TEST /D_CRT_SECURE_NO_WARNINGS -Wno-unused-function -Iout\zydis-amalg -Iout\sqlite-amalg ^
               /Fe:out\afw-loader-test.exe /Foout\testobj\ ^
-              src\startup_prof.c src\module_lifecycle.c ^
+              src\startup_prof.c src\module_lifecycle.c src\ipc_hybrid.c src\appcontainer.c ^
               src\main.c src\elf_loader.c src\bionic_shim.c src\platform.c src\tls_patch.c src\crash.c ^
               src\patch.c src\attest.c src\sha256.c src\syscall.c src\thread.c src\fd.c src\filemap.c src\funcs.c src\vma.c src\tls_layout.c src\tls_static.c src\loader_api.c src\callback_bridge.c src\exec.c src\win_host.c src\net.c src\gles_host.c src\arm64_emu.c src\arm64_jit.c src\sqlite_host.c src\gfx_backend.c src\gfx_sw.c out\gfx_d2d.obj out\Zydis.obj out\sqlite3.obj ^
               /link dbghelp.lib user32.lib gdi32.lib comdlg32.lib shell32.lib winmm.lib ws2_32.lib ole32.lib windowscodecs.lib mfplat.lib mfreadwrite.lib mfuuid.lib /STACK:8388608,8388608
@@ -931,13 +937,23 @@ jobs:
             out/probe_shots/baseline_report.json
           retention-days: 1
           if-no-files-found: ignore
-      - name: "Stage 4-6 Host Unit Tests: Startup profiler, VMA memory profiler & multi-threaded lazy lifecycle"
+      - name: "Stage 4-8 Host Unit Tests: Profiler, VMA memory, lazy lifecycle, Named-Pipe/SHM IPC & live Windows AppContainer sandbox"
         shell: cmd
         run: |
           if not exist out\plobj mkdir out\plobj
           clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Fe:out\perf_lifecycle_test.exe /Foout\plobj\ tools\perf_lifecycle_test.c src\startup_prof.c src\module_lifecycle.c src\vma.c src\filemap.c src\fd.c src\platform.c
           if errorlevel 1 exit /b 1
           out\perf_lifecycle_test.exe
+          if errorlevel 1 exit /b 1
+          if not exist out\ipcobj mkdir out\ipcobj
+          clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Fe:out\ipc_hybrid_test.exe /Foout\ipcobj\ tools\ipc_hybrid_test.c src\ipc_hybrid.c src\startup_prof.c
+          if errorlevel 1 exit /b 1
+          out\ipc_hybrid_test.exe
+          if errorlevel 1 exit /b 1
+          if not exist out\acobj mkdir out\acobj
+          clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Fe:out\appcontainer_test.exe /Foout\acobj\ tools\appcontainer_test.c src\appcontainer.c src\sha256.c src\startup_prof.c /link advapi32.lib
+          if errorlevel 1 exit /b 1
+          out\appcontainer_test.exe
       - name: "Stage 1 Gate: Stable Pinned Real-APK Regression Gate (12 verified apps, blocking)"
         timeout-minutes: 10
         shell: cmd

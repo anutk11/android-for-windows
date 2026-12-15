@@ -23,56 +23,44 @@ public class Application extends ContextWrapper implements android.content.Compo
     private AssetManager mAssets;
     private final PackageManager mPm = new PackageManager();
     private final android.content.ContentResolver mContentResolver = new android.content.ContentResolver();
-    private final AudioManager mAudioManager = new AudioManager();
-    private final android.content.ClipboardManager mClipboardManager = new android.content.ClipboardManager();
-    private final NotificationManager mNotificationManager = new NotificationManager();
-    private final android.net.ConnectivityManager mConnectivityManager = new android.net.ConnectivityManager();
-    private final ActivityManager mActivityManager = new ActivityManager();
-    private final android.view.accessibility.AccessibilityManager mAccessibilityManager =
-        new android.view.accessibility.AccessibilityManager();
-    private final android.hardware.display.DisplayManager mDisplayManager =
-        new android.hardware.display.DisplayManager();
-    private final android.content.pm.ShortcutManager mShortcutManager =
-        new android.content.pm.ShortcutManager();
-    private final android.location.LocationManager mLocationManager =
-        new android.location.LocationManager();
-    private final android.hardware.SensorManager mSensorManager =
-        new android.hardware.SensorManager();
-    private final android.os.PowerManager mPowerManager =
-        new android.os.PowerManager();
-    private final android.os.Vibrator mVibrator =
-        new android.os.Vibrator();
-    private final android.net.wifi.WifiManager mWifiManager =
-        new android.net.wifi.WifiManager();
-    private final android.telephony.TelephonyManager mTelephonyManager =
-        new android.telephony.TelephonyManager();
-    private final android.view.inputmethod.InputMethodManager mImm =
-        new android.view.inputmethod.InputMethodManager();
-    private final AlarmManager mAlarmManager = new AlarmManager();
-    private final android.app.job.JobScheduler mJobScheduler = new com.afw.AfwJobScheduler();
-    private final UiModeManager mUiModeManager = new UiModeManager();
-    private final android.os.UserManager mUserManager = new android.os.UserManager();
-    private final android.os.storage.StorageManager mStorageManager = new android.os.storage.StorageManager();
-    private final DownloadManager mDownloadManager = new DownloadManager();
-    private final KeyguardManager mKeyguardManager = new KeyguardManager();
-    private final AppOpsManager mAppOpsManager = new AppOpsManager();
-    private final android.accounts.AccountManager mAccountManager = android.accounts.AccountManager.get(null);
-    private final android.view.autofill.AutofillManager mAutofillManager = new android.view.autofill.AutofillManager();
-    private final LocaleManager mLocaleManager = new LocaleManager();
-    private final SearchManager mSearchManager = new SearchManager();
-    private final android.media.session.MediaSessionManager mMediaSessionManager =
-        new android.media.session.MediaSessionManager();
-    private final android.os.BatteryManager mBatteryManager = new android.os.BatteryManager();
-    private final android.hardware.input.InputManager mInputManager = new android.hardware.input.InputManager();
-    private final android.hardware.camera2.CameraManager mCameraManager = new android.hardware.camera2.CameraManager();
-    private final android.hardware.biometrics.BiometricManager mBiometricManager = new android.hardware.biometrics.BiometricManager();
-    private final android.content.pm.verify.domain.DomainVerificationManager mDomainVerificationManager =
-        new android.content.pm.verify.domain.DomainVerificationManager();
-    private final android.appwidget.AppWidgetManager mAppWidgetManager = android.appwidget.AppWidgetManager.getInstance(null);
-    private final WindowManager mWindowManager = new WindowManager() {
-        private final Display mDisplay = new Display();
-        @Override public Display getDefaultDisplay() { return mDisplay; }
-    };
+    /* Stage 6/7: lazy on-demand system services — lightweight apps (e.g. calculator)
+     * never pay class-load or heap cost for Camera, Location, Sensors, Audio, Media,
+     * Telephony, Download, or Biometric managers unless explicitly requested. */
+    private AudioManager mAudioManager;
+    private android.content.ClipboardManager mClipboardManager;
+    private NotificationManager mNotificationManager;
+    private android.net.ConnectivityManager mConnectivityManager;
+    private ActivityManager mActivityManager;
+    private android.view.accessibility.AccessibilityManager mAccessibilityManager;
+    private android.hardware.display.DisplayManager mDisplayManager;
+    private android.content.pm.ShortcutManager mShortcutManager;
+    private android.location.LocationManager mLocationManager;
+    private android.hardware.SensorManager mSensorManager;
+    private android.os.PowerManager mPowerManager;
+    private android.os.Vibrator mVibrator;
+    private android.net.wifi.WifiManager mWifiManager;
+    private android.telephony.TelephonyManager mTelephonyManager;
+    private android.view.inputmethod.InputMethodManager mImm;
+    private AlarmManager mAlarmManager;
+    private android.app.job.JobScheduler mJobScheduler;
+    private UiModeManager mUiModeManager;
+    private android.os.UserManager mUserManager;
+    private android.os.storage.StorageManager mStorageManager;
+    private DownloadManager mDownloadManager;
+    private KeyguardManager mKeyguardManager;
+    private AppOpsManager mAppOpsManager;
+    private android.accounts.AccountManager mAccountManager;
+    private android.view.autofill.AutofillManager mAutofillManager;
+    private LocaleManager mLocaleManager;
+    private SearchManager mSearchManager;
+    private android.media.session.MediaSessionManager mMediaSessionManager;
+    private android.os.BatteryManager mBatteryManager;
+    private android.hardware.input.InputManager mInputManager;
+    private android.hardware.camera2.CameraManager mCameraManager;
+    private android.hardware.biometrics.BiometricManager mBiometricManager;
+    private android.content.pm.verify.domain.DomainVerificationManager mDomainVerificationManager;
+    private android.appwidget.AppWidgetManager mAppWidgetManager;
+    private WindowManager mWindowManager;
     private final Map<String, SharedPreferences> mPrefs = new HashMap<>();
     private Resources.Theme mTheme;
     private int mThemeResource = 0;
@@ -273,44 +261,178 @@ public class Application extends ContextWrapper implements android.content.Compo
         return getSystemServiceInternal(name);
     }
 
-    private Object getSystemServiceInternal(String name) {
-        if (AUDIO_SERVICE.equals(name)) return mAudioManager;
-        if (WINDOW_SERVICE.equals(name)) return mWindowManager;
+    private synchronized Object getSystemServiceInternal(String name) {
+        if (name == null) return null;
         if (LAYOUT_INFLATER_SERVICE.equals(name)) return new LayoutInflater(this);
-        if (CLIPBOARD_SERVICE.equals(name)) return mClipboardManager;
-        if (NOTIFICATION_SERVICE.equals(name)) return mNotificationManager;
-        if (CONNECTIVITY_SERVICE.equals(name)) return mConnectivityManager;
-        if (ACTIVITY_SERVICE.equals(name)) return mActivityManager;
-        if (ACCESSIBILITY_SERVICE.equals(name)) return mAccessibilityManager;
-        if (DISPLAY_SERVICE.equals(name)) return mDisplayManager;
-        if (SHORTCUT_SERVICE.equals(name)) return mShortcutManager;
-        if (LOCATION_SERVICE.equals(name)) return mLocationManager;
-        if (SENSOR_SERVICE.equals(name)) return mSensorManager;
-        if (POWER_SERVICE.equals(name)) return mPowerManager;
-        if (VIBRATOR_SERVICE.equals(name)) return mVibrator;
-        if (WIFI_SERVICE.equals(name)) return mWifiManager;
-        if (TELEPHONY_SERVICE.equals(name)) return mTelephonyManager;
-        if (INPUT_METHOD_SERVICE.equals(name)) return mImm;
-        if (ALARM_SERVICE.equals(name)) return mAlarmManager;
-        if (JOB_SCHEDULER_SERVICE.equals(name)) return mJobScheduler;
-        if (UI_MODE_SERVICE.equals(name)) return mUiModeManager;
-        if (USER_SERVICE.equals(name)) return mUserManager;
-        if (STORAGE_SERVICE.equals(name)) return mStorageManager;
-        if (DOWNLOAD_SERVICE.equals(name)) return mDownloadManager;
-        if (KEYGUARD_SERVICE.equals(name)) return mKeyguardManager;
-        if (APP_OPS_SERVICE.equals(name)) return mAppOpsManager;
-        if (ACCOUNT_SERVICE.equals(name)) return mAccountManager;
-        if (AUTOFILL_SERVICE.equals(name)) return mAutofillManager;
-        if (LOCALE_SERVICE.equals(name)) return mLocaleManager;
-        if (SEARCH_SERVICE.equals(name)) return mSearchManager;
-        if (MEDIA_SESSION_SERVICE.equals(name)) return mMediaSessionManager;
-        if (BATTERY_SERVICE.equals(name)) return mBatteryManager;
-        if (INPUT_SERVICE.equals(name)) return mInputManager;
-        if (CAMERA_SERVICE.equals(name)) return mCameraManager;
-        if (BIOMETRIC_SERVICE.equals(name)) return mBiometricManager;
-        if (DOMAIN_VERIFICATION_SERVICE.equals(name)) return mDomainVerificationManager;
-        if (APPWIDGET_SERVICE.equals(name)) return mAppWidgetManager;
-        if (name != null) System.err.println("[afw] getSystemService(unimplemented): " + name);
+        if (WINDOW_SERVICE.equals(name)) {
+            if (mWindowManager == null) {
+                mWindowManager = new WindowManager() {
+                    private final Display mDisplay = new Display();
+                    @Override public Display getDefaultDisplay() { return mDisplay; }
+                };
+            }
+            return mWindowManager;
+        }
+        if (AUDIO_SERVICE.equals(name)) {
+            if (mAudioManager == null) {
+                mAudioManager = new AudioManager();
+                com.afw.AfwModuleRegistry.markReady(com.afw.AfwModuleRegistry.Module.AUDIO);
+            }
+            return mAudioManager;
+        }
+        if (CLIPBOARD_SERVICE.equals(name)) {
+            if (mClipboardManager == null) mClipboardManager = new android.content.ClipboardManager();
+            return mClipboardManager;
+        }
+        if (NOTIFICATION_SERVICE.equals(name)) {
+            if (mNotificationManager == null) mNotificationManager = new NotificationManager();
+            return mNotificationManager;
+        }
+        if (CONNECTIVITY_SERVICE.equals(name)) {
+            if (mConnectivityManager == null) {
+                mConnectivityManager = new android.net.ConnectivityManager();
+                com.afw.AfwModuleRegistry.markReady(com.afw.AfwModuleRegistry.Module.NETWORK);
+            }
+            return mConnectivityManager;
+        }
+        if (ACTIVITY_SERVICE.equals(name)) {
+            if (mActivityManager == null) mActivityManager = new ActivityManager();
+            return mActivityManager;
+        }
+        if (ACCESSIBILITY_SERVICE.equals(name)) {
+            if (mAccessibilityManager == null) mAccessibilityManager = new android.view.accessibility.AccessibilityManager();
+            return mAccessibilityManager;
+        }
+        if (DISPLAY_SERVICE.equals(name)) {
+            if (mDisplayManager == null) mDisplayManager = new android.hardware.display.DisplayManager();
+            return mDisplayManager;
+        }
+        if (SHORTCUT_SERVICE.equals(name)) {
+            if (mShortcutManager == null) mShortcutManager = new android.content.pm.ShortcutManager();
+            return mShortcutManager;
+        }
+        if (LOCATION_SERVICE.equals(name)) {
+            if (mLocationManager == null) {
+                mLocationManager = new android.location.LocationManager();
+                com.afw.AfwModuleRegistry.markReady(com.afw.AfwModuleRegistry.Module.LOCATION);
+            }
+            return mLocationManager;
+        }
+        if (SENSOR_SERVICE.equals(name)) {
+            if (mSensorManager == null) {
+                mSensorManager = new android.hardware.SensorManager();
+                com.afw.AfwModuleRegistry.markReady(com.afw.AfwModuleRegistry.Module.SENSORS);
+            }
+            return mSensorManager;
+        }
+        if (POWER_SERVICE.equals(name)) {
+            if (mPowerManager == null) mPowerManager = new android.os.PowerManager();
+            return mPowerManager;
+        }
+        if (VIBRATOR_SERVICE.equals(name)) {
+            if (mVibrator == null) mVibrator = new android.os.Vibrator();
+            return mVibrator;
+        }
+        if (WIFI_SERVICE.equals(name)) {
+            if (mWifiManager == null) {
+                mWifiManager = new android.net.wifi.WifiManager();
+                com.afw.AfwModuleRegistry.markReady(com.afw.AfwModuleRegistry.Module.NETWORK);
+            }
+            return mWifiManager;
+        }
+        if (TELEPHONY_SERVICE.equals(name)) {
+            if (mTelephonyManager == null) mTelephonyManager = new android.telephony.TelephonyManager();
+            return mTelephonyManager;
+        }
+        if (INPUT_METHOD_SERVICE.equals(name)) {
+            if (mImm == null) mImm = new android.view.inputmethod.InputMethodManager();
+            return mImm;
+        }
+        if (ALARM_SERVICE.equals(name)) {
+            if (mAlarmManager == null) mAlarmManager = new AlarmManager();
+            return mAlarmManager;
+        }
+        if (JOB_SCHEDULER_SERVICE.equals(name)) {
+            if (mJobScheduler == null) mJobScheduler = new com.afw.AfwJobScheduler();
+            return mJobScheduler;
+        }
+        if (UI_MODE_SERVICE.equals(name)) {
+            if (mUiModeManager == null) mUiModeManager = new UiModeManager();
+            return mUiModeManager;
+        }
+        if (USER_SERVICE.equals(name)) {
+            if (mUserManager == null) mUserManager = new android.os.UserManager();
+            return mUserManager;
+        }
+        if (STORAGE_SERVICE.equals(name)) {
+            if (mStorageManager == null) mStorageManager = new android.os.storage.StorageManager();
+            return mStorageManager;
+        }
+        if (DOWNLOAD_SERVICE.equals(name)) {
+            if (mDownloadManager == null) mDownloadManager = new DownloadManager();
+            return mDownloadManager;
+        }
+        if (KEYGUARD_SERVICE.equals(name)) {
+            if (mKeyguardManager == null) mKeyguardManager = new KeyguardManager();
+            return mKeyguardManager;
+        }
+        if (APP_OPS_SERVICE.equals(name)) {
+            if (mAppOpsManager == null) mAppOpsManager = new AppOpsManager();
+            return mAppOpsManager;
+        }
+        if (ACCOUNT_SERVICE.equals(name)) {
+            if (mAccountManager == null) mAccountManager = android.accounts.AccountManager.get(null);
+            return mAccountManager;
+        }
+        if (AUTOFILL_SERVICE.equals(name)) {
+            if (mAutofillManager == null) mAutofillManager = new android.view.autofill.AutofillManager();
+            return mAutofillManager;
+        }
+        if (LOCALE_SERVICE.equals(name)) {
+            if (mLocaleManager == null) mLocaleManager = new LocaleManager();
+            return mLocaleManager;
+        }
+        if (SEARCH_SERVICE.equals(name)) {
+            if (mSearchManager == null) mSearchManager = new SearchManager();
+            return mSearchManager;
+        }
+        if (MEDIA_SESSION_SERVICE.equals(name)) {
+            if (mMediaSessionManager == null) {
+                mMediaSessionManager = new android.media.session.MediaSessionManager();
+                com.afw.AfwModuleRegistry.markReady(com.afw.AfwModuleRegistry.Module.MEDIA_FOUNDATION);
+            }
+            return mMediaSessionManager;
+        }
+        if (BATTERY_SERVICE.equals(name)) {
+            if (mBatteryManager == null) mBatteryManager = new android.os.BatteryManager();
+            return mBatteryManager;
+        }
+        if (INPUT_SERVICE.equals(name)) {
+            if (mInputManager == null) mInputManager = new android.hardware.input.InputManager();
+            return mInputManager;
+        }
+        if (CAMERA_SERVICE.equals(name)) {
+            if (mCameraManager == null) {
+                mCameraManager = new android.hardware.camera2.CameraManager();
+                com.afw.AfwModuleRegistry.markReady(com.afw.AfwModuleRegistry.Module.CAMERA);
+            }
+            return mCameraManager;
+        }
+        if (BIOMETRIC_SERVICE.equals(name)) {
+            if (mBiometricManager == null) mBiometricManager = new android.hardware.biometrics.BiometricManager();
+            return mBiometricManager;
+        }
+        if (DOMAIN_VERIFICATION_SERVICE.equals(name)) {
+            if (mDomainVerificationManager == null) {
+                mDomainVerificationManager = new android.content.pm.verify.domain.DomainVerificationManager();
+            }
+            return mDomainVerificationManager;
+        }
+        if (APPWIDGET_SERVICE.equals(name)) {
+            if (mAppWidgetManager == null) mAppWidgetManager = android.appwidget.AppWidgetManager.getInstance(null);
+            return mAppWidgetManager;
+        }
+        System.err.println("[afw] getSystemService(unimplemented): " + name);
         return null;
     }
 }
