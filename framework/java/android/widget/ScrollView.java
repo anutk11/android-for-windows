@@ -7,7 +7,6 @@ import android.view.MotionEvent;
 import android.view.View;
 
 public class ScrollView extends FrameLayout {
-    private int mScrollY = 0;
     private float mLastY = 0f;
     private boolean mDragging = false;
     private boolean mFillViewport = false;
@@ -21,9 +20,18 @@ public class ScrollView extends FrameLayout {
     }
 
     public boolean isFillViewport() { return mFillViewport; }
-    public void setFillViewport(boolean fillViewport) { mFillViewport = fillViewport; }
+    public void setFillViewport(boolean fillViewport) { if (mFillViewport != fillViewport) { mFillViewport = fillViewport; requestLayout(); } }
     public boolean isSmoothScrollingEnabled() { return mSmoothScrollingEnabled; }
     public void setSmoothScrollingEnabled(boolean enabled) { mSmoothScrollingEnabled = enabled; }
+    private int maxScrollY() {
+        return mChildren.isEmpty() ? 0 : Math.max(0, mChildren.get(0).getMeasuredHeight() - getHeight());
+    }
+    private void applyScrollY(long target) {
+        int next = (int)Math.max(0L, Math.min((long)maxScrollY(), target));
+        if (next != mScrollY) { mScrollY = next; markDirtyForFrame(); }
+    }
+    @Override public void scrollTo(int x, int y) { applyScrollY(y); }
+    @Override public void scrollBy(int dx, int dy) { applyScrollY((long)mScrollY + dy); }
     public void smoothScrollTo(int x, int y) { scrollTo(x, y); }
     public void smoothScrollBy(int dx, int dy) { scrollBy(dx, dy); }
     public boolean fullScroll(int direction) { return true; }
@@ -66,7 +74,7 @@ public class ScrollView extends FrameLayout {
         if (!mChildren.isEmpty()) {
             int maxScroll = Math.max(0, mChildren.get(0).getMeasuredHeight() - getHeight());
             if (maxScroll > 0) {
-                mScrollY = Math.max(0, Math.min(maxScroll, mScrollY + dy));
+                applyScrollY((long)mScrollY + dy);
                 return true;
             }
         }
@@ -83,8 +91,7 @@ public class ScrollView extends FrameLayout {
             float dy = mLastY - ev.getY();
             if (Math.abs(dy) > 4f) mDragging = true;
             if (mDragging && !mChildren.isEmpty()) {
-                int maxScroll = Math.max(0, mChildren.get(0).getMeasuredHeight() - getHeight());
-                mScrollY = Math.max(0, Math.min(maxScroll, mScrollY + Math.round(dy)));
+                applyScrollY((long)mScrollY + Math.round(dy));
                 mLastY = ev.getY();
                 return true;
             }

@@ -39,6 +39,9 @@ METRICS_RE = re.compile(
     r"fps=([0-9.]+)\s+avg_draw_ms=([0-9.]+)\s+peak_ram_mb=([0-9.]+)\s+"
     r"cur_ram_mb=([0-9.]+)\s+priv_ram_mb=([0-9.]+)"
 )
+IDLE_METRICS_RE = re.compile(
+    r"\[afw\] idle metrics: idle_wall_ms=([0-9.]+) idle_cpu_pct=([0-9.]+)"
+)
 UI_SUMMARY_RE = re.compile(
     r"\[afw\] ui summary:\s+top=(\S+)\s+views=(\d+)\s+visibleSized=(\d+)\s+texts=(\d+)"
 )
@@ -197,6 +200,10 @@ def run_probe_cmd(label: str, cmd: list, bmp: str, png_dest: str, timeout: int =
             "cur_ram_mb": float(m.group(7)),
             "priv_ram_mb": float(m.group(8)),
         }
+    im = IDLE_METRICS_RE.search(r.stdout or "")
+    if im:
+        metrics["idle_wall_ms"] = float(im.group(1))
+        metrics["idle_cpu_pct"] = float(im.group(2))
     ui = {}
     um = UI_SUMMARY_RE.search(r.stdout or "")
     if um:
@@ -414,6 +421,10 @@ def main():
                 flush=True,
             )
 
+        print("\n[probe] idle CPU (one-core equivalent; all process threads, clean idle spans):", flush=True)
+        for e in report_apps:
+            m = e.get("metrics") or {}
+            print(f"[probe] idle {e['app']}: wall_ms={m.get('idle_wall_ms', '-')} cpu_pct={m.get('idle_cpu_pct', '-')}", flush=True)
         report_path = os.path.join(shots, "baseline_report.json")
         with open(report_path, "w", encoding="utf-8") as rf:
             json.dump({

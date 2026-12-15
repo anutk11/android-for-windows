@@ -32,6 +32,7 @@ struct AfwHostEvent {
 typedef int32_t (*fn_window_create)(const char *, int32_t, int32_t);
 typedef int32_t (*fn_present)(const uint32_t *, int32_t, int32_t);
 typedef int32_t (*fn_poll_event)(AfwHostEvent *);
+typedef int32_t (*fn_finish_screenshot)(void);
 typedef void    (*fn_get_size)(int32_t *, int32_t *);
 typedef int32_t (*fn_audio_open)(int32_t, int32_t, int32_t);
 typedef int32_t (*fn_audio_write)(int32_t, const void *, int32_t);
@@ -40,6 +41,9 @@ typedef int32_t (*fn_audio_rec_open)(int32_t, int32_t, int32_t);
 typedef int32_t (*fn_audio_rec_read)(int32_t, void *, int32_t);
 typedef int32_t (*fn_audio_rec_close)(int32_t);
 typedef void    (*fn_sleep_ms)(int32_t);
+typedef int32_t (*fn_wait_ns)(int64_t);
+typedef int32_t (*fn_wake_events)(void);
+typedef int64_t (*fn_process_cpu_ns)(void);
 typedef void    (*fn_get_stats)(int32_t *, int64_t *);
 typedef int32_t (*fn_get_metrics)(int64_t *);
 typedef uint32_t *(*fn_decode_image)(const uint8_t *, int32_t, int32_t *, int32_t *);
@@ -147,6 +151,7 @@ typedef int32_t (*fn_gfx_submit_frame)(const int32_t *, int32_t, const float *, 
 static fn_window_create g_win_create = nullptr;
 static fn_present       g_present    = nullptr;
 static fn_poll_event    g_poll_event = nullptr;
+static fn_finish_screenshot g_finish_screenshot = nullptr;
 static fn_get_size      g_get_size   = nullptr;
 static fn_audio_open    g_audio_open = nullptr;
 static fn_audio_write   g_audio_write = nullptr;
@@ -155,6 +160,10 @@ static fn_audio_rec_open  g_audio_rec_open = nullptr;
 static fn_audio_rec_read  g_audio_rec_read = nullptr;
 static fn_audio_rec_close g_audio_rec_close = nullptr;
 static fn_sleep_ms      g_sleep_ms   = nullptr;
+static fn_wait_ns       g_wait_ns    = nullptr;
+static fn_wait_ns       g_wait_events = nullptr;
+static fn_wake_events   g_wake_events = nullptr;
+static fn_process_cpu_ns g_process_cpu_ns = nullptr;
 static fn_get_stats     g_get_stats  = nullptr;
 static fn_get_metrics   g_get_metrics = nullptr;
 static fn_decode_image  g_decode_image = nullptr;
@@ -255,6 +264,11 @@ static bool resolve_host_shims() {
     g_audio_rec_read  = reinterpret_cast<fn_audio_rec_read>(dlsym(RTLD_DEFAULT, "__afw_host_audio_rec_read"));
     g_audio_rec_close = reinterpret_cast<fn_audio_rec_close>(dlsym(RTLD_DEFAULT, "__afw_host_audio_rec_close"));
     g_sleep_ms    = reinterpret_cast<fn_sleep_ms>(dlsym(RTLD_DEFAULT, "__afw_host_sleep_ms"));
+    g_wait_ns     = reinterpret_cast<fn_wait_ns>(dlsym(RTLD_DEFAULT, "__afw_host_wait_ns"));
+    g_wait_events = reinterpret_cast<fn_wait_ns>(dlsym(RTLD_DEFAULT, "__afw_host_wait_events"));
+    g_finish_screenshot = reinterpret_cast<fn_finish_screenshot>(dlsym(RTLD_DEFAULT, "__afw_host_finish_screenshot"));
+    g_wake_events = reinterpret_cast<fn_wake_events>(dlsym(RTLD_DEFAULT, "__afw_host_wake_events"));
+    g_process_cpu_ns = reinterpret_cast<fn_process_cpu_ns>(dlsym(RTLD_DEFAULT, "__afw_host_process_cpu_ns"));
     g_get_stats   = reinterpret_cast<fn_get_stats>(dlsym(RTLD_DEFAULT, "__afw_host_get_stats"));
     g_get_metrics = reinterpret_cast<fn_get_metrics>(dlsym(RTLD_DEFAULT, "__afw_host_get_metrics"));
     g_decode_image = reinterpret_cast<fn_decode_image>(dlsym(RTLD_DEFAULT, "__afw_host_decode_image_alloc"));
@@ -344,7 +358,8 @@ static bool resolve_host_shims() {
     g_gfx_submit_frame     = reinterpret_cast<fn_gfx_submit_frame>(dlsym(RTLD_DEFAULT, "__afw_gfx_submit_frame"));
 
     return g_win_create && g_present && g_poll_event && g_get_size &&
-           g_audio_open && g_audio_write && g_audio_close && g_sleep_ms && g_get_stats;
+           g_audio_open && g_audio_write && g_audio_close && g_sleep_ms && g_wait_ns &&
+           g_wait_events && g_wake_events && g_process_cpu_ns && g_finish_screenshot && g_get_stats;
 }
 
 static jint JNICALL jni_window_create(JNIEnv *env, jclass, jstring jtitle, jint w, jint h) {
@@ -363,6 +378,10 @@ static jint JNICALL jni_present(JNIEnv *env, jclass, jintArray jpixels, jint w, 
     int32_t rc = g_present(reinterpret_cast<const uint32_t *>(ptr), w, h);
     env->ReleaseIntArrayElements(jpixels, ptr, JNI_ABORT);
     return rc;
+}
+
+static jint JNICALL jni_finish_screenshot(JNIEnv *, jclass) {
+    return g_finish_screenshot ? g_finish_screenshot() : -1;
 }
 
 static jint JNICALL jni_poll_event(JNIEnv *env, jclass, jintArray jout) {
@@ -412,6 +431,15 @@ static jint JNICALL jni_audio_close(JNIEnv *, jclass, jint handle) {
 static void JNICALL jni_sleep_ms(JNIEnv *, jclass, jint ms) {
     g_sleep_ms(ms);
 }
+
+static jint JNICALL jni_wait_ns(JNIEnv *, jclass, jlong ns) {
+    return g_wait_ns ? g_wait_ns(static_cast<int64_t>(ns)) : -1;
+}
+static jint JNICALL jni_wait_events(JNIEnv *, jclass, jlong ms) {
+    return g_wait_events ? g_wait_events(static_cast<int64_t>(ms)) : -1;
+}
+static jint JNICALL jni_wake_events(JNIEnv *, jclass) { return g_wake_events ? g_wake_events() : -1; }
+static jlong JNICALL jni_process_cpu_ns(JNIEnv *, jclass) { return g_process_cpu_ns ? g_process_cpu_ns() : -1; }
 
 static jint JNICALL jni_get_frames(JNIEnv *, jclass) {
     int32_t f = 0; int64_t ab = 0;
@@ -2321,6 +2349,11 @@ int main(int argc, char **argv) {
         { const_cast<char *>("audioRecRead"),  const_cast<char *>("(I[BII)I"),                reinterpret_cast<void *>(jni_audio_rec_read) },
         { const_cast<char *>("audioRecClose"), const_cast<char *>("(I)I"),                    reinterpret_cast<void *>(jni_audio_rec_close) },
         { const_cast<char *>("sleepMs"),        const_cast<char *>("(I)V"),                                      reinterpret_cast<void *>(jni_sleep_ms) },
+        { const_cast<char *>("waitNanos"),      const_cast<char *>("(J)I"),                                      reinterpret_cast<void *>(jni_wait_ns) },
+        { const_cast<char *>("waitEvents"),     const_cast<char *>("(J)I"), reinterpret_cast<void *>(jni_wait_events) },
+        { const_cast<char *>("finishScreenshot"), const_cast<char *>("()I"), reinterpret_cast<void *>(jni_finish_screenshot) },
+        { const_cast<char *>("wakeEvents"),     const_cast<char *>("()I"), reinterpret_cast<void *>(jni_wake_events) },
+        { const_cast<char *>("processCpuNanos"), const_cast<char *>("()J"), reinterpret_cast<void *>(jni_process_cpu_ns) },
         { const_cast<char *>("getFrames"),      const_cast<char *>("()I"),                                       reinterpret_cast<void *>(jni_get_frames) },
         { const_cast<char *>("getAudioBytes"),  const_cast<char *>("()J"),                                       reinterpret_cast<void *>(jni_get_audio_bytes) },
         { const_cast<char *>("getMetrics"),     const_cast<char *>("([J)I"),                                     reinterpret_cast<void *>(jni_get_metrics) },

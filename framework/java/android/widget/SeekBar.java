@@ -38,6 +38,7 @@ public class SeekBar extends AbsSeekBar {
         if (act == MotionEvent.ACTION_DOWN || act == MotionEvent.ACTION_MOVE || act == MotionEvent.ACTION_UP) {
             if (newP != mProgress) {
                 mProgress = newP;
+                markDirtyForFrame();
                 if (mListener != null) mListener.onProgressChanged(this, mProgress, true);
             }
         }

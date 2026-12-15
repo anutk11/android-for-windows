@@ -61,6 +61,8 @@ static int   g_headless = 0;
 static int   g_cfg_w = 420;
 static int   g_cfg_h = 760;
 static char  g_screenshot_path[512];
+static int g_screenshot_done = 0;
+static int (*g_gpu_capture_cb)(uint32_t *, int32_t, int32_t) = NULL;
 static char  g_app_guest_prefix[128];
 static char  g_app_host_apk_dir[1024];
 static char  g_app_host_data_dir[1024];
@@ -72,6 +74,7 @@ static int   g_inject_is_swipe[MAX_INJECT_CLICKS];
 static int   g_ninject = 0;
 static int   g_inject_idx = 0;
 static int   g_inject_stage = 0; /* 0=idle, 1..N=down/moves, last=up */
+static uint64_t g_inject_last_ms = 0;
 static int   g_auto_exit_ms = 0;
 static int   g_auto_exit_sent = 0;
 
@@ -79,6 +82,10 @@ static afw_host_event g_evq[EV_QUEUE_CAP];
 static int   g_ev_head = 0, g_ev_tail = 0;
 
 static uint32_t *g_fb = NULL;
+static size_t g_fb_capacity = 0; /* pixels, independent of GPU geometry */
+static int g_fb_valid = 0;
+static uint64_t g_software_copies = 0;
+uint64_t afw_host_software_copy_count(void) { return g_software_copies; }
 static int32_t   g_fb_w = 0, g_fb_h = 0;
 static int32_t   g_frames = 0;
 static int64_t   g_audio_bytes = 0;
@@ -179,8 +186,12 @@ void afw_host_set_size(int w, int h) {
     if (h >= 64 && h <= 4096) { g_cfg_h = h; g_cfg_size_locked = 1; }
 }
 void afw_host_set_screenshot(const char *bmp_path) {
+    g_screenshot_done = 0;
     if (!bmp_path) { g_screenshot_path[0] = '\0'; return; }
-    snprintf(g_screenshot_path, sizeof g_screenshot_path, "%s", bmp_path);
+    if (snprintf(g_screenshot_path, sizeof g_screenshot_path, "%s", bmp_path) >= (int)sizeof g_screenshot_path) {
+        g_screenshot_path[0] = '\0';
+        fprintf(stderr, "[afw] screenshot path too long\n");
+    }
 }
 void afw_host_add_inject_click(int x, int y) {
     if (g_ninject < MAX_INJECT_CLICKS) {
@@ -220,13 +231,13 @@ void afw_host_set_gpu_paint_cb(void (*cb)(void)) {
 }
 
 /* Write top-down 32-bit BGRA Windows BMP file (zero external dependencies). */
-static void write_bmp(const char *path, const uint32_t *argb, int32_t w, int32_t h) {
+static int write_bmp(const char *path, const uint32_t *argb, int32_t w, int32_t h) {
     FILE *f;
     uint8_t hdr[54];
     uint32_t pixel_bytes, file_size;
     int32_t neg_h;
-    if (!path || !path[0] || !argb || w <= 0 || h <= 0) return;
-    if ((uint64_t)w * (uint64_t)h > 16777216ULL) return;
+    if (!path || !path[0] || !argb || w <= 0 || h <= 0) return -1;
+    if ((uint64_t)w * (uint64_t)h > 16777216ULL) return -1;
     pixel_bytes = (uint32_t)w * (uint32_t)h * 4u;
     file_size = 54u + pixel_bytes;
     neg_h = -h; /* top-down DIB */
@@ -241,11 +252,37 @@ static void write_bmp(const char *path, const uint32_t *argb, int32_t w, int32_t
     hdr[28] = 32; /* bpp */
     memcpy(hdr + 34, &pixel_bytes, 4);
     f = fopen(path, "wb");
-    if (!f) return;
-    (void)fwrite(hdr, 1, sizeof hdr, f);
-    /* Android ARGB_8888 (0xAARRGGBB on little-endian) is literally BGRA in memory! */
-    (void)fwrite(argb, 4, (size_t)w * (size_t)h, f);
-    fclose(f);
+    if (!f) return -1;
+    /* Android ARGB_8888 (0xAARRGGBB on little-endian) is literally BGRA in memory. */
+    int ok = fwrite(hdr, 1, sizeof hdr, f) == sizeof hdr &&
+             fwrite(argb, 4, (size_t)w * (size_t)h, f) == (size_t)w * (size_t)h;
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) { (void)remove(path); return -1; }
+    return 0;
+}
+
+void afw_host_set_gpu_capture_cb(int (*cb)(uint32_t *, int32_t, int32_t)) {
+    g_gpu_capture_cb = cb;
+}
+
+SYSV int32_t afw_host_finish_screenshot(void) {
+    uint32_t *copy;
+    int rc;
+    if (!g_screenshot_path[0] || g_screenshot_done) return 0;
+    if (g_frames <= 0 || g_fb_w <= 0 || g_fb_h <= 0 ||
+        (uint64_t)g_fb_w * (uint64_t)g_fb_h > 16777216ULL) return -1;
+    if (g_fb_valid) {
+        rc = write_bmp(g_screenshot_path, g_fb, g_fb_w, g_fb_h);
+    } else {
+        if (!g_gpu_capture_cb) return -1;
+        copy = (uint32_t *)malloc((size_t)g_fb_w * (size_t)g_fb_h * sizeof *copy);
+        if (!copy) return -1;
+        rc = g_gpu_capture_cb(copy, g_fb_w, g_fb_h);
+        if (rc == 0) rc = write_bmp(g_screenshot_path, copy, g_fb_w, g_fb_h);
+        free(copy);
+    }
+    if (rc == 0) g_screenshot_done = 1;
+    return rc;
 }
 
 #if defined(_WIN32)
@@ -313,8 +350,8 @@ static int32_t current_key_mods(void) {
 static void blit_to_hdc(HDC hdc, HWND hwnd) {
     RECT rc;
     BITMAPINFO bi;
-    if (!g_fb || g_fb_w <= 0 || g_fb_h <= 0) return;
-    GetClientRect(hwnd, &rc);
+    if (!g_fb_valid || !g_fb || g_fb_w <= 0 || g_fb_h <= 0) return;
+    if (!GetClientRect(hwnd, &rc) || rc.right <= rc.left || rc.bottom <= rc.top) return;
     memset(&bi, 0, sizeof bi);
     bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
     bi.bmiHeader.biWidth       = g_fb_w;
@@ -322,7 +359,8 @@ static void blit_to_hdc(HDC hdc, HWND hwnd) {
     bi.bmiHeader.biPlanes      = 1;
     bi.bmiHeader.biBitCount    = 32;
     bi.bmiHeader.biCompression = BI_RGB;
-    SetStretchBltMode(hdc, HALFTONE);
+    SetStretchBltMode(hdc, (rc.right - rc.left == g_fb_w && rc.bottom - rc.top == g_fb_h)
+                              ? COLORONCOLOR : HALFTONE);
     StretchDIBits(hdc, 0, 0, rc.right - rc.left, rc.bottom - rc.top,
                   0, 0, g_fb_w, g_fb_h, g_fb, &bi, DIB_RGB_COLORS, SRCCOPY);
 }
@@ -511,9 +549,12 @@ SYSV int32_t afw_host_window_create(const char *title, int32_t width, int32_t he
     g_start_ms = now_ms();
     g_first_frame_ms = 0;
     g_frames = 0;
+    g_software_copies = 0;
+    g_fb_valid = 0;
     g_auto_exit_sent = 0;
     g_inject_idx = 0;
     g_inject_stage = 0;
+    g_inject_last_ms = 0;
 #if defined(_WIN32)
     if (g_headless) return 0;
     {
@@ -562,19 +603,26 @@ SYSV int32_t afw_host_present(const uint32_t *argb_pixels, int32_t width, int32_
     if (!argb_pixels || width <= 0 || height <= 0 || (uint64_t)width * (uint64_t)height > 16777216ULL)
         return -1;
     n = (size_t)width * (size_t)height;
-    if (width != g_fb_w || height != g_fb_h || !g_fb) {
-        uint32_t *nb = (uint32_t *)realloc(g_fb, n * 4u);
+    /* Dimensions may have been updated by a GPU present without allocating
+     * software storage. Keep allocation capacity independent of geometry. */
+    if (n > g_fb_capacity) {
+        uint32_t *nb = (uint32_t *)realloc(g_fb, n * sizeof *g_fb);
         if (!nb) return -1;
         g_fb = nb;
+        g_fb_capacity = n;
+        g_fb_valid = 0;
+    }
+    if (!g_fb_valid || width != g_fb_w || height != g_fb_h ||
+        memcmp(g_fb, argb_pixels, n * sizeof *g_fb) != 0) {
+        memcpy(g_fb, argb_pixels, n * sizeof *g_fb);
         g_fb_w = width;
         g_fb_h = height;
+        g_fb_valid = 1;
+        if (g_software_copies != UINT64_MAX) g_software_copies++;
     }
-    memcpy(g_fb, argb_pixels, n * 4u);
     g_frames++;
     if (g_frames == 1 && g_first_frame_ms == 0)
         g_first_frame_ms = now_ms();
-    if (g_screenshot_path[0])
-        write_bmp(g_screenshot_path, g_fb, g_fb_w, g_fb_h);
 #if defined(_WIN32)
     if (!g_headless && g_hwnd) {
         HDC hdc = GetDC(g_hwnd);
@@ -597,6 +645,7 @@ void *afw_host_get_hwnd(void) {
 }
 
 void afw_host_notify_gpu_frame(int32_t width, int32_t height, const uint32_t *optional_argb) {
+    g_fb_valid = 0;
     if (width > 0 && height > 0) {
         g_fb_w = width;
         g_fb_h = height;
@@ -604,8 +653,7 @@ void afw_host_notify_gpu_frame(int32_t width, int32_t height, const uint32_t *op
     g_frames++;
     if (g_frames == 1 && g_first_frame_ms == 0)
         g_first_frame_ms = now_ms();
-    if (g_screenshot_path[0] && optional_argb && width > 0 && height > 0)
-        write_bmp(g_screenshot_path, optional_argb, width, height);
+    (void)optional_argb; /* GPU pixels are requested only at final capture. */
 #if defined(_WIN32)
     if (!g_headless && g_hwnd)
         pump_win32_messages();
@@ -617,13 +665,20 @@ SYSV int32_t afw_host_poll_event(afw_host_event *ev_out) {
 #if defined(_WIN32)
     pump_win32_messages();
 #endif
-    /* Scripted click & swipe injection (item 0 after frame 2, subsequent items spaced 25 frames apart) */
+    /* Scripted input must not depend on continuous repainting. Start
+     * after the first successful present; space gestures by 400ms
+     * (roughly 25 frames at 60Hz) and swipe samples by 16ms. */
     {
-        static int s_inject_last_frame = -1;
-        if (g_frames <= 1) s_inject_last_frame = -1;
-        if (g_inject_idx < g_ninject && g_ev_head == g_ev_tail &&
-            (!g_inject_is_swipe[g_inject_idx] || g_frames != s_inject_last_frame) &&
-            (g_inject_stage > 0 || g_frames >= (2 + g_inject_idx * 25))) {
+        uint64_t now = now_ms();
+        int ready = 0;
+        if (g_inject_idx < g_ninject && g_frames > 0) {
+            if (g_inject_stage > 0)
+                ready = !g_inject_is_swipe[g_inject_idx] || now - g_inject_last_ms >= 16u;
+            else
+                ready = g_inject_idx == 0 || now - g_inject_last_ms >= 400u;
+        }
+        if (ready && g_ev_head == g_ev_tail) {
+            g_inject_last_ms = now;
             int x1 = g_inject_x[g_inject_idx], y1 = g_inject_y[g_inject_idx];
             int x2 = g_inject_x2[g_inject_idx], y2 = g_inject_y2[g_inject_idx];
             if (!g_inject_is_swipe[g_inject_idx]) {
@@ -637,7 +692,6 @@ SYSV int32_t afw_host_poll_event(afw_host_event *ev_out) {
                 }
             } else {
                 const int steps = 5;
-                s_inject_last_frame = g_frames;
                 if (g_inject_stage == 0) {
                     ev_push(AFW_EV_TOUCH_DOWN, x1, y1, 0);
                     g_inject_stage = 1;
@@ -656,7 +710,7 @@ SYSV int32_t afw_host_poll_event(afw_host_event *ev_out) {
     }
     /* Optional auto-exit timer for CI / automated tests (elapsed since first rendered frame) */
     if (g_auto_exit_ms > 0 && !g_auto_exit_sent && g_start_ms > 0 &&
-        g_inject_idx >= g_ninject && g_frames >= 2) {
+        g_inject_idx >= g_ninject && g_frames > 0) {
         uint64_t base_ms = g_first_frame_ms ? g_first_frame_ms : g_start_ms;
         if ((now_ms() - base_ms) >= (uint64_t)g_auto_exit_ms) {
             ev_push(AFW_EV_QUIT, 0, 0, 0);
@@ -666,6 +720,35 @@ SYSV int32_t afw_host_poll_event(afw_host_event *ev_out) {
     if (ev_pop(ev_out)) return 1;
     memset(ev_out, 0, sizeof *ev_out);
     return 0;
+}
+
+/* Same deadlines as poll_event; never require a repaint to advance a fixture. */
+SYSV int32_t afw_host_wait_events(int64_t timeout_ms) {
+    int32_t timeout;
+    int32_t window_messages = 0;
+    uint64_t now, remaining, elapsed, interval;
+    if (timeout_ms < -1) return -1;
+    timeout = timeout_ms > INT32_MAX ? INT32_MAX : (int32_t)timeout_ms;
+    if (g_ev_head != g_ev_tail) return 1;
+    now = now_ms();
+    if (g_frames > 0 && g_inject_idx < g_ninject) {
+        if (g_inject_stage > 0)
+            interval = g_inject_is_swipe[g_inject_idx] ? 16u : 0u;
+        else
+            interval = g_inject_idx == 0 ? 0u : 400u;
+        elapsed = now - g_inject_last_ms;
+        remaining = elapsed >= interval ? 0 : interval - elapsed;
+        if (timeout < 0 || remaining < (uint64_t)timeout) timeout = (int32_t)remaining;
+    } else if (g_frames > 0 && g_auto_exit_ms > 0 && !g_auto_exit_sent && g_start_ms > 0) {
+        uint64_t base = g_first_frame_ms ? g_first_frame_ms : g_start_ms;
+        elapsed = now - base;
+        remaining = elapsed >= (uint64_t)g_auto_exit_ms ? 0 : (uint64_t)g_auto_exit_ms - elapsed;
+        if (timeout < 0 || remaining < (uint64_t)timeout) timeout = (int32_t)remaining;
+    }
+#if defined(_WIN32)
+    window_messages = !g_headless && g_hwnd != NULL;
+#endif
+    return afw_os_ui_wait(timeout, window_messages);
 }
 
 SYSV void afw_host_get_size(int32_t *width_out, int32_t *height_out) {

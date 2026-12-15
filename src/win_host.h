@@ -37,6 +37,8 @@ typedef struct {
 void afw_host_set_headless(int on);
 void afw_host_set_size(int width, int height);
 void afw_host_set_screenshot(const char *bmp_path);
+/* Finalize one requested screenshot after the last successful frame. */
+SYSV int32_t afw_host_finish_screenshot(void);
 void afw_host_add_inject_click(int x, int y);
 void afw_host_add_inject_swipe(int x1, int y1, int x2, int y2);
 void afw_host_set_auto_exit_ms(int ms);
@@ -49,12 +51,17 @@ void       *afw_host_get_hwnd(void);
 int         afw_host_is_headless(void);
 const char *afw_host_get_screenshot_path(void);
 void        afw_host_set_gpu_paint_cb(void (*cb)(void));
+void        afw_host_set_gpu_capture_cb(int (*cb)(uint32_t *, int32_t, int32_t));
 void        afw_host_notify_gpu_frame(int32_t width, int32_t height, const uint32_t *optional_argb);
+/* Host-only diagnostic: successful software framebuffer copies since window creation. */
+uint64_t    afw_host_software_copy_count(void);
 
 /* SYSV-ABI host bridge functions exposed to Android native code via bionic_shim.c. */
 SYSV int32_t afw_host_window_create(const char *title, int32_t width, int32_t height);
 SYSV int32_t afw_host_present(const uint32_t *argb_pixels, int32_t width, int32_t height);
 SYSV int32_t afw_host_poll_event(afw_host_event *ev_out);
+/* Wait for OS/input/Java work or the earliest synthetic input/exit deadline. */
+SYSV int32_t afw_host_wait_events(int64_t timeout_ms);
 SYSV void    afw_host_get_size(int32_t *width_out, int32_t *height_out);
 SYSV int32_t afw_host_audio_open(int32_t sample_rate, int32_t channels, int32_t bits);
 SYSV int32_t afw_host_audio_write(int32_t handle, const void *pcm, int32_t bytes);

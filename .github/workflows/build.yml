@@ -178,6 +178,7 @@ jobs:
           javac --release 8 -Xlint:-options -cp "out/fw_cls:$ANDROID_JAR" -d out/res_stubs_cls $(find tools/res_test/stubs -name '*.java')
           javac --release 8 -Xlint:-options -cp "out/res_stubs_cls:out/fw_cls:$ANDROID_JAR" -d out/res_test_cls tools/res_test/ResourcePipelineTest.java
           java -cp "out/res_test_cls:out/res_stubs_cls:out/fw_cls:$ANDROID_JAR" ResourcePipelineTest
+          bash tools/res_test/check_a1_negative.sh "$ANDROID_JAR"
           "$D8" --min-api 24 --output out/afw-framework.jar $(find out/fw_cls -name '*.class')
           javac --release 8 -Xlint:-options -cp "out/fw_cls:$ANDROID_JAR" -d out/compat_cls $(find framework/java/androidx framework/java/com/google -name '*.java')
           "$D8" --min-api 24 --output out/afw-compat.jar $(find out/compat_cls -name '*.class')
@@ -233,6 +234,18 @@ jobs:
             out/afw-framework.jar
             out/afw-compat.jar
             out/sample_music_app.apk
+
+      - name: "A3 frame profile regression"
+        run: |
+          javac --release 8 -d out/frame_profile_test framework/java/com/afw/AfwFrameProfile.java tools/AfwFrameProfileTest.java
+          java -cp out/frame_profile_test com.afw.AfwFrameProfileTest
+
+      - name: "A3 scaled software fill pixel parity and JVM timing"
+        run: |
+          ANDROID_JAR=$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/platforms" -name android.jar -type f | sort -V | tail -n 1)
+          CP="out/res_stubs_cls:out/fw_cls:$ANDROID_JAR"
+          javac --release 8 -cp "$CP" -d out/res_test_cls tools/ScaledRectTest.java
+          java -Xmx128m -cp "out/res_test_cls:$CP" ScaledRectTest
 
   # Gate G1 experiment: static scan of the real bionic libc.so.
   # The extracted Android files are NOT uploaded (licensing): only the report.
@@ -471,7 +484,7 @@ jobs:
           cc -g -O1 -DAFW_TEST -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra -pthread \
              -o out/dtv_bridge_test tools/dtv_bridge_test.c src/tls_static.c src/tls_layout.c src/tls_patch.c src/callback_bridge.c src/funcs.c src/platform.c
           cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra \
-             -o out/win_host_test tools/win_host_test.c src/win_host.c
+             -o out/win_host_test tools/win_host_test.c src/win_host.c src/platform.c
           cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra -pthread \
              -o out/net_test tools/net_test.c src/net.c
           cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra \
@@ -481,7 +494,7 @@ jobs:
           cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra -pthread \
              -o out/sqlite_test tools/sqlite_test.c src/sqlite_host.c src/platform.c -lsqlite3
           cc -g -O1 -fsanitize=address,undefined,pointer-compare -fno-sanitize-recover=undefined -Wall -Wextra \
-             -o out/gfx_test tools/gfx_test.c src/gfx_backend.c src/gfx_sw.c src/win_host.c -lm
+             -o out/gfx_test tools/gfx_test.c src/gfx_backend.c src/gfx_sw.c src/win_host.c src/platform.c -pthread -lm
       - name: "Attestation checks (PR #7 + cross-block must_hold_table): queue self-test, variants 1-15 & stale"
         run: |
           set -euo pipefail
@@ -863,7 +876,7 @@ jobs:
         shell: cmd
         run: |
           if not exist out\whobj mkdir out\whobj
-          clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Fe:out\win_host_test.exe /Foout\whobj\ tools\win_host_test.c src\win_host.c /link user32.lib gdi32.lib comdlg32.lib shell32.lib winmm.lib ole32.lib windowscodecs.lib mfplat.lib mfreadwrite.lib mfuuid.lib
+          clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Fe:out\win_host_test.exe /Foout\whobj\ tools\win_host_test.c src\win_host.c src\platform.c /link user32.lib gdi32.lib comdlg32.lib shell32.lib winmm.lib ole32.lib windowscodecs.lib mfplat.lib mfreadwrite.lib mfuuid.lib
           if errorlevel 1 exit /b 1
           out\win_host_test.exe
           if errorlevel 1 exit /b 1
@@ -888,7 +901,7 @@ jobs:
           out\sqlite_test.exe
           if errorlevel 1 exit /b 1
           if not exist out\gfxobj mkdir out\gfxobj
-          clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Fe:out\gfx_test.exe /Foout\gfxobj\ tools\gfx_test.c src\gfx_backend.c src\gfx_sw.c src\win_host.c out\gfx_d2d.obj /link user32.lib gdi32.lib comdlg32.lib shell32.lib winmm.lib ole32.lib windowscodecs.lib mfplat.lib mfreadwrite.lib mfuuid.lib
+          clang-cl /nologo /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Fe:out\gfx_test.exe /Foout\gfxobj\ tools\gfx_test.c src\gfx_backend.c src\gfx_sw.c src\win_host.c src\platform.c out\gfx_d2d.obj /link user32.lib gdi32.lib comdlg32.lib shell32.lib winmm.lib ole32.lib windowscodecs.lib mfplat.lib mfreadwrite.lib mfuuid.lib
           if errorlevel 1 exit /b 1
           out\gfx_test.exe
           if errorlevel 1 exit /b 1
@@ -1047,6 +1060,22 @@ jobs:
         with:
           name: afw-windows
           path: pkg/**
+
+      - name: "A3: long native headless static idle (10/30/60 s; one-core CPU)"
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($seconds in @(10, 30, 60)) {
+            & .\out\win_host_test.exe "--idle-seconds=$seconds"
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          if ($failed) { throw "A3 long native idle target or measurement failed" }
+
+      - name: "A3 optional APK phase profiles and long 2048 idle"
+        continue-on-error: true
+        timeout-minutes: 9
+        run: python -I tools/probe_display_profile.py
 
   # 3. Publish a download link: Releases -> nightly
   release:

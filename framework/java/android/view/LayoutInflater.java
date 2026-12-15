@@ -103,8 +103,15 @@ public class LayoutInflater {
             return v != null ? v : new FrameLayout(mContext);
         } catch (Throwable t) {
             System.err.println("[afw] LayoutInflater.inflate(0x" + Integer.toHexString(resource) + ") warning: " + t);
+            if (t instanceof StackOverflowError) logOverflow(t);
             return new FrameLayout(mContext);
         }
+    }
+
+    private static void logOverflow(Throwable t) {
+        StackTraceElement[] frames = t.getStackTrace();
+        for (int i = 0; i < Math.min(frames.length, 16); i++)
+            System.err.println("[afw] inflate overflow[" + i + "]: " + frames[i]);
     }
 
     private static final class AfwAttrSet implements AttributeSet, com.afw.AfwNodeHolder {
@@ -254,6 +261,7 @@ public class LayoutInflater {
                     Throwable cause = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null)
                         ? t.getCause() : t;
                     System.err.println("[afw] LayoutInflater failed <" + tag + ">: " + cause);
+                    if (cause instanceof StackOverflowError) logOverflow(cause);
                     v = new FrameLayout(mContext, attrs);
                 }
             }

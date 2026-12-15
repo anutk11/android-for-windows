@@ -41,12 +41,12 @@ public class Toolbar extends ViewGroup {
     public void setTitle(CharSequence title) { mTitleView.setText(title); }
     public void setTitle(int resId) { mTitleView.setText(resId); }
     public CharSequence getTitle() { return mTitleView.getText(); }
-    public void setSubtitle(CharSequence sub) { mSubtitle = sub; }
-    public void setSubtitle(int resId) { if (mContext != null && resId != 0) mSubtitle = mContext.getText(resId); }
+    public void setSubtitle(CharSequence sub) { mSubtitle = sub; markDirtyForFrame(); }
+    public void setSubtitle(int resId) { if (mContext != null && resId != 0) { mSubtitle = mContext.getText(resId); markDirtyForFrame(); } }
     public CharSequence getSubtitle() { return mSubtitle; }
     public void setTitleTextColor(int color) { mTitleView.setTextColor(color); }
     public void setSubtitleTextColor(int color) {}
-    public void setNavigationIcon(Drawable icon) { mNavigationIcon = icon; }
+    public void setNavigationIcon(Drawable icon) { mNavigationIcon = icon; markDirtyForFrame(); }
     public void setNavigationIcon(int resId) {}
     public Drawable getNavigationIcon() { return mNavigationIcon; }
     public void setNavigationOnClickListener(OnClickListener listener) {}

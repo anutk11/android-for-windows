@@ -12,6 +12,7 @@ public final class Looper {
     final MessageQueue mQueue;
     private volatile boolean mQuit = false;
     private boolean mIdleDirty = true;
+    private volatile Runnable mHostWakeCallback;
 
     private Looper(Thread t) {
         mThread = t;
@@ -60,40 +61,86 @@ public final class Looper {
             }
             mMessages.add(idx, msg);
             mIdleDirty = true;
-            mMessages.notifyAll();
+            notifyWorkChangedLocked();
         }
     }
 
     void removeMessages(Handler h, int what) {
         synchronized (mMessages) {
+            int oldSize = mMessages.size();
             Iterator<Message> it = mMessages.iterator();
             while (it.hasNext()) {
                 Message m = it.next();
                 if (m.target == h && m.what == what) it.remove();
             }
+            // Recompute the deadline if a queued message was removed.
+            if (mMessages.size() != oldSize) notifyWorkChangedLocked();
         }
     }
 
     void removeCallbacks(Handler h, Runnable r) {
         synchronized (mMessages) {
+            int oldSize = mMessages.size();
             Iterator<Message> it = mMessages.iterator();
             while (it.hasNext()) {
                 Message m = it.next();
                 if (m.target == h && (r == null || m.callback == r)) it.remove();
             }
+            // Recompute the deadline if a queued message was removed.
+            if (mMessages.size() != oldSize) notifyWorkChangedLocked();
         }
     }
 
     void removeAll(Handler h) {
         synchronized (mMessages) {
+            int oldSize = mMessages.size();
             Iterator<Message> it = mMessages.iterator();
             while (it.hasNext()) {
                 if (it.next().target == h) it.remove();
             }
+            // Recompute the deadline if a queued message was removed.
+            if (mMessages.size() != oldSize) notifyWorkChangedLocked();
         }
     }
 
-    public void drainDueMessages() {
+    /** -1 means no deadline, 0 means work is ready, positive means wait in ms. */
+    public long millisUntilNextWork() {
+        synchronized (mMessages) {
+            if (mQuit) return 0;
+            long now = SystemClock.uptimeMillis();
+            if (!mMessages.isEmpty() && mMessages.get(0).when <= now) return 0;
+            if (mIdleDirty && mQueue.hasIdleHandlers()) return 0;
+            return mMessages.isEmpty() ? -1 : mMessages.get(0).when - now;
+        }
+    }
+
+    /** Internal host hook: callback must be nonblocking and must not acquire a View lock. */
+    public void setHostWakeCallback(Runnable callback) { mHostWakeCallback = callback; }
+
+    private void notifyWorkChangedLocked() {
+        mMessages.notifyAll();
+        Runnable callback = mHostWakeCallback;
+        if (callback != null) callback.run();
+    }
+
+    void onIdleHandlerAdded() {
+        synchronized (mMessages) {
+            mIdleDirty = true;
+            notifyWorkChangedLocked();
+        }
+    }
+
+    /** A background invalidation must wake the host even without a Handler message. */
+    public void wakeHostForFrame() {
+        if (isCurrentThread()) return;
+        Runnable callback = mHostWakeCallback;
+        if (callback != null) callback.run();
+    }
+
+    public void drainDueMessages() { drainDueMessagesAndReportWork(); }
+
+    /** Host render loop: true only if a message or an idle callback actually ran. */
+    public boolean drainDueMessagesAndReportWork() {
         long cutoff = SystemClock.uptimeMillis();
         int dispatched = 0;
         final int maxPerTick = 512;
@@ -117,9 +164,8 @@ public final class Looper {
                 runIdle = true;
             }
         }
-        if (runIdle) {
-            mQueue.runIdleHandlers();
-        }
+        boolean idleHandled = runIdle && mQueue.runIdleHandlersAndReportWork();
+        return dispatched != 0 || idleHandled;
     }
 
     public static void loop() {
@@ -129,21 +175,27 @@ public final class Looper {
             looper.drainDueMessages();
             synchronized (looper.mMessages) {
                 if (looper.mQuit) break;
+                if (looper.mIdleDirty && looper.mQueue.hasIdleHandlers()) {
+                    if (looper.mMessages.isEmpty() || looper.mMessages.get(0).when > SystemClock.uptimeMillis()) continue;
+                }
                 try {
-                    long wait = 16;
-                    if (!looper.mMessages.isEmpty()) {
-                        long delta = looper.mMessages.get(0).when - SystemClock.uptimeMillis();
-                        if (delta <= 0) continue;
-                        wait = Math.min(wait, delta);
+                    if (looper.mMessages.isEmpty()) {
+                        // enqueue() and quit() notify under this same monitor.
+                        looper.mMessages.wait();
+                    } else {
+                        long when = looper.mMessages.get(0).when;
+                        long now = SystemClock.uptimeMillis();
+                        if (when <= now) continue;
+                        looper.mMessages.wait(when - now);
                     }
-                    looper.mMessages.wait(wait);
                 } catch (InterruptedException ignored) {}
             }
         }
     }
 
     public void quit() {
-        synchronized (mMessages) { mQuit = true; mMessages.notifyAll(); }
+        synchronized (mMessages) { mQuit = true; notifyWorkChangedLocked(); }
     }
+    public boolean isQuitRequested() { return mQuit; }
     public void quitSafely() { quit(); }
 }

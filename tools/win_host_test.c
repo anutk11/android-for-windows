@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "../src/win_host.h"
 
@@ -30,7 +31,60 @@ static uint16_t read_le16(const unsigned char *p) {
     return (uint16_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8));
 }
 
-int main(void) {
+/* Opt-in long headless idle measurement; independent fresh process per run.
+ * This deliberately excludes ART, real APK workers, and hardware GPU activity.
+ * TIME_UTC is a wall clock: discard measurements if the clock jumps. */
+static int long_idle_probe(int seconds) {
+    uint32_t pixels[64 * 64];
+    int32_t frames = 0;
+    int64_t audio_bytes = 0, cpu0, cpu1, wall = 0;
+    struct timespec start, end;
+    for (size_t i = 0; i < sizeof pixels / sizeof pixels[0]; ++i)
+        pixels[i] = 0xff123456u;
+    afw_host_set_headless(1);
+    afw_host_set_size(64, 64);
+    afw_host_set_auto_exit_ms(0);
+    afw_host_set_screenshot(NULL);
+    if (afw_host_window_create("LongStaticIdle", 64, 64) != 0 ||
+        afw_host_present(pixels, 64, 64) != 0) {
+        fprintf(stderr, "A3_LONG_IDLE setup failed\n");
+        return 1;
+    }
+    int time0 = timespec_get(&start, TIME_UTC) == TIME_UTC;
+    cpu0 = afw_os_process_cpu_ns();
+    int rc = afw_host_wait_events((int64_t)seconds * 1000);
+    cpu1 = afw_os_process_cpu_ns();
+    int time1 = timespec_get(&end, TIME_UTC) == TIME_UTC;
+    if (time0 && time1)
+        wall = ((int64_t)end.tv_sec - (int64_t)start.tv_sec) * INT64_C(1000000000)
+             + (int64_t)end.tv_nsec - (int64_t)start.tv_nsec;
+    int64_t expected = (int64_t)seconds * INT64_C(1000000000);
+    int valid = time0 && time1 && rc == 0 && cpu0 >= 0 && cpu1 >= cpu0 &&
+                wall >= expected - INT64_C(10000000) &&
+                wall <= expected + INT64_C(1000000000);
+    afw_host_get_stats(&frames, &audio_bytes);
+    if (!valid || frames != 1 || audio_bytes != 0) {
+        fprintf(stderr, "A3_LONG_IDLE invalid seconds=%d wall_ns=%lld rc=%d frames=%d\n",
+                seconds, (long long)wall, rc, (int)frames);
+        return 1;
+    }
+    double pct = 100.0 * (double)(cpu1 - cpu0) / (double)wall;
+    printf("A3_LONG_IDLE scope=native_headless requested_s=%d wall_ns=%lld cpu_ns=%lld cpu_pct=%.6f frames=%d target_0_5=%s target_0_1=%s\n",
+           seconds, (long long)wall, (long long)(cpu1 - cpu0), pct, (int)frames,
+           pct < 0.5 ? "PASS" : "FAIL", pct < 0.1 ? "PASS" : "FAIL");
+    return pct < 0.5 ? 0 : 1;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 1) {
+        if (argc == 2) {
+            if (strcmp(argv[1], "--idle-seconds=10") == 0) return long_idle_probe(10);
+            if (strcmp(argv[1], "--idle-seconds=30") == 0) return long_idle_probe(30);
+            if (strcmp(argv[1], "--idle-seconds=60") == 0) return long_idle_probe(60);
+        }
+        fprintf(stderr, "Usage: win_host_test [--idle-seconds=10|30|60]\n");
+        return 2;
+    }
     const char *bmp = "afw_win_host_test.bmp";
     int32_t w = 0, h = 0, frames = 0;
     int64_t audio_bytes = 0;
@@ -91,6 +145,7 @@ int main(void) {
     check("frame count == 2", frames == 2);
     check("audio bytes == sizeof(pcm)", audio_bytes == (int64_t)sizeof pcm);
 
+    check("A4 finalize initial screenshot", afw_host_finish_screenshot() == 0);
     /* Verify written 32-bit BMP screenshot */
     {
         FILE *f = fopen(bmp, "rb");
@@ -304,6 +359,133 @@ int main(void) {
         remove(wav_file);
     }
 
+
+    /* A1: a static UI can render only once. Scripted input, including a
+     * swipe, and auto-exit must progress without more presents. */
+    {
+        int down = 0, move = 0, up = 0, quit = 0, i;
+        afw_host_set_screenshot(NULL);
+        afw_host_add_inject_swipe(10, 20, 50, 60);
+        afw_host_set_auto_exit_ms(10);
+        check("A1 static window create", afw_host_window_create("Static", 128, 96) == 0);
+        check("A1 static single present", afw_host_present(pixels, 128, 96) == 0);
+        for (i = 0; i < 150 && !quit; i++) {
+            while (afw_host_poll_event(&ev)) {
+                if (ev.type == AFW_EV_TOUCH_DOWN) down++;
+                else if (ev.type == AFW_EV_TOUCH_MOVE) move++;
+                else if (ev.type == AFW_EV_TOUCH_UP) up++;
+                else if (ev.type == AFW_EV_QUIT) quit++;
+            }
+            if (!quit) afw_host_sleep_ms(20);
+        }
+        check("A1 static scripted click and swipe DOWN", down == 2);
+        check("A1 static scripted swipe MOVE", move == 5);
+        check("A1 static scripted click and swipe UP", up == 2);
+        check("A1 static auto-exit QUIT", quit == 1);
+        afw_host_get_stats(&frames, &audio_bytes);
+        check("A1 static input does not require more presents", frames == 1);
+    }
+
+    /* A3: identical static fixture, now driven by event/deadline wait. */
+    {
+        int down = 0, move = 0, up = 0, quit = 0, i;
+        check("A3 static window create", afw_host_window_create("EventWait", 128, 96) == 0);
+        check("A3 static single present", afw_host_present(pixels, 128, 96) == 0);
+        for (i = 0; i < 20 && !quit; i++) {
+            while (afw_host_poll_event(&ev)) {
+                if (ev.type == AFW_EV_TOUCH_DOWN) down++;
+                else if (ev.type == AFW_EV_TOUCH_MOVE) move++;
+                else if (ev.type == AFW_EV_TOUCH_UP) up++;
+                else if (ev.type == AFW_EV_QUIT) quit++;
+            }
+            if (!quit) check("A3 host event wait succeeds", afw_host_wait_events(1000) >= 0);
+        }
+        check("A3 event-driven fixture DOWN", down == 2);
+        check("A3 event-driven fixture MOVE", move == 5);
+        check("A3 event-driven fixture UP", up == 2);
+        check("A3 event-driven auto-exit", quit == 1);
+        afw_host_get_stats(&frames, &audio_bytes);
+        check("A3 event-driven fixture only one present", frames == 1);
+    }
+
+    /* Native static fixture: no input remains, no redraw, no background audio.
+     * This is not a measurement of ART or a real APK's background workers. */
+    {
+        struct timespec start, end;
+        int64_t cpu0, cpu1, wall = 0;
+        int time0 = timespec_get(&start, TIME_UTC) == TIME_UTC;
+        cpu0 = afw_os_process_cpu_ns();
+        int rc = afw_host_wait_events(3000);
+        cpu1 = afw_os_process_cpu_ns();
+        int time1 = timespec_get(&end, TIME_UTC) == TIME_UTC;
+        if (time0 && time1)
+            wall = ((int64_t)end.tv_sec - (int64_t)start.tv_sec) * INT64_C(1000000000)
+                 + (int64_t)end.tv_nsec - (int64_t)start.tv_nsec;
+        int valid = time0 && time1 && wall >= INT64_C(2990000000) && cpu0 >= 0 && cpu1 >= cpu0;
+        double pct = valid ? 100.0 * (double)(cpu1 - cpu0) / (double)wall : -1.0;
+        check("A3 static idle wait timed out normally", rc == 0);
+        check("A3 static idle CPU measurement valid", valid);
+        check("A3 native static idle CPU <2 percent of one core", valid && pct < 2.0);
+        printf("A3_NATIVE_STATIC_IDLE wall_ns=%lld cpu_pct=%.3f rc=%d\n",
+               (long long)wall, pct, rc);
+        afw_host_get_stats(&frames, &audio_bytes);
+        check("A3 no additional presents during static idle", frames == 1);
+    }
+
+    /* A4: identical software frames need no new copy; changed pixels and
+     * dimensions must still be copied. A GPU frame invalidates SW cache. */
+    {
+        uint64_t before;
+        afw_host_set_auto_exit_ms(0);
+        check("A4 window create", afw_host_window_create("Copies", 128, 96) == 0);
+        check("A4 initial present", afw_host_present(pixels, 128, 96) == 0);
+        before = afw_host_software_copy_count();
+        check("A4 initial frame copied", before == 1);
+        check("A4 identical present succeeds", afw_host_present(pixels, 128, 96) == 0);
+        check("A4 unchanged pixels do not copy", afw_host_software_copy_count() == before);
+        pixels[0] ^= 1u;
+        check("A4 changed present succeeds", afw_host_present(pixels, 128, 96) == 0);
+        check("A4 changed pixels copy", afw_host_software_copy_count() == before + 1);
+        before = afw_host_software_copy_count();
+        check("A4 resized present succeeds", afw_host_present(pixels, 64, 96) == 0);
+        check("A4 resized frame copies", afw_host_software_copy_count() == before + 1);
+        before = afw_host_software_copy_count();
+        afw_host_notify_gpu_frame(128, 96, NULL);
+        check("A4 software after GPU size change succeeds", afw_host_present(pixels, 128, 96) == 0);
+        check("A4 software after GPU frame copies", afw_host_software_copy_count() == before + 1);
+    }
+    /* A4 screenshot request must capture final pixels once, not per present. */
+    {
+        const char *shot = "afw_once_test.bmp";
+        FILE *f;
+        uint32_t px = 0;
+        remove(shot);
+        afw_host_set_screenshot(shot);
+        check("A4 first requested frame", afw_host_present(pixels, 128, 96) == 0);
+        f = fopen(shot, "rb");
+        check("A4 no BMP written before finalize", f == NULL);
+        if (f) fclose(f);
+        pixels[0] ^= 0x00010101u;
+        check("A4 final requested frame", afw_host_present(pixels, 128, 96) == 0);
+        check("A4 finalize screenshot succeeds", afw_host_finish_screenshot() == 0);
+        f = fopen(shot, "rb");
+        check("A4 final BMP contains last pixels", f && fseek(f, 54, SEEK_SET) == 0 &&
+              fread(&px, 4, 1, f) == 1 && px == pixels[0]);
+        if (f) fclose(f);
+        remove(shot);
+        check("A4 repeated finalize succeeds", afw_host_finish_screenshot() == 0);
+        check("A4 present after finalize succeeds", afw_host_present(pixels, 128, 96) == 0);
+        f = fopen(shot, "rb");
+        check("A4 consumed request never rewrites BMP", f == NULL);
+        if (f) fclose(f);
+        afw_host_set_screenshot(shot);
+        check("A4 new request finalizes", afw_host_finish_screenshot() == 0);
+        f = fopen(shot, "rb");
+        check("A4 same path can be requested again", f != NULL);
+        if (f) fclose(f);
+        afw_host_set_screenshot(NULL);
+        remove(shot);
+    }
     printf("win_host_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

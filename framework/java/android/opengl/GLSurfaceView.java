@@ -43,8 +43,8 @@ public class GLSurfaceView extends SurfaceView implements SurfaceHolder.Callback
     public GLSurfaceView(Context context) { super(context); }
     public GLSurfaceView(Context context, android.util.AttributeSet attrs) { super(context, attrs); }
     public void setEGLContextClientVersion(int version) {}
-    public void setRenderer(Renderer renderer) { mRenderer = renderer; }
-    public void setRenderMode(int renderMode) { mRenderMode = renderMode; }
+    public void setRenderer(Renderer renderer) { mRenderer = renderer; invalidate(); }
+    public void setRenderMode(int renderMode) { mRenderMode = renderMode; invalidate(); }
     public int getRenderMode() { return mRenderMode; }
     public void requestRender() { invalidate(); }
     public void onPause() {}
@@ -83,6 +83,8 @@ public class GLSurfaceView extends SurfaceView implements SurfaceHolder.Callback
             if (AfwGles.readArgb(mGlCtx, mFrameBmp.getPixelsArray()) > 0) {
                 canvas.drawBitmap(mFrameBmp, 0f, 0f, null);
             }
+            // The host no longer traverses a clean view tree every tick.
+            if (mRenderMode == RENDERMODE_CONTINUOUSLY) invalidate();
         }
     }
 }

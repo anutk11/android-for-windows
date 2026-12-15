@@ -715,8 +715,7 @@ static int sw_submit_frame(const int32_t *ops, int32_t nops,
         }
     }
 
-    afw_host_present(g_fb, g_w, g_h);
-    return 0;
+    return afw_host_present(g_fb, g_w, g_h);
 }
 
 static int sw_read_pixels(uint32_t *out_argb, int32_t width, int32_t height) {

@@ -30,5 +30,21 @@ public class Process {
     public static void setThreadPriority(int tid, int priority) {}
     public static int getThreadPriority(int tid) { return THREAD_PRIORITY_DEFAULT; }
     public static void sendSignal(int pid, int signal) {}
-    public static void killProcess(int pid) { System.exit(0); }
+    public static void killProcess(int pid) {
+        System.err.println("[afw] Process.killProcess requested");
+        // The host framebuffer and final capture are owned by the UI thread.
+        // Do not wait on that thread during termination: an app may hold a
+        // lock needed by it. Preserve the existing process exit semantics.
+        Looper main = Looper.getMainLooper();
+        try {
+            if (main != null && main.isCurrentThread()) {
+                if (com.afw.AfwHost.finishScreenshot() != 0)
+                    System.err.println("[afw] killProcess final screenshot unavailable");
+            } else {
+                System.err.println("[afw] killProcess outside UI thread; final screenshot not attempted");
+            }
+        } finally {
+            System.exit(0);
+        }
+    }
 }
