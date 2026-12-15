@@ -211,6 +211,7 @@ jobs:
           java -cp "out/sec_test_cls:out/sec_stubs_cls:out/res_stubs_cls:out/fw_cls:out/compat_cls:$ANDROID_JAR" AfwServicesTest
           python3 -I tests/app-sweep/validate_catalog.py
           python3 -I tests/app-sweep/test_regression_gate.py
+          python3 -I benchmarks/test_benchmark_lab.py
       - uses: actions/upload-artifact@v4
         with:
           name: libhello
@@ -944,6 +945,26 @@ jobs:
             out/regression_gate/regression_report.json
             out/regression_gate/regression_summary.md
             out/regression_gate/shots/*.png
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: "Stage 3: Performance Benchmark Lab (AFW cold/warm + 1/2-app concurrency baseline)"
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: cmd
+        run: |
+          python -I benchmarks\test_benchmark_lab.py
+          if errorlevel 1 exit /b 1
+          python -I benchmarks\run_bench.py --app opencalculator --repeats 2 --run-ms 2500 --idle-window-s 1.0 --concurrency 1,2 --out-dir out\benchmark_lab
+          if exist out\bench_work rmdir /s /q out\bench_work
+      - name: "Upload Stage 3 Benchmark Lab Report (HTML/JSON/CSV)"
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage3-benchmark-lab-report
+          path: |
+            out/benchmark_lab/benchmark_report.html
+            out/benchmark_lab/benchmark_report.json
+            out/benchmark_lab/benchmark_report.csv
           retention-days: 7
           if-no-files-found: ignore
       - name: "G2-1 Probe (Items 2-5): Windows stack / NT_TIB / VEH / ExitThread probe (informational)"
