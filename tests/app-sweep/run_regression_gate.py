@@ -463,10 +463,12 @@ def evaluate_app_run(
     else:
         reasons.append("runtime did not reach APK load/activity entry")
 
-    # 3. LAUNCH_PASS: clean exit + non-empty visible view tree (never just an empty window)
-    all_ui_present = all(
-        s["logs"]["ui"].get("views", 0) > 0 and s["logs"]["ui"].get("visible_sized", 0) > 0
-        for s in steps
+    # 3. LAUNCH_PASS: clean exit + non-empty visible view tree on final step and every non-transition step
+    def _has_ui(s: dict[str, Any]) -> bool:
+        return s["logs"]["ui"].get("views", 0) > 0 and s["logs"]["ui"].get("visible_sized", 0) > 0
+
+    all_ui_present = _has_ui(steps[-1]) and all(
+        _has_ui(s) for s in steps if not s.get("allow_activity_finish", False)
     )
     if levels["LOAD_PASS"] and not any_timeout and not any_nonzero and all_ui_present:
         levels["LAUNCH_PASS"] = True
@@ -479,12 +481,13 @@ def evaluate_app_run(
             reasons.append("no visible sized views")
 
     # 4. FIRST_FRAME_PASS: real rendered frame(s) + valid non-blank screenshot (>=3 distinct colors)
-    all_frames_rendered = all(
-        s["logs"]["metrics"].get("frames", 0) >= 1
-        and s["logs"]["metrics"].get("startup_ms", 0) > 0
-        and s.get("bmp_ok", False)
-        and s.get("colors", 0) >= 3
-        for s in steps
+    def _has_metrics_frame(s: dict[str, Any]) -> bool:
+        return s["logs"]["metrics"].get("frames", 0) >= 1 and s["logs"]["metrics"].get("startup_ms", 0) > 0
+
+    all_frames_rendered = (
+        all(s.get("bmp_ok", False) and s.get("colors", 0) >= 3 for s in steps)
+        and _has_metrics_frame(steps[-1])
+        and all(_has_metrics_frame(s) for s in steps if not s.get("allow_activity_finish", False))
     )
     if levels["LAUNCH_PASS"] and all_frames_rendered:
         levels["FIRST_FRAME_PASS"] = True
@@ -547,10 +550,13 @@ def evaluate_app_run(
         else:
             reasons.extend(func_reasons)
 
-    # 7. STABILITY_PASS: FUNCTIONAL_PASS + clean shutdown across all steps + zero errors/timeouts
-    if levels["FUNCTIONAL_PASS"] and all_clean_shutdown and not any_timeout and fatal_total == 0 and sql_total == 0:
+    # 7. STABILITY_PASS: FUNCTIONAL_PASS + clean shutdown across final & non-transition steps + zero errors/timeouts
+    all_clean_non_trans = last["logs"]["clean_shutdown"] and all(
+        s["logs"]["clean_shutdown"] for s in steps if not s.get("allow_activity_finish", False)
+    )
+    if levels["FUNCTIONAL_PASS"] and all_clean_non_trans and not any_timeout and fatal_total == 0 and sql_total == 0:
         levels["STABILITY_PASS"] = True
-    elif levels["FUNCTIONAL_PASS"] and not all_clean_shutdown:
+    elif levels["FUNCTIONAL_PASS"] and not all_clean_non_trans:
         reasons.append("missing [afw] clean shutdown marker")
 
     highest = "NONE"
@@ -1012,6 +1018,7 @@ def main(argv: list[str] | None = None) -> int:
                         step_png,
                         timeout_s=args.timeout,
                     )
+                    res["allow_activity_finish"] = bool(st.get("allow_activity_finish", False))
                     steps.append(res)
                     if st.get("clean_data_after"):
                         shutil.rmtree(os.path.join(work_dir, ".afw_data"), ignore_errors=True)

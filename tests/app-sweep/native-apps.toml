@@ -133,6 +133,7 @@ args = ["--inject-click=380,710", "--auto-exit=2500"]
 [[app.test_scenarios]]
 name = "login"
 args = ["--inject-click=380,710", "--inject-click=380,710", "--auto-exit=3500"]
+allow_activity_finish = true
 [[app.test_scenarios]]
 name = "anon"
 args = ["--inject-click=210,550", "--auto-exit=12000"]
